@@ -1,0 +1,156 @@
+
+.term-pane {
+  --term-surface: #10121c;
+  --term-panel: #1d2039;
+  --term-text: #edf0ff;
+  --term-lilac: #c1b2ff;
+  --term-mint: #85e5cb;
+  --term-edge: #424662;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  padding: 16px 18px;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--term-surface);
+  color: var(--term-text);
+  color-scheme: dark;
+}
+
+.term-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #565b79 transparent;
+  direction: ltr;
+}
+
+/* FitAddon measures the host. A viewer's grid can be larger than it. */
+.term-host .xterm {
+  min-width: 100%;
+  width: max-content;
+  letter-spacing: normal;
+  text-align: left;
+}
+
+.term-host .xterm-screen { margin-right: 14px; }
+.term-host .xterm-helper-textarea { min-width: 0; min-height: 0; }
+
+.term-find,
+.term-notice,
+.term-preview {
+  box-sizing: border-box;
+  border: 1px solid var(--term-edge);
+  border-radius: 9px;
+  color: var(--term-text);
+  background: var(--term-panel);
+  box-shadow: 0 8px 26px #05061170;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.term-find,
+.term-notice {
+  position: absolute;
+  right: 16px;
+  z-index: 12;
+  max-width: calc(100% - 32px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.term-find {
+  top: 12px;
+  padding: 5px 6px 5px 12px;
+  width: 348px;
+}
+
+.term-find:focus-within { border-color: #9084c4; }
+.term-find > svg, .term-heading > svg { color: var(--term-lilac); flex: none; }
+.term-find input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  padding: 3px 5px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+.term-find input::placeholder { color: #adb1cf; }
+.term-find span, .term-heading span {
+  color: var(--term-mint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.term-find button,
+.term-history button,
+.term-actions button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 5px;
+  padding: 6px;
+  font: inherit;
+}
+.term-find button { width: 28px; height: 28px; }
+.term-find button:disabled { cursor: default; color: #777d9d; }
+.term-find button:enabled:hover, .term-actions button:hover { background: #343855; }
+.term-find button:focus-visible, .term-history button:focus-visible, .term-preview :focus-visible {
+  outline: 2px solid var(--term-mint);
+  outline-offset: 1px;
+}
+
+.term-notice {
+  bottom: 14px;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.term-notice svg { flex: none; color: #ffcf8a; }
+.term-history { background: var(--term-surface); box-shadow: none; }
+.term-history svg { color: var(--term-lilac); }
+
+.term-preview {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+}
+.term-preview::backdrop { background: #070812a8; }
+.term-heading, .term-actions { display: flex; align-items: center; gap: 9px; }
+.term-heading { font-size: 15px; font-weight: 600; }
+.term-heading span { margin-left: auto; font-weight: 400; }
+.term-preview p { margin: 10px 0; color: #c6cae3; }
+.term-preview pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  max-height: min(34dvh, 280px);
+  background: var(--term-surface);
+  font: 13px/1.55 'Cascadia Mono', Consolas, monospace;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  user-select: text;
+}
+.term-actions { justify-content: flex-end; margin-top: 16px; }
+.term-actions button { padding: 7px 14px; }
+.term-actions .term-confirm { background: var(--term-mint); color: #10251f; font-weight: 600; }
+.term-actions .term-confirm:hover { background: #a2efdb; }

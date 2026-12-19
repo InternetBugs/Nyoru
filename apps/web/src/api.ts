@@ -1,0 +1,64 @@
+export type Rpc = <T = unknown>(op: string, args?: Record<string, unknown>) => Promise<T>
+export type Identity = { id: string; owner: boolean; local: boolean; demo: boolean; role: 'owner'|'operate'|'observe'; version: string }
+export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; unlocked:boolean }
+export type Agent = { id:string; label:string; mode:'browser'|'operate'|'observe'; host_ids:string[]; expires:number; revoked:boolean }
+export type Session = {
+  session_id:string; task_id:string; host_id:string; name:string; epoch:number; seq:number; created:number;
+  controller:string|null; recipient:string|null; claimed_by:string|null; status:'live'|'ended'; private:boolean;
+  can_write:boolean; note:string; participants:string[]; demo:boolean; stage:number
+}
+export type Activity = {actor:string; op:string; time:number; target?:string}
+export type Frame = Session & {events:Activity[]; screen:string; ansi:string; cols:number; rows:number; reset:boolean; gap:boolean; alt:boolean}
+export type Memory = {id:string;text:string;author:string;confirmed:boolean;created:number;version:number;reviewer?:string;session_id?:string}
+export type Text = (zh:string, en:string) => string
+
+type Reply<T> = {ok:true; data:T} | {ok:false; code:string; message:string}
+type Desktop = {core: {invoke: <T>(name:string, data:{request:Record<string,unknown>})=>Promise<Reply<T>>}}
+const desktop = (window as unknown as {__TAURI__?: Desktop}).__TAURI__
+export const native = Boolean(desktop)
+export class Fault extends Error {
+  constructor(readonly code:string, message:string, readonly requestId?:string) { super(message) }
+}
+const reads = new Set(['whoami','status','prepare','hosts','probe','observe','memory','events','agents','sessions','session','tasks','heartbeat','operation','peer_info'])
+
+// Credentials and viewer IDs stay in this window only. Only retry reads in the UI.
+export function connect(token=''):Rpc {
+  const viewer = crypto.randomUUID()
+  return async function call<T>(op:string, args:Record<string,unknown>={}):Promise<T> {
+    const requestId = reads.has(op) ? undefined : crypto.randomUUID()
+    const request = {...args, op, viewer, request_id:requestId}
+    let reply:Reply<T>
+    try {
+      if (desktop) reply = await desktop.core.invoke<T>('nyoru_rpc',{request})
+      else {
+        const response = await fetch('/v1/rpc', { method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
+          headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+          signal:AbortSignal.timeout(65000), body:JSON.stringify(request) })
+        reply = await response.json()
+      }
+      if (typeof reply?.ok!=='boolean') throw new Error()
+    } catch (e) {
+      throw new Fault(requestId?'RESULT_UNKNOWN':'OFFLINE',typeof e==='string'?e:'',requestId)
+    }
+    if(!reply.ok) throw new Fault(reply.code,reply.message,requestId)
+    return reply.data
+  }
+}
+export function describe(error:unknown,t:Text) {
+  if(error instanceof Fault){
+    if(error.code==='RESULT_UNKNOWN') return t('无法确认结果，请核对现场。未自动重试。','Outcome unknown. Check the session. Nothing was retried.')+(error.requestId?' · '+error.requestId:'')
+    if(error.code==='OFFLINE') return error.message || t('暂时无法连接后台，正在尝试恢复读取。','Service unavailable. Retrying reads.')
+    if(error.code==='FORBIDDEN'||error.code==='UNAUTHORIZED') return t('访问被拒绝。请检查授权及有效期。','Access denied. Check your grant and its expiry.')
+    return t(error.message || error.code, error.code.replaceAll('_',' ').toLowerCase())
+  }
+  return error instanceof Error?error.message:t('操作未完成','Action was not completed')
+}
+export const alive = (a:Agent) => !a.revoked && a.expires*1000>Date.now()
+export const timeOf = (seconds:number) => new Date(seconds*1000).toTimeString().slice(0,8)
+export function who(id:string|null,t:Text,me?:string) {
+  if(!id) return t('无人控制','Unclaimed')
+  if(id===me) return t('你','You')
+  if(id==='owner'||id.startsWith('owner@')) return t('本人','Owner')
+  if(id==='codex'||id==='muse') return id[0].toUpperCase()+id.slice(1)
+  return id
+}
