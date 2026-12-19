@@ -107,7 +107,7 @@ async def stash(w, l, host, fixture):
 
 
 async def coordinator(node, host):
-    token = (await local(node, "grant", id="peer-agent", label="peer-agent",
+    token = (await local(node, "grant", id=uuid4().hex, label="peer-agent",
                          mode="operate", host_ids=[host]))["token"]
     return (await local(node, "peer_listen", kind="rpc", bind=BIND,
                         agent_token=token))["addr"]
@@ -136,6 +136,38 @@ async def exclusive(w, l, host):
     print("PASS  One holder confirmed by the live coordinator, the other side refused")
 
 
+async def crossed(w, l, host):
+    for node in (w, l):
+        await local(node, "peer_revoke")
+    await pair(w, l, host)
+    nodes = (w, l)
+    addresses = [await coordinator(node, host) for node in nodes]
+    # Each listener serves one connection at a time. Hold both queues until
+    # both Workers have actually entered the waiting state, in either order.
+    async with asyncio.timeout(WAIT), asyncio.TaskGroup() as group:
+        async with AsyncExitStack() as gates:
+            for addr in addresses:
+                _, writer = await asyncio.open_connection(LOOPBACK, int(addr.split(":")[1]))
+                gates.callback(writer.close)
+            attempts = [group.create_task(node.owner(dict(
+                op="peer_exclusive", host_id=host, addr=addresses[1-i], request_id=uuid4().hex,
+            ))) for i, node in enumerate(nodes)]
+            for node in nodes:
+                while not (await local(node, "peer_info"))["exclusive_pending"]:
+                    await asyncio.sleep(0.02)
+            await local(w, "peer_exclusive", host_id=host, addr=addresses[1], denied=HELD)
+    info = [await local(node, "peer_info") for node in nodes]
+    winner = min(range(2), key=lambda i: info[i]["invite"]["device"])
+    loser = 1 - winner
+    check(attempts[winner].result().get("data") == {"host_id": host, "holder": "local"}
+          and attempts[loser].result().get("code") == "EXCLUSIVE_HELD",
+          "crossed requests did not elect exactly one holder")
+    check(info[winner]["exclusive"] == "local" and info[loser]["exclusive"] == "peer"
+          and not any(item["exclusive_pending"] for item in info), "inconsistent exclusive state")
+    await local(nodes[loser], "peer_exclusive", host_id=host, addr=addresses[winner], denied=HELD)
+    print("PASS  Crossed live requests elected one holder and both Workers agreed")
+
+
 async def run():
     suffix = ".exe" if os.name == "nt" else ""
     binaries = {name: ROOT / "target/debug" / (name + suffix)
@@ -156,6 +188,7 @@ async def run():
             await pair(w, l, host)
             await stash(w, l, host, fixture)
             await exclusive(w, l, host)
+            await crossed(w, l, host)
 
 
 if __name__ == "__main__":

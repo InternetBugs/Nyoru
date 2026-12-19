@@ -11,6 +11,9 @@
 | `peer_send` | `addr`、`host_id`、正整数 `version`、`credential` 布尔值，默认 false | `host_id`、`version`、`credential` |
 | `peer_rpc` | `addr`、`request` 对象 | 完整远端响应，检查 `data.ok` 和 `data.data` |
 | `peer_revoke` | 无 | `revoked: true`，停止本端两个通道 |
+| `peer_exclusive` | 已配对的 `host_id` 和对端 RPC 的 `addr` | 对端确认后返回 `holder: "local"` |
+
+独占申请只在当前配对中有效。`peer_info` 的 `exclusive_pending` 表示正在等待确认，此时没有取得独占。双方同时等待时，已验证的设备 ID 字典序较小者优先，另一方收到 `EXCLUSIVE_HELD`。已确认的持有者优先于后来的申请。撤销配对会清除本端状态。这里裁决的是申请，普通 SSH 操作仍沿用原有授权和会话控制规则。
 
 ## 操作顺序
 

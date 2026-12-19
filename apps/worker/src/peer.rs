@@ -42,6 +42,7 @@ struct Link {
 /// as the designated coordinator. In-memory: it dies with the pairing.
 #[derive(PartialEq)]
 enum Exclusive {
+    Requesting,
     Local,
     Peer,
 }
@@ -72,7 +73,7 @@ impl Peers {
         let exclusive = match l.exclusive {
             Some(Exclusive::Local) => json!("local"),
             Some(Exclusive::Peer) => json!("peer"),
-            None => Value::Null,
+            None | Some(Exclusive::Requesting) => Value::Null,
         };
         let sync = STANDARD.encode(l.sync.anchor());
         let rpc = STANDARD.encode(l.rpc.anchor());
@@ -87,6 +88,7 @@ impl Peers {
             "host_id":l.host_id,"credential":l.credential,
             "sync_addr":l.sync_addr,"rpc_addr":l.rpc_addr,"last_sync":l.last_sync,
             "exclusive":exclusive,
+            "exclusive_pending":l.exclusive == Some(Exclusive::Requesting),
         })
     }
 
@@ -149,7 +151,12 @@ impl Peers {
         else {
             return crate::safe_error(anyhow!("FORBIDDEN"));
         };
-        if link.exclusive == Some(Exclusive::Local) {
+        // 双方都在等确认时，按已验签的设备 ID 排序。较小的一方保留申请。
+        // 身份一致或缺失时不能确认唯一胜者，拒绝给对端授权。
+        if link.exclusive == Some(Exclusive::Local)
+            || (link.exclusive == Some(Exclusive::Requesting)
+                && link.peer_device.as_ref().is_none_or(|peer| link.device.id <= *peer))
+        {
             return crate::safe_error(anyhow!("EXCLUSIVE_HELD"));
         }
         link.exclusive = Some(Exclusive::Peer);
@@ -310,22 +317,36 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
 // B10: the paired peer is the designated coordinator for the strict
 // host-level exclusive. Without its live confirmation the operation cannot
 // begin; the current holder is unaffected by coordinator availability.
-// Simultaneous cross-requests are serialized per coordinator only: the
-// prototype leaves the simultaneous-collision window unadjudicated.
 async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
     let id = as_id(&req["host_id"])?;
     let addr = address(req, "addr")?;
-    let request =
-        Zeroizing::new(serde_json::to_vec(&json!({"op":"exclusive_grant","host_id":id}))?);
     let node = {
-        let w = state.lock().await;
-        let link = w.peers.paired()?;
+        let mut w = state.lock().await;
+        let link = w.peers.link.as_mut().filter(|l| l.host_id.is_some())
+            .ok_or_else(|| anyhow!("PEER_UNPAIRED"))?;
         ensure!(link.host_id.as_deref() == Some(id), "FORBIDDEN");
-        if link.exclusive == Some(Exclusive::Local) {
-            return Ok(json!({"host_id": id, "holder": "local"}));
+        match link.exclusive {
+            Some(Exclusive::Local) => return Ok(json!({"host_id": id, "holder": "local"})),
+            Some(Exclusive::Peer | Exclusive::Requesting) => bail!("EXCLUSIVE_HELD"),
+            None => link.exclusive = Some(Exclusive::Requesting),
         }
         link.rpc.clone()
     };
+    // 等待网络时不持锁。回包只能完成原配对中尚未让给对端的这次申请。
+    let result = request_exclusive(&node, addr, id).await;
+    let mut w = state.lock().await;
+    let link = w.peers.link.as_mut()
+        .filter(|l| l.host_id.as_deref() == Some(id) && Arc::ptr_eq(&l.rpc, &node))
+        .ok_or_else(|| anyhow!("FORBIDDEN"))?;
+    ensure!(link.exclusive == Some(Exclusive::Requesting), "EXCLUSIVE_HELD");
+    link.exclusive = result.is_ok().then_some(Exclusive::Local);
+    result?;
+    Ok(json!({"host_id": id, "holder": "local"}))
+}
+
+async fn request_exclusive(node: &Node, addr: SocketAddr, id: &str) -> Result<()> {
+    let request =
+        Zeroizing::new(serde_json::to_vec(&json!({"op":"exclusive_grant","host_id":id}))?);
     let reply: Value = match node.rpc(addr, &request).await {
         Ok(reply) => serde_json::from_slice(&Zeroizing::new(reply))
             .map_err(|_| anyhow!("RESULT_UNKNOWN"))?,
@@ -346,17 +367,7 @@ async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
         reply["data"]["host_id"] == *id && reply["data"]["holder"] == "peer",
         "FORBIDDEN"
     );
-    let mut w = state.lock().await;
-    let Some(link) = w
-        .peers
-        .link
-        .as_mut()
-        .filter(|l| l.host_id.as_deref() == Some(id) && Arc::ptr_eq(&l.rpc, &node))
-    else {
-        bail!("FORBIDDEN");
-    };
-    link.exclusive = Some(Exclusive::Local);
-    Ok(json!({"host_id": id, "holder": "local"}))
+    Ok(())
 }
 
 async fn listen(state: &Shared, req: &Value, clock: Instant) -> Result<Value> {
