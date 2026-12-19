@@ -161,6 +161,11 @@ fn safe_error(e: anyhow::Error) -> Value {
         "NOT_CLAIMED" => "请先领取任务",
         "PEER_UNREACHABLE" => "无法联系协调节点，已暂停新的领取和严格独占操作",
         "EXCLUSIVE_HELD" => "此主机的严格独占已由另一台设备持有",
+        "RECOVERY_NOT_CONFIGURED" => "尚未配置联合恢复设备，请先完成恢复配置",
+        "RECOVERY_NOT_DESIGNATED" => "该设备不在联合恢复指定名单中，确认不计入",
+        "RECOVERY_QUORUM" => "联合确认人数不足，尚不能授予管理权",
+        "RECOVERY_DUPLICATE" => "该设备已确认过，不重复计入",
+        "RECOVERY_GRANTED" => "该接入已完成授权，不能重复授予",
         "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
         _ => "操作未完成，请核对当前状态",
     };
@@ -179,10 +184,12 @@ async fn main() -> Result<()> {
         &token,
         args.demo,
     )?;
+    let device = Arc::new(engine::Device::open(&home)?);
     let workspace = Arc::new(Mutex::new(Workspace::new(
         store,
         snippets::Snippets::open(&home)?,
         args.demo,
+        device,
     )));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();

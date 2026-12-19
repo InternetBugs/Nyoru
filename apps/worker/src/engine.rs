@@ -7,12 +7,15 @@ use crate::{
     store::{Approval, Store},
     text_field,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use nyoru_protocol::{Envelope, ok};
+use ring::signature::{KeyPair, VerificationAlgorithm};
+use nyoru_protocol::{Envelope, create_private, ok};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::Path,
     sync::Arc,
     time::Instant,
 };
@@ -25,6 +28,7 @@ pub struct Workspace {
     pub catalog: Catalog,
     pub snippets: Snippets,
     pub peers: crate::peer::Peers,
+    pub device: Arc<Device>,
     stopping: bool,
     in_flight: usize,
     sessions: Vec<Session>,
@@ -75,6 +79,89 @@ fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
     })
 }
 
+/// 设备身份：runtime 首次启动持久生成的 Ed25519 密钥；id 为公钥指纹，
+/// 不可伪造、跨重启稳定，作为联合恢复（Q52/Q63）的设备标识。
+pub struct Device {
+    pub id: String,
+    key: ring::signature::Ed25519KeyPair,
+}
+
+impl Device {
+    pub fn open(home: &Path) -> Result<Self> {
+        let path = home.join("device.key");
+        let pkcs8 = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let rng = ring::rand::SystemRandom::new();
+                let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
+                    .map_err(|_| anyhow!("SERVICE_ERROR"))?;
+                let pkcs8 = pkcs8.as_ref().to_vec();
+                create_private(&path, &pkcs8)?;
+                pkcs8
+            }
+        };
+        let key = ring::signature::Ed25519KeyPair::from_pkcs8(&pkcs8)
+            .map_err(|_| anyhow!("SERVICE_ERROR"))?;
+        Ok(Self {
+            id: format!("{:x}", Sha256::digest(key.public_key().as_ref())),
+            key,
+        })
+    }
+    pub(crate) fn public(&self) -> String {
+        BASE64.encode(self.key.public_key().as_ref())
+    }
+    pub(crate) fn sign(&self, message: &str) -> String {
+        BASE64.encode(self.key.sign(message.as_bytes()).as_ref())
+    }
+}
+
+/// 验证设备证明：公钥指纹须与声称的设备标识一致，签名须匹配消息。
+pub(crate) fn verify_proof(device: &str, key: &str, signature: &str, message: &str) -> bool {
+    let (Some(key), Some(signature)) = (BASE64.decode(key).ok(), BASE64.decode(signature).ok())
+    else {
+        return false;
+    };
+    if format!("{:x}", Sha256::digest(&key)) != device {
+        return false;
+    }
+    use ring::signature::ED25519;
+    ED25519
+        .verify(
+            key.as_slice().into(),
+            message.as_bytes().into(),
+            signature.as_slice().into(),
+        )
+        .is_ok()
+}
+
+/// 设备标识：64 位小写十六进制（公钥指纹）。
+pub(crate) fn device_id(value: &Value) -> Result<&str> {
+    let id = value.as_str().ok_or_else(crate::invalid)?;
+    ensure!(
+        id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "INVALID_ARGUMENT"
+    );
+    Ok(id)
+}
+
+/// 恢复设备名单解析为 id 列表；条目为 {id,label} 形态。
+pub(crate) fn cohort(devices: &Value) -> Result<Vec<String>> {
+    devices
+        .as_array()
+        .ok_or_else(crate::invalid)?
+        .iter()
+        .map(|v| Ok(device_id(&v["id"])?.to_owned()))
+        .collect()
+}
+
+/// 从确认证明列表提取设备标识。
+fn ids_of(proofs: &Value) -> Vec<&str> {
+    proofs.as_array().map_or(Vec::new(), |list| {
+        list.iter()
+            .map(|p| p["device"].as_str().unwrap_or_default())
+            .collect()
+    })
+}
 /// 一次性采样命令：1 秒窗口读 /proc 与 df，输出固定 key=value 行。结尾注释
 /// 是 fixture 识别采样请求的标记。net_rx_kb/net_tx_kb 为窗口内的 KB/s。
 const RESOURCES_COMMAND: &str = r#"r1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n1=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); sleep 1; r2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n2=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); awk -v r1="$r1" -v r2="$r2" -v n1="$n1" -v n2="$n2" -v mt=$(awk '/^MemTotal/{print $2}' /proc/meminfo) -v ma=$(awk '/^MemAvailable/{print $2}' /proc/meminfo) -v du=$(df -kP / | awk 'END{print $3}') -v dt=$(df -kP / | awk 'END{print $2}') 'BEGIN{split(r1,a," ");split(r2,b," ");split(n1,c," ");split(n2,d," ");t=b[1]-a[1];cpu=t>0?100*(b[2]-a[2])/t:0;printf "cpu_percent=%.1f mem_used_mb=%.0f mem_total_mb=%.0f disk_used_gb=%.2f disk_total_gb=%.2f net_rx_kb=%.1f net_tx_kb=%.1f\n",cpu,(mt-ma)/1024,mt/1024,du/1048576,dt/1048576,(d[1]-c[1])/1024,(d[2]-c[2])/1024}' # nyoru-resources"#;
@@ -105,10 +192,11 @@ fn parse_resources(stdout: &str) -> Value {
 }
 
 impl Workspace {
-    pub fn new(store: Store, snippets: Snippets, demo: bool) -> Self {
+    pub fn new(store: Store, snippets: Snippets, demo: bool, device: Arc<Device>) -> Self {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
         Self {
             peers: crate::peer::Peers::new(),
+            device,
             snippets,
             stopping: false,
             in_flight: 0,
@@ -215,6 +303,9 @@ impl Workspace {
                 }
             }
             "approve_memory" if actor.owner => db.approve(as_id(&req["id"])?, &actor.id),
+            "recovery_list" | "recovery_set" | "recovery_intake" | "recovery_confirm"
+            | "recovery_accept" | "recovery_grant" | "recovery_claim"
+                if actor.owner => self.recovery(req, op),
             "events" if actor.local => db.events(),
             "lock" if actor.local => {
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
@@ -388,6 +479,7 @@ fn effect(op: &str) -> bool {
             | "resources"
             | "approval_list"
             | "approval_decide"
+            | "recovery_list"
     )
 }
 
@@ -1193,4 +1285,263 @@ fn settle_stale(w: &mut Workspace, item: &Approval) -> anyhow::Error {
     let _ = w.catalog.store.approval_mark(&item.id, "stale", Some(&reply));
     let _ = w.catalog.store.finish(&item.agent, &item.request, &reply);
     anyhow::anyhow!("APPROVAL_STALE")
+}
+
+impl Workspace {
+    /// 就绪（已配置且指定设备数达到法定人数）的恢复配置。
+    fn recovery_ready(&self) -> Result<(String, Value, u64)> {
+        let (workspace, devices, required) = self
+            .catalog
+            .store
+            .recovery_config()?
+            .ok_or_else(|| anyhow!("RECOVERY_NOT_CONFIGURED"))?;
+        ensure!(
+            cohort(&devices)?.len() as u64 >= required,
+            "RECOVERY_NOT_CONFIGURED"
+        );
+        Ok((workspace, devices, required))
+    }
+
+    /// 联合恢复（Q52/Q63）管理权面：指定设备联合确认，凑足法定人数才授予
+    /// 新设备管理身份；确认一律验证 Ed25519 设备身份，不存在可单机离线
+    /// 接管的密钥。凭据恢复（主机备份解密）不在本面。未配置不影响其他功能。
+    fn recovery(&mut self, req: &Value, op: &str) -> Result<Value> {
+        let db = &self.catalog.store;
+        match op {
+            "recovery_list" => {
+                let (workspace, devices, required) = db.recovery_config()?.map_or(
+                    (Value::Null, Value::Array(Vec::new()), 0),
+                    |(w, d, r)| (json!(w), d, r),
+                );
+                Ok(json!({
+                    "device": self.device.id,
+                    "configured": !workspace.is_null(),
+                    "workspace": workspace,
+                    "devices": devices,
+                    "required": required,
+                    "ready": !workspace.is_null()
+                        && devices.as_array().is_some_and(|a| a.len() as u64 >= required),
+                    "requests": db.recovery_requests()?,
+                    "intakes": db.recovery_intakes()?,
+                    "managed": db.recovery_claims()?,
+                }))
+            }
+            "recovery_set" => {
+                let workspace = match req.get("workspace") {
+                    None | Some(Value::Null) => Uuid::new_v4().simple().to_string(),
+                    Some(v) => as_id(v)?.to_owned(),
+                };
+                let entries = req["devices"].as_array().ok_or_else(crate::invalid)?;
+                ensure!((2..=8).contains(&entries.len()), "INVALID_ARGUMENT");
+                let required = req["required"].as_u64().ok_or_else(crate::invalid)?;
+                ensure!(
+                    required >= 2 && required <= entries.len() as u64,
+                    "INVALID_ARGUMENT"
+                );
+                let mut devices = Vec::with_capacity(entries.len());
+                let mut seen = HashSet::new();
+                for entry in entries {
+                    let id = device_id(match entry {
+                        Value::Object(_) => &entry["id"],
+                        _ => entry,
+                    })?
+                    .to_owned();
+                    ensure!(seen.insert(id.clone()), "INVALID_ARGUMENT");
+                    let label = entry["label"].as_str();
+                    if let Some(label) = label {
+                        ensure!(label.len() <= 96, "INVALID_ARGUMENT");
+                    }
+                    devices.push(json!({"id": id, "label": label}));
+                }
+                ensure!(
+                    devices.iter().any(|d| d["id"] == self.device.id),
+                    "RECOVERY_NOT_DESIGNATED"
+                );
+                let devices = Value::Array(devices);
+                db.recovery_config_set(&workspace, &devices, required)?;
+                Ok(json!({"workspace":workspace,"devices":devices,"required":required,"ready":true}))
+            }
+            "recovery_intake" => {
+                // 接入设备标识由用户从新设备本地读出后带外录入（1:1 配对
+                // 链路下发起方无法同时绑定候选与确认方）；64 位指纹不可伪造。
+                let device = device_id(&req["device"])?.to_owned();
+                let (workspace, _devices, required) = self.recovery_ready()?;
+                let id = Uuid::new_v4().simple().to_string();
+                db.recovery_intake_create(&id, &workspace, &device)?;
+                Ok(json!({"intake":id,"workspace":workspace,"device":device,"required":required,"confirmed":[],"granted":false}))
+            }
+            "recovery_confirm" => {
+                let intake = as_id(&req["intake"])?;
+                let workspace = as_id(&req["workspace"])?;
+                let device = device_id(&req["device"])?;
+                let (config_ws, devices, required) = self.recovery_ready()?;
+                ensure!(workspace == config_ws, "FORBIDDEN");
+                let ids = cohort(&devices)?;
+                ensure!(
+                    ids.iter().any(|id| id == &self.device.id),
+                    "RECOVERY_NOT_DESIGNATED"
+                );
+                let proof = json!({
+                    "device": self.device.id,
+                    "key": self.device.public(),
+                    "signature": self.device.sign(&format!("{workspace}|{intake}|{device}")),
+                });
+                if let Some((ws, candidate, confirmed, granted)) = db.recovery_intake(intake)? {
+                    // 本机发起的接入：owner 在场即本机确认。
+                    ensure!(!granted, "RECOVERY_GRANTED");
+                    ensure!(ws == workspace && candidate == device, "INVALID_ARGUMENT");
+                    let already = confirmed
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(|p| p["device"] == self.device.id));
+                    ensure!(!already, "RECOVERY_DUPLICATE");
+                    let confirmed = db.recovery_intake_confirm(intake, &proof)?;
+                    Ok(json!({
+                        "intake": intake,
+                        "workspace": ws,
+                        "confirmed": ids_of(&confirmed),
+                        "required": required,
+                    }))
+                } else {
+                    // 收到的确认请求（本机为指定确认设备）。
+                    let (target, confirmed, _) = db
+                        .recovery_request(workspace, intake)?
+                        .ok_or_else(|| anyhow!("NOT_FOUND"))?;
+                    ensure!(target == device, "INVALID_ARGUMENT");
+                    ensure!(!confirmed, "RECOVERY_DUPLICATE");
+                    db.recovery_request_confirm(workspace, intake, &proof)?;
+                    Ok(json!({"workspace":workspace,"intake":intake,"confirmed":true}))
+                }
+            }
+            "recovery_accept" => {
+                let intake = as_id(&req["intake"])?;
+                let confirm = req["confirm"].as_object().ok_or_else(crate::invalid)?;
+                ensure!(confirm.len() == 3, "INVALID_ARGUMENT");
+                let confirmer = device_id(&req["confirm"]["device"])?.to_owned();
+                let key = text_field(&req["confirm"], "key", 128)?;
+                let signature = text_field(&req["confirm"], "signature", 128)?;
+                let (workspace, devices, required) = self.recovery_ready()?;
+                let ids = cohort(&devices)?;
+                ensure!(ids.contains(&confirmer), "RECOVERY_NOT_DESIGNATED");
+                let (ws, candidate, confirmed, granted) = db
+                    .recovery_intake(intake)?
+                    .ok_or_else(|| anyhow!("NOT_FOUND"))?;
+                ensure!(!granted, "RECOVERY_GRANTED");
+                ensure!(ws == workspace, "FORBIDDEN");
+                let already = confirmed
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|p| p["device"] == confirmer));
+                ensure!(!already, "RECOVERY_DUPLICATE");
+                ensure!(
+                    verify_proof(
+                        &confirmer,
+                        key,
+                        signature,
+                        &format!("{workspace}|{intake}|{candidate}")
+                    ),
+                    "FORBIDDEN"
+                );
+                let confirmed = db.recovery_intake_confirm(intake, &req["confirm"])?;
+                Ok(json!({
+                    "intake": intake,
+                    "workspace": ws,
+                    "confirmed": ids_of(&confirmed),
+                    "required": required,
+                }))
+            }
+            "recovery_grant" => {
+                let intake = as_id(&req["intake"])?;
+                let (workspace, devices, required) = self.recovery_ready()?;
+                let ids = cohort(&devices)?;
+                let (ws, candidate, confirmed, granted) = db
+                    .recovery_intake(intake)?
+                    .ok_or_else(|| anyhow!("NOT_FOUND"))?;
+                ensure!(!granted, "RECOVERY_GRANTED");
+                ensure!(ws == workspace, "FORBIDDEN");
+                let list = confirmed.as_array().ok_or_else(crate::invalid)?;
+                // 撤销优先：确认只对当前名单内设备有效。
+                let mut seen = HashSet::new();
+                for proof in list {
+                    let confirmer = device_id(&proof["device"])?;
+                    ensure!(
+                        ids.iter().any(|id| id == confirmer),
+                        "RECOVERY_NOT_DESIGNATED"
+                    );
+                    ensure!(seen.insert(confirmer), "RECOVERY_DUPLICATE");
+                }
+                ensure!(list.len() as u64 >= required, "RECOVERY_QUORUM");
+                db.recovery_intake_grant(intake)?;
+                let mut grant = json!({
+                    "workspace": workspace,
+                    "intake": intake,
+                    "device": candidate,
+                    "devices": devices,
+                    "required": required,
+                    "confirmers": confirmed,
+                    "granted_by": self.device.id,
+                    "granted_key": self.device.public(),
+                    "granted_at": crate::unix(),
+                });
+                let signature = self.device.sign(&serde_json::to_string(&grant)?);
+                grant["signature"] = json!(signature);
+                Ok(json!({"intake":intake,"workspace":workspace,"granted":true,"grant":grant}))
+            }
+            "recovery_claim" => {
+                let grant = &req["grant"];
+                ensure!(
+                    grant.as_object().is_some_and(|m| m.len() == 10),
+                    "INVALID_ARGUMENT"
+                );
+                let workspace = as_id(&grant["workspace"])?;
+                let intake = as_id(&grant["intake"])?;
+                let device = device_id(&grant["device"])?;
+                // 管理身份只归接入设备本身。
+                ensure!(device == self.device.id, "FORBIDDEN");
+                let required = grant["required"].as_u64().ok_or_else(crate::invalid)?;
+                let ids = cohort(&grant["devices"])?;
+                let issuer = device_id(&grant["granted_by"])?;
+                ensure!(ids.iter().any(|id| id == issuer), "RECOVERY_NOT_DESIGNATED");
+                let granted_key = text_field(grant, "granted_key", 128)?;
+                let signature = text_field(grant, "signature", 128)?;
+                let confirmers = grant["confirmers"].as_array().ok_or_else(crate::invalid)?;
+                // 逐条验证确认证明：设备须在证书名单内且不可重复计入。
+                let mut seen = HashSet::new();
+                for proof in confirmers {
+                    let confirmer = device_id(&proof["device"])?;
+                    ensure!(
+                        ids.iter().any(|id| id == confirmer),
+                        "RECOVERY_NOT_DESIGNATED"
+                    );
+                    ensure!(seen.insert(confirmer), "RECOVERY_DUPLICATE");
+                    ensure!(
+                        verify_proof(
+                            confirmer,
+                            text_field(proof, "key", 128)?,
+                            text_field(proof, "signature", 128)?,
+                            &format!("{workspace}|{intake}|{device}")
+                        ),
+                        "FORBIDDEN"
+                    );
+                }
+                ensure!(confirmers.len() as u64 >= required, "RECOVERY_QUORUM");
+                let body = json!({
+                    "workspace": workspace,
+                    "intake": intake,
+                    "device": device,
+                    "devices": grant["devices"],
+                    "required": required,
+                    "confirmers": grant["confirmers"],
+                    "granted_by": grant["granted_by"],
+                    "granted_key": granted_key,
+                    "granted_at": grant["granted_at"],
+                });
+                ensure!(
+                    verify_proof(issuer, granted_key, signature, &serde_json::to_string(&body)?),
+                    "FORBIDDEN"
+                );
+                db.recovery_claim(workspace, intake, device, issuer)?;
+                Ok(json!({"workspace":workspace,"intake":intake,"granted":true}))
+            }
+            _ => bail!("UNKNOWN_OPERATION"),
+        }
+    }
 }

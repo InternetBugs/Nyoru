@@ -49,7 +49,11 @@ impl Store {
         CREATE TABLE IF NOT EXISTS provenance(note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, session_id TEXT, reviewer TEXT, reviewed_at INTEGER);
         CREATE TABLE IF NOT EXISTS requests(actor TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL, time INTEGER NOT NULL, op TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(actor,id));
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, op TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, agent TEXT NOT NULL, request TEXT NOT NULL, op TEXT NOT NULL, host_id TEXT, session_id TEXT, fp TEXT NOT NULL, snapshot TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, result TEXT);")?;
+        CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, agent TEXT NOT NULL, request TEXT NOT NULL, op TEXT NOT NULL, host_id TEXT, session_id TEXT, fp TEXT NOT NULL, snapshot TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, result TEXT);
+        CREATE TABLE IF NOT EXISTS recovery_config(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, devices TEXT NOT NULL, required INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS recovery_requests(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, asker TEXT NOT NULL, created INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, proof TEXT, PRIMARY KEY(workspace,intake));
+        CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));")?;
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -577,6 +581,216 @@ impl Store {
     }
     pub fn outcome(&self, actor: &str, id: &str) -> Result<Value> {
         Ok(self.conn.query_row("SELECT op,time,status FROM requests WHERE actor=?1 AND id=?2",params![actor,id],|r|Ok(json!({"op":r.get::<_,String>(0)?,"time":r.get::<_,u64>(1)?,"status":r.get::<_,String>(2)?}))).optional()?.ok_or_else(||anyhow::anyhow!("NOT_FOUND"))?)
+    }
+
+    /// 联合恢复配置（单行）：devices 为 [{id,label}] JSON 数组。
+    pub fn recovery_config(&self) -> Result<Option<(String, Value, u64)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT workspace,devices,required FROM recovery_config WHERE id=1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((w, d, r)) => Some((w, serde_json::from_str(&d)?, r)),
+            None => None,
+        })
+    }
+    pub fn recovery_config_set(&self, workspace: &str, devices: &Value, required: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO recovery_config(id,workspace,devices,required) VALUES(1,?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET workspace=excluded.workspace,devices=excluded.devices,required=excluded.required",
+            params![workspace, serde_json::to_string(devices)?, required],
+        )?;
+        Ok(())
+    }
+    /// 确认请求幂等登记：同一接入重复 ask 不覆盖既有记录。
+    pub fn recovery_request_upsert(&self, workspace: &str, intake: &str, device: &str, asker: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO recovery_requests(workspace,intake,device,asker,created,confirmed)
+             VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(workspace,intake) DO NOTHING",
+            params![workspace, intake, device, asker, unix()],
+        )?;
+        Ok(())
+    }
+    pub fn recovery_request(&self, workspace: &str, intake: &str) -> Result<Option<(String, bool, Option<Value>)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT device,confirmed,proof FROM recovery_requests WHERE workspace=?1 AND intake=?2",
+                params![workspace, intake],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?)),
+            )
+            .optional()?;
+        let Some((device, confirmed, proof)) = row else {
+            return Ok(None);
+        };
+        let proof = match proof {
+            Some(raw) => Some(serde_json::from_str(&raw)?),
+            None => None,
+        };
+        Ok(Some((device, confirmed, proof)))
+    }
+    pub fn recovery_request_confirm(&self, workspace: &str, intake: &str, proof: &Value) -> Result<()> {
+        ensure!(
+            self.conn.execute(
+                "UPDATE recovery_requests SET confirmed=1,proof=?3
+                 WHERE workspace=?1 AND intake=?2 AND confirmed=0",
+                params![workspace, intake, serde_json::to_string(proof)?],
+            )? == 1,
+            "RECOVERY_DUPLICATE"
+        );
+        Ok(())
+    }
+    /// 待本机 owner 确认的联合确认请求（最近 100 条）。
+    pub fn recovery_requests(&self) -> Result<Value> {
+        let mut stmt = self.conn.prepare(
+            "SELECT workspace,intake,device,asker,created,confirmed
+             FROM recovery_requests ORDER BY rowid DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "workspace": r.get::<_, String>(0)?,
+                "intake": r.get::<_, String>(1)?,
+                "device": r.get::<_, String>(2)?,
+                "asker": r.get::<_, String>(3)?,
+                "created": r.get::<_, u64>(4)?,
+                "confirmed": r.get::<_, bool>(5)?,
+            }))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(Value::Array(out))
+    }
+    pub fn recovery_intake_create(&self, id: &str, workspace: &str, device: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO recovery_intakes(id,workspace,device,created) VALUES(?1,?2,?3,?4)",
+            params![id, workspace, device, unix()],
+        )?;
+        Ok(())
+    }
+    pub fn recovery_intake(&self, id: &str) -> Result<Option<(String, String, Value, bool)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT workspace,device,confirmed,granted FROM recovery_intakes WHERE id=?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((workspace, device, confirmed, granted)) = row else {
+            return Ok(None);
+        };
+        Ok(Some((workspace, device, serde_json::from_str(&confirmed)?, granted)))
+    }
+    /// 追加一条确认证明并返回最新确认列表；同一设备重复确认报错。
+    pub fn recovery_intake_confirm(&self, id: &str, proof: &Value) -> Result<Value> {
+        let tx = self.conn.unchecked_transaction()?;
+        let raw = tx
+            .query_row(
+                "SELECT confirmed FROM recovery_intakes WHERE id=?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("NOT_FOUND"))?;
+        let mut list: Vec<Value> = serde_json::from_str(&raw)?;
+        ensure!(
+            !list.iter().any(|p| p["device"] == proof["device"]),
+            "RECOVERY_DUPLICATE"
+        );
+        list.push(proof.clone());
+        ensure!(
+            tx.execute(
+                "UPDATE recovery_intakes SET confirmed=?2 WHERE id=?1",
+                params![id, serde_json::to_string(&list)?],
+            )? == 1,
+            "NOT_FOUND"
+        );
+        tx.commit()?;
+        Ok(Value::Array(list))
+    }
+    pub fn recovery_intake_grant(&self, id: &str) -> Result<()> {
+        ensure!(
+            self.conn.execute(
+                "UPDATE recovery_intakes SET granted=1 WHERE id=?1 AND granted=0",
+                params![id],
+            )? == 1,
+            "RECOVERY_GRANTED"
+        );
+        Ok(())
+    }
+    /// 本机发起的接入（最近 100 条）。
+    pub fn recovery_intakes(&self) -> Result<Value> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,workspace,device,created,confirmed,granted
+             FROM recovery_intakes ORDER BY rowid DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let confirmed: String = r.get(4)?;
+            let confirmed: Vec<String> =
+                serde_json::from_str::<Value>(&confirmed).unwrap_or_default()
+                    .as_array()
+                    .map_or(Vec::new(), |list| {
+                        list.iter()
+                            .map(|p| p["device"].as_str().unwrap_or_default().to_owned())
+                            .collect()
+                    });
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "workspace": r.get::<_, String>(1)?,
+                "device": r.get::<_, String>(2)?,
+                "created": r.get::<_, u64>(3)?,
+                "confirmed": confirmed,
+                "granted": r.get::<_, bool>(5)?,
+            }))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(Value::Array(out))
+    }
+    /// 认领管理身份（同一接入重复 claim 幂等）。
+    pub fn recovery_claim(&self, workspace: &str, intake: &str, device: &str, granted_by: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO recovery_claims(workspace,intake,device,granted_by,created)
+             VALUES(?1,?2,?3,?4,?5)",
+            params![workspace, intake, device, granted_by, unix()],
+        )?;
+        Ok(())
+    }
+    /// 本机已认领的管理身份（最近 100 条）。
+    pub fn recovery_claims(&self) -> Result<Value> {
+        let mut stmt = self.conn.prepare(
+            "SELECT workspace,intake,device,granted_by,created
+             FROM recovery_claims ORDER BY rowid DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "workspace": r.get::<_, String>(0)?,
+                "intake": r.get::<_, String>(1)?,
+                "device": r.get::<_, String>(2)?,
+                "granted_by": r.get::<_, String>(3)?,
+                "created": r.get::<_, u64>(4)?,
+            }))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(Value::Array(out))
     }
 }
 

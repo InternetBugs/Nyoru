@@ -25,9 +25,11 @@ pub struct Peers {
 
 struct Link {
     workspace: String,
+    device: Arc<engine::Device>,
     sync: Arc<Node>,
     rpc: Arc<Node>,
     host_id: Option<String>,
+    peer_device: Option<String>,
     credential: bool,
     sync_addr: Option<SocketAddr>,
     rpc_addr: Option<SocketAddr>,
@@ -72,10 +74,16 @@ impl Peers {
             Some(Exclusive::Peer) => json!("peer"),
             None => Value::Null,
         };
+        let sync = STANDARD.encode(l.sync.anchor());
+        let rpc = STANDARD.encode(l.rpc.anchor());
         json!({
             "initialized":true, "paired":l.host_id.is_some(),
-            "invite":{"workspace":l.workspace,"sync":STANDARD.encode(l.sync.anchor()),
-                      "rpc":STANDARD.encode(l.rpc.anchor())},
+            "invite":{
+                "workspace":l.workspace,"sync":sync,"rpc":rpc,
+                "device":l.device.id,"device_key":l.device.public(),
+                "proof":l.device.sign(&format!("{}|{}|{}", l.workspace, sync, rpc)),
+            },
+            "peer_device":l.peer_device,
             "host_id":l.host_id,"credential":l.credential,
             "sync_addr":l.sync_addr,"rpc_addr":l.rpc_addr,"last_sync":l.last_sync,
             "exclusive":exclusive,
@@ -87,16 +95,27 @@ impl Peers {
         ensure!(link.host_id.is_none(), "PEER_ALREADY_PAIRED");
         let invite = &req["invite"];
         ensure!(as_id(&invite["workspace"])? == link.workspace, "FORBIDDEN");
-        let certificate = |key| {
-            STANDARD
-                .decode(text_field(invite, key, 5500)?)
-                .map_err(|_| invalid())
-        };
-        let sync = certificate("sync")?;
-        let rpc = certificate("rpc")?;
+        let sync_text = text_field(invite, "sync", 5500)?;
+        let rpc_text = text_field(invite, "rpc", 5500)?;
+        let sync = STANDARD.decode(sync_text).map_err(|_| invalid())?;
+        let rpc = STANDARD.decode(rpc_text).map_err(|_| invalid())?;
         ensure!(
             sync != rpc && sync != link.rpc.anchor() && rpc != link.sync.anchor(),
             "INVALID_ARGUMENT"
+        );
+        // 联合恢复（Q52/Q63）依赖的持久设备身份：绑定对方不可伪造的
+        // Ed25519 指纹，须在配对握手内验签。
+        let peer_device = text_field(invite, "device", 64)?;
+        let peer_key = text_field(invite, "device_key", 128)?;
+        let peer_proof = text_field(invite, "proof", 128)?;
+        ensure!(
+            engine::verify_proof(
+                peer_device,
+                peer_key,
+                peer_proof,
+                &format!("{}|{}|{}", link.workspace, sync_text, rpc_text)
+            ),
+            "FORBIDDEN"
         );
         let id = as_id(&req["host_id"])?;
         ensure!(id != crate::session::DEMO_HOST, "FORBIDDEN");
@@ -116,6 +135,7 @@ impl Peers {
         }
         link.host_id = Some(id.to_owned());
         link.credential = credential;
+        link.peer_device = Some(peer_device.to_owned());
         Ok(self.info())
     }
 
@@ -179,9 +199,11 @@ pub async fn handle(
             ensure!(w.peers.link.is_none(), "PEER_ALREADY_PAIRED");
             w.peers.link = Some(Link {
                 workspace: workspace.to_owned(),
+                device: w.device.clone(),
                 sync,
                 rpc,
                 host_id: None,
+                peer_device: None,
                 credential: false,
                 sync_addr: None,
                 rpc_addr: None,
@@ -533,17 +555,17 @@ async fn serve(
                 // It never runs as the listening Agent.
                 let grant = {
                     let mut w = state.lock().await;
-                    let host = w
+                    let (host, asker) = w
                         .peers
                         .link
                         .as_ref()
                         .filter(|l| Arc::ptr_eq(&l.rpc, &node))
-                        .and_then(|l| l.host_id.clone());
+                        .map_or((None, None), |l| (l.host_id.clone(), l.peer_device.clone()));
                     match host {
                         Some(host) if grant_request(&request, &host) => {
                             Some(w.peers.grant_exclusive(&host))
                         }
-                        _ => None,
+                        _ => asker.and_then(|asker| recovery_peer(&mut w, &asker, &request)),
                     }
                 };
                 let reply = match grant {
@@ -575,6 +597,62 @@ async fn serve(
             Ok(()) => {}
         }
     }
+}
+
+// 配对层的联合恢复消息（Q52/Q63）：指定确认设备本地裁决，发起方仅经
+// RPC 链路转 ask / poll。严格独占仍是配对层唯一的另一类决策。
+fn recovery_peer(w: &mut Workspace, asker: &str, req: &Value) -> Option<Value> {
+    if !matches!(req["op"].as_str(), Some("recovery_ask") | Some("recovery_poll")) {
+        return None;
+    }
+    let result = (|| -> Result<Value> {
+        let device = w.device.id.clone();
+        let Some((workspace, devices, required)) = w.catalog.store.recovery_config()? else {
+            bail!("RECOVERY_NOT_CONFIGURED")
+        };
+        ensure!(as_id(&req["workspace"])? == workspace, "FORBIDDEN");
+        let ids = engine::cohort(&devices)?;
+        ensure!(ids.len() as u64 >= required, "RECOVERY_NOT_CONFIGURED");
+        // 转发方与本机都必须是名单内设备；接入候选按定义是新设备，不做名单校验。
+        ensure!(
+            ids.iter().any(|id| id == asker) && ids.contains(&device),
+            "RECOVERY_NOT_DESIGNATED"
+        );
+        let intake = as_id(&req["intake"])?;
+        match req["op"].as_str() {
+            Some("recovery_ask") => {
+                ensure!(
+                    req.as_object().is_some_and(|m| m.len() == 4),
+                    "INVALID_ARGUMENT"
+                );
+                let candidate = engine::device_id(&req["device"])?;
+                w.catalog
+                    .store
+                    .recovery_request_upsert(&workspace, intake, candidate, asker)?;
+                Ok(nyoru_protocol::ok(json!({
+                    "workspace":workspace,"intake":intake,"pending":true
+                })))
+            }
+            _ => {
+                ensure!(
+                    req.as_object().is_some_and(|m| m.len() == 3),
+                    "INVALID_ARGUMENT"
+                );
+                let (target, confirmed, proof) = w
+                    .catalog
+                    .store
+                    .recovery_request(&workspace, intake)?
+                    .ok_or_else(|| anyhow!("NOT_FOUND"))?;
+                Ok(nyoru_protocol::ok(json!({
+                    "workspace":workspace,"intake":intake,
+                    "confirmed":confirmed,
+                    "device":target,
+                    "confirm":proof,
+                })))
+            }
+        }
+    })();
+    Some(result.unwrap_or_else(crate::safe_error))
 }
 
 // Only the grant target travels: op plus the paired host, nothing else.
