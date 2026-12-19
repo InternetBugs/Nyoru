@@ -9,7 +9,8 @@
     "build:web": "pnpm --filter @nyoru/web build",
     "check:web": "pnpm --filter @nyoru/web check",
     "generate:api": "node scripts/agent-api.mjs",
-    "check:api": "node scripts/agent-api.mjs --check",
+    "check:api": "node scripts/agent-api.mjs --check && node --test tests/sdk/client.test.mjs && pnpm --filter @nyoru/web exec tsc --strict --noEmit --module NodeNext --target ES2022 ../../tests/sdk/types.mts",
+    "agent:check": "node scripts/agent-check.mjs",
     "icons": "node scripts/icons.mjs",
     "build:server": "pnpm build:web && cargo build --release -p nyoru -p nyoru-worker -p nyorud",
     "build:desktop": "pwsh -NoProfile -File apps/desktop/portable.ps1"

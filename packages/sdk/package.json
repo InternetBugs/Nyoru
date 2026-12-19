@@ -1,0 +1,12 @@
+{
+  "name": "@nyoru/sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.12" },
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./request.schema.json": "./request.schema.json",
+    "./openapi.json": "./openapi.json"
+  }
+}

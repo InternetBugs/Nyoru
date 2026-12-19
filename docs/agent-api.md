@@ -8,6 +8,13 @@ CLI、stdio MCP 与 Agent RPC 的参数来自[同一份操作表](../apps/cli/sr
 
 HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/README.md)。接口描述覆盖 Agent 子集，业务结果由 Worker 按实例权限裁决。HTTP 200 也需要检查 `ok`。写入后失去确认时用原身份查询 `{"op":"operation","id":"原请求编号"}`，禁止自动重发。
 
+### A02 只读自检
+
+1. 在隔离环境建立一条无敏感内容的 SSH 测试会话。分别授权两个实例并向它们共享该会话，记录测试会话 ID。使用专门的 Agent 身份。
+2. HTTP 客户端使用 [JS / TypeScript SDK](../packages/sdk/README.md)。将网关来源、短期实例令牌、目标会话 ID 分别通过进程环境传入 `NYORU_ORIGIN`、`NYORU_TOKEN` 和 `NYORU_TEST_TASK`，运行 `pnpm agent:check`。只调用 `whoami` 和 `tasks`，成功时报告实例、服务版本和可见性，不输出任务内容。
+3. Codex 宿主按 [MCP 说明](../apps/cli/README.md) 接入，调用相同的两个只读工具。核实实例 ID 不同、会话 ID 一致。撤销其中一方，核实另一方仍能读取，最后清理测试授权。
+4. `tests/integration/agent_check.py` 可在本地重复演练。真实宿主还要分别记录版本、认证方式、工具发现与时长限制。不要把本机结果当作真实宿主验收。
+
 ## 设计目标
 
 | 题号 | 决定 |
