@@ -134,8 +134,29 @@
 .fwd-list li{padding:8px 10px;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);font-size:12px}
 .fwd-list .mono{font-family:"Cascadia Code",Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fwd-list .between{gap:10px;flex:none}
+/* Touch targets (PWA audit, wave13): every tappable element ≥44×44 on coarse pointers only; fine-pointer desktop look unchanged. */
+@media (pointer:coarse){
+  button{min-height:44px}
+  .icon{width:44px;height:44px}
+  .tab .icon,.tree h3 .icon,.host-row .icon,.session-top .icon,.file-actions .icon,.snippets .item .icon,.winctl .icon{width:44px;height:44px}
+  .tree h3{height:auto;min-height:44px}
+  .tabline{padding-block:0}
+  .tab{min-height:44px}
+  .filter{height:44px}
+  .filter button{width:44px;height:100%}
+  .nav{height:44px}
+  .pane-head{height:44px}
+  .details dd button{width:44px;height:44px}
+  .guide .primary{min-height:44px}
+  .actions button{min-height:44px}
+  .check{min-height:44px}
+  .rail-resize{width:44px;margin-left:-22px}
+  .replay-bar .replay-track{height:44px;padding:18px 0;background-clip:content-box}
+  .bar .theme{width:44px}
+}
 /* Asset expiry reminders (roadmap 3). */
 .rmd-list{margin:0;padding:0;list-style:none;display:grid;gap:5px}
 .rmd-list li{padding:8px 10px;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);font-size:12px}
 .rmd-list li>span{display:grid;gap:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rmd-list .due-soon{color:#f0b45b}
+.rmd-list .between{gap:10px;flex:none}
