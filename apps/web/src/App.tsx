@@ -7,6 +7,7 @@ import {Files} from './Files'
 import {HostDialog} from './HostDialog'
 import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
+import {Recording} from './Recording'
 import {Resources} from './Resource'
 import {Confirm,CopyText,Dialog,IconButton,Spin,useRun,eventName,type ConfirmAction,type Shared} from './ui'
 import {SessionControls} from './SessionControls'
@@ -30,6 +31,29 @@ function GroupField({call,t,refresh,me,host}:Shared&{host:Host}) {
       <button disabled={busy} onClick={()=>run(()=>save())}>{t('保存','Save')}</button>
       {group&&<button disabled={busy} onClick={()=>run(async()=>{edit('');await save(true)})}>{t('清除','Clear')}</button>}</div>
       :group&&<small>{t('同组主机可共享分组级记忆','Hosts in a group share group-level memory')}</small>}
+    {error}
+  </div>
+}
+function ForwardField({call,t,host}:Shared&{host:Host}) {
+  const [items,setItems]=useState<{id:string;listen_port:number;target_host:string;target_port:number;live:boolean}[]>([])
+  const [target,editTarget]=useState('')
+  const [port,editPort]=useState('22')
+  const {run,busy,error}=useRun(t)
+  const reload=()=>call<{forwards:typeof items}>('forward_list',{host_id:host.id}).then(r=>setItems(r.forwards))
+  useEffect(()=>{void reload().catch(()=>{})},[host.id])
+  const add=()=>run(async()=>{await call('forward_add',{host_id:host.id,target_host:target.trim(),target_port:Number(port)});editTarget('');await reload()})
+  return <div className="stack tight">
+    <b>{t('端口转发','Port forwarding')}</b>
+    {items.length?<ul className="fwd-list">{items.map(f=><li key={f.id} className="between"><span className="mono">127.0.0.1:{f.listen_port} → {f.target_host}:{f.target_port}</span>
+      <span className="between"><small>{f.live?t('活跃','live'):t('已断开','down')}</small>
+      <IconButton label={t('删除转发','Remove forward')} icon={X} disabled={busy} onClick={()=>run(async()=>{await call('forward_remove',{id:f.id});await reload()})}/></span></li>)}</ul>
+    :<small>{t('暂无转发。','No forwards yet.')}</small>}
+    <div className="fields">
+      <label>{t('目标地址','Target host')}<input value={target} disabled={busy} placeholder="10.0.0.8" onChange={e=>editTarget(e.target.value)}/></label>
+      <label>{t('目标端口','Target port')}<input type="number" min={1} max={65535} value={port} disabled={busy} onChange={e=>editPort(e.target.value)}/></label>
+      <button disabled={busy||!target.trim()} onClick={add}><Plus/>{t('添加本地转发','Add local forward')}</button>
+    </div>
+    <small>{t('在本机 127.0.0.1 上监听随机端口。远程（-R）转发未实现。','Listens on a random 127.0.0.1 port. Remote (-R) forwarding is not implemented.')}</small>
     {error}
   </div>
 }
@@ -75,8 +99,17 @@ export default function App(){
   const [pro,setPro]=useState(()=>preference('theme','cat')==='pro')
   const [local,setLocal]=useState<Route>(),[remote,setRemote]=useState<Route>()
   const [stopped,stop]=useState(false),[busy,loading]=useState(false),[failure,fail]=useState<unknown>()
+  const [net,up]=useState(()=>navigator.onLine)
   const submitted=useRef(false)
   const t=useMemo(()=>lang(language),[language])
+  useEffect(()=>{
+    const off=()=>up(false),on=()=>up(true)
+    addEventListener('offline',off);addEventListener('online',on)
+    const sw='serviceWorker' in navigator?navigator.serviceWorker:null
+    const told=({data}:MessageEvent)=>{if(data&&typeof data==='object'&&'type'in data&&data.type==='nyoru-offline')up(false)}
+    sw?.addEventListener('message',told)
+    return ()=>{removeEventListener('offline',off);removeEventListener('online',on);sw?.removeEventListener('message',told)}
+  },[])
   function changeLang(){const l=language==='zh'?'en':'zh';save('language',l);languageTo(l)}
   function theme(){save('theme',pro?'cat':'pro');setPro(!pro)}
   const login=useCallback(async(token='')=>{
@@ -99,7 +132,8 @@ export default function App(){
     if(me.owner||me.local)throw new Error(t('对端身份必须是受限实例','Expected a restricted identity'))
     setRemote({call,me,peer:addr})
   }
-  if(!route)return <main className="entry" data-tauri-drag-region={native?'':undefined}>
+  const banner=!net&&<div className="banner" role="status"><Unplug size={15}/>{t('网络已离线，页面为缓存副本，操作暂不可用。','You are offline. This is a cached copy; actions are unavailable.')}</div>
+  if(!route)return <>{banner}<main className="entry" data-tauri-drag-region={native?'':undefined}>
     {native&&<div className="entry-tools"><WindowControls t={t}/></div>}
     <section><div className="brand"><img src="./icon.png" alt=""/>Nyoru</div>
     <h1>{stopped?t('后台已退出','Worker stopped'):native?t('连接本机工作区','Connecting locally'):t('打开工作区','Open workspace')}</h1>
@@ -110,8 +144,8 @@ export default function App(){
       <button className="primary" disabled={busy}>{busy?<Spin/>:native?<RotateCcw/>:<Globe/>}{native?t('连接后台','Connect'):t('连接','Connect')}</button>
     </form>
     <button className="link" onClick={changeLang}><Languages/>{language==='zh'?'English':'简体中文'}</button></section>
-  </main>
-  return <Workspace key={route.me.id+'|'+route.peer} {...route} t={t} en={language==='en'} pro={pro} theme={theme} changeLang={changeLang} leave={leave} onPeer={peer} stopped={()=>{leave();stop(true)}}/>
+  </main></>
+  return <>{banner}<Workspace key={route.me.id+'|'+route.peer} {...route} t={t} en={language==='en'} pro={pro} theme={theme} changeLang={changeLang} leave={leave} onPeer={peer} stopped={()=>{leave();stop(true)}}/></>
 }
 
 function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}:Route&{t:Text;pro:boolean;theme:()=>void;en:boolean;changeLang:()=>void;leave:()=>void;onPeer:(addr:string)=>Promise<void>;stopped:()=>void}){
@@ -127,6 +161,8 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   const [notify,setNotify]=useState<NotifyPrefs>(loadNotifyPrefs)
   const [pendingCount,countPending]=useState(0)
   const [rail,setRail]=useState(()=>{const saved=Number(preference('rail',''));return saved>=200&&saved<=440?saved:0})
+  const [replay,setReplay]=useState<string>()
+  const [recorded,setRecorded]=useState<Set<string>>(()=>new Set())
   const railDrag=useRef(false),hydrated=useRef(false)
   const initialized=useRef(false),generation=useRef(0),submitting=useRef(false),alive=useRef(true)
   const input=useRef<HTMLInputElement>(null)
@@ -196,6 +232,17 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     narrow.addEventListener('change',sync)
     return ()=>narrow.removeEventListener('change',sync)
   },[])
+  // 会话录像（Q41/Q12）：owner 拉取录像索引，仅为有录像的已结束会话
+  // 显示回放入口；索引拉取失败时入口保持隐藏，不影响其他功能。
+  const endedKey=sessions.filter(x=>x.status==='ended'&&!x.demo).map(x=>x.session_id).sort().join(',')
+  useEffect(()=>{
+    if(!me.owner)return
+    let stop=false
+    void call<{recordings:{session_id:string}[]}>('recording_list')
+      .then(list=>{if(!stop)setRecorded(new Set(list.recordings.map(m=>m.session_id)))})
+      .catch(()=>{/* 索引可选：失败即隐藏回放入口 */})
+    return ()=>{stop=true}
+  },[me.owner,endedKey,call])
   useEffect(()=>{
     if(second&&!sessions.some(x=>x.session_id===second)){
       setSecond('');findPane(false)
@@ -373,6 +420,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {me.local&&!s.private&&s.status==='live'&&<IconButton icon={Users} label={t('管理旁观者','Manage viewers')} onClick={()=>openPanel('share')}/>}
         {me.owner&&!s.private&&s.status==='live'&&<IconButton icon={ShieldCheck} label={t('设为私密','Make private')} onClick={()=>showControl('private',s)}/>}
         {s.can_write&&<IconButton icon={Unplug} label={t('断开 SSH','Disconnect SSH')} onClick={()=>showControl('close',s)}/>}
+        {s.status==='ended'&&me.owner&&recorded.has(s.session_id)&&<button className="quiet" onClick={()=>setReplay(s.session_id)}>{t('回放','Replay')}</button>}
         {s.status==='ended'&&me.owner&&<button className="quiet" onClick={()=>showControl('dismiss',s)}>{t('清理会话','Clear session')}</button>}
       </>}
     </div>}
@@ -421,7 +469,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
           {!treeSessions.length&&<p>{query?t('没有匹配项','No matches'):t('连接后会话会显示在这里','Sessions appear after connecting.')}</p>}
           {!me.demo&&<><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>}{!me.demo&&!normal&&<IconButton disabled label={t('导入需要在登录的本机工作区进行','Import requires a signed-in local workspace')} icon={FileDown}/>}</h3>
           {treeHosts.map(h=><div key={h.id} className="host-row"><button className="nav tree-entry" title={h.name} onClick={()=>{const match=sessions.find(x=>x.host_id===h.id&&x.status==='live');if(match)pick(match);else if(canOpen)void openHost(h);else openPanel('options',h)}}>
-            {h.unlocked?<Server/>:<Lock/>}<span>{h.name}<small>{h.host?h.username+'@'+h.host:h.tags||h.id.slice(0,8)}</small></span></button><IconButton icon={Ellipsis} label={t('主机详情','Host details')+' '+h.name} onClick={()=>openPanel('options',h)}/></div>)}
+            {h.unlocked?<Server/>:<Lock/>}<span>{h.name}<small>{(h.jump?.length?h.jump.map(j=>hosts.find(x=>x.id===j)?.name||j.slice(0,8)).reverse().join('→')+'→':'')+(h.host?h.username+'@'+h.host:h.tags||h.id.slice(0,8))}</small></span></button><IconButton icon={Ellipsis} label={t('主机详情','Host details')+' '+h.name} onClick={()=>openPanel('options',h)}/></div>)}
           {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>}
         </section>
         <div className="rail-bottom">
@@ -475,11 +523,12 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     </div>
     <footer className="status" data-tauri-drag-region={native?'deep':undefined}><i className={'led '+(ready&&!offline?'good':'')}/><span>{offline?t('后台失联','Disconnected'):ready?accountLabel(me,t):t('连接中','Connecting')}</span><div className="spacer"/>{working&&<Spin/>}{s&&<><span>{s.demo?'DEMO':'SSH'}</span><span>{actualFrame?.cols} × {actualFrame?.rows}</span><span>UTF-8</span></>}<span>v{me.version}</span></footer>
 
+    {replay&&<Recording sessionId={replay} call={call} t={t} close={()=>setReplay(undefined)}/>}
     {confirm?<Confirm info={confirm} close={close} t={t}/>:<>
       {panel==='access'&&me.local&&<Access {...shared}/>}
       {panel==='pair'&&normal&&<Pairing {...shared} onConnect={onPeer}/>}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
-      {panel==='host'&&normal&&<HostDialog {...shared} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
+      {panel==='host'&&normal&&<HostDialog {...shared} hosts={hosts} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
       {panel==='import'&&normal&&<ImportDialog {...shared}/>}
       {panel==='local'&&normal&&<Dialog t={t} close={close} title={t('本地终端','Local terminal')}><div className="stack">
         <button className="between" onClick={()=>openLocal('powershell')}><SquareTerminal/>PowerShell<ChevronRight/></button>
@@ -510,6 +559,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <div className="row"><code>{selected.id}</code><CopyText value={selected.id} t={t}/></div>
         {selected.tags&&<p>{selected.tags}</p>}
         <GroupField {...shared} host={selected}/>
+        {normal&&me.owner&&<ForwardField {...shared} host={selected}/>}
         {canOpen&&<button className="primary" disabled={!selected.unlocked&&!normal} onClick={()=>openHost(selected)}><SquareTerminal/>{selected.unlocked?t('新建终端','New terminal'):t('解锁凭据','Unlock credentials')}</button>}
         <button onClick={()=>openPanel('notes',selected)}><BookOpen/>{t('主机记忆','Host memory')}</button>
         {selected.unlocked&&<button onClick={()=>openPanel('files',selected)}><FolderOpen/>{t('浏览文件','Browse files')}</button>}

@@ -1,6 +1,6 @@
 export type Rpc = <T = unknown>(op: string, args?: Record<string, unknown>) => Promise<T>
 export type Identity = { id: string; owner: boolean; local: boolean; demo: boolean; role: 'owner'|'operate'|'observe'; version: string }
-export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; unlocked:boolean }
+export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; unlocked:boolean; jump?:string[] }
 export type Agent = { id:string; label:string; mode:'browser'|'operate'|'observe'|'approve'; host_ids:string[]; expires:number; revoked:boolean }
 export type Session = {
   session_id:string; task_id:string; host_id:string; name:string; epoch:number; seq:number; created:number;
@@ -11,6 +11,24 @@ export type Activity = {actor:string; op:string; time:number; target?:string}
 export type Frame = Session & {events:Activity[]; screen:string; ansi:string; cols:number; rows:number; reset:boolean; gap:boolean; alt:boolean}
 export type Memory = {id:string;text:string;author:string;confirmed:boolean;created:number;version:number;reviewer?:string;session_id?:string}
 export type Text = (zh:string, en:string) => string
+export type MkdirReply = { created: boolean }
+export type RenameReply = { renamed: boolean }
+export type DeleteReply = { deleted: boolean }
+export type UploadReply = { written: number }
+export type DownloadReply = { content_b64: string; size: number }
+// 会话录像（Q41/Q12）：只录输出帧，输入从不落盘。
+export type RecordingMeta = {
+  session_id:string; host_id:string; host_label:string; started:number; ended:number
+  ended_reason:string; cols:number; rows:number; frames:number; truncated:boolean
+}
+export type RecordingFrame = { seq:number; t_ms:number; data_b64:string }
+export type RecordingPage = { meta:RecordingMeta; frames:RecordingFrame[]; last_seq:number }
+export type RecordingList = { recordings: RecordingMeta[] }
+// 本地端口转发（路线图三）：仅 owner 可管理，监听端口随 Worker 重启失效。
+export type Forward = { id:string; listen_port:number; target_host:string; target_port:number; live:boolean }
+export type ForwardList = { forwards: Forward[] }
+export type ForwardAdd = { id:string; listen_port:number }
+export type ForwardRemove = { removed: boolean }
 
 type Reply<T> = {ok:true; data:T} | {ok:false; code:string; message:string}
 type DesktopWindow = {minimize():Promise<void>;toggleMaximize():Promise<void>;close():Promise<void>;isMaximized():Promise<boolean>;onResized(handler:()=>void):Promise<()=>void>}
@@ -24,7 +42,8 @@ export class Fault extends Error {
 const reads: Record<string, true> = {
   whoami: true, status: true, prepare: true, hosts: true, probe: true, observe: true, memory: true,
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
-  peer_info: true, web_status: true, approval_list: true, recovery_list: true,
+  peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
+  recording_list: true, recording_read: true,
 }
 
 export function peerClient(local:Rpc,addr:string):Rpc {

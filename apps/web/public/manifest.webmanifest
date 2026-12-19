@@ -1,0 +1,15 @@
+{
+  "name": "Nyoru",
+  "short_name": "Nyoru",
+  "description": "Nyoru SSH workspace",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#10121c",
+  "theme_color": "#10121c",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

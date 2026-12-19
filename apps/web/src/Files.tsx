@@ -1,11 +1,14 @@
-import {useCallback,useEffect,useState} from 'react'
-import {AlertTriangle,FileText,Folder,FolderOpen,RotateCcw,Save} from 'lucide-react'
-import {Fault,describe,type Host} from './api'
+import {useCallback,useEffect,useRef,useState} from 'react'
+import {AlertTriangle,Download,FileText,Folder,FolderOpen,FolderPlus,Pencil,RotateCcw,Save,Trash2,Upload} from 'lucide-react'
+import {DeleteReply,DownloadReply,describe,Fault,MkdirReply,type Host,RenameReply,UploadReply} from './api'
 import {Dialog,Spin,type Shared} from './ui'
 
 export type FileEntry={name:string;size:number;is_dir:boolean}
 type ReadReply={content?:string;data?:string;version:string}
 type Draft={path:string;version:string;text:string;original:string}
+type Prompt={kind:'mkdir'|'rename';name:string;from?:string}
+type Confirm={path:string;name:string}
+const UPLOAD_LIMIT=2*1024*1024
 
 function decodeText(b64:string){
   const binary=atob(b64)
@@ -15,9 +18,18 @@ function decodeText(b64:string){
 }
 function encodeText(text:string){
   const bytes=new TextEncoder().encode(text)
+  return encodeBytes(bytes)
+}
+function encodeBytes(bytes:Uint8Array){
   let binary=''
   for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000))
   return btoa(binary)
+}
+function decodeBytes(b64:string){
+  const binary=atob(b64)
+  const bytes=new Uint8Array(binary.length)
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i)
+  return bytes
 }
 function human(size:number){
   if(size<1024)return size+' B'
@@ -34,10 +46,18 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   const [draft,setDraft]=useState<Draft>()
   const [conflict,setConflict]=useState(false),[leaving,setLeaving]=useState(false)
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[note,setNote]=useState('')
+  const [prompt,setPrompt]=useState<Prompt>()
+  const [confirmDel,setConfirmDel]=useState<Confirm>()
+  const uploadRef=useRef<HTMLInputElement>(null)
   const explain=(e:unknown)=>e instanceof Fault&&e.code==='CREDENTIAL_REQUIRED'?t('凭据已锁定。请先在执行设备上解锁该主机。','Credentials are locked. Unlock this host on the execution device first.')
     :e instanceof Fault&&e.code==='FORBIDDEN'?t('当前身份没有此主机的文件权限（旁观为只读）。','Your role has no file access to this host. Observe is read-only.')
     :e instanceof Fault&&e.code==='SFTP_TOO_LARGE'?t('文件过大，无法在编辑器中打开。','This file is too large to open in the editor.')
-    :e instanceof Fault&&e.code==='SFTP_NOT_FOUND'?t('路径不存在。请返回上级目录后刷新。','Path not found. Go back to the parent folder and refresh.')
+    :e instanceof Fault&&e.code==='FILE_TOO_LARGE'?t('文件超出 2 MiB 传输上限。','This file exceeds the 2 MiB transfer limit.')
+    :e instanceof Fault&&e.code==='NOT_EMPTY'?t('目录不为空，不能删除。请先移除其中的内容。','This folder is not empty and cannot be deleted. Remove its contents first.')
+    :e instanceof Fault&&e.code==='SFTP_NOT_FOUND'||e instanceof Fault&&e.code==='NOT_FOUND'?t('路径不存在。请返回上级目录后刷新。','Path not found. Go back to the parent folder and refresh.')
+    :e instanceof Fault&&e.code==='SFTP_PERMISSION'?t('远程主机拒绝了此文件操作。','The remote host refused this file operation.')
+    :e instanceof Fault&&e.code==='SFTP_FAILED'?t('远程文件操作失败。','The remote file operation failed.')
+    :e instanceof Fault&&e.code==='INVALID_ARGUMENT'?t('请检查输入和必填字段。','Check the input and required fields.')
     :describe(e,t)
   async function attempt(action:()=>Promise<void>){
     if(busy||!hostId)return
@@ -47,7 +67,47 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   const list=useCallback(()=>{setEntries(undefined);void attempt(async()=>{const r=await call<{entries:FileEntry[]}>('file_list',{host_id:hostId,path:dir});setEntries([...r.entries].sort((a,b)=>a.is_dir===b.is_dir?a.name.localeCompare(b.name):a.is_dir?-1:1))})},[hostId,dir,call,t])
   useEffect(()=>{void list()},[list])
   function switchHost(id:string){setHostId(id);setDir('/');setDraft(undefined);setConflict(false);setLeaving(false)}
-  function enter(next:string){setDraft(undefined);setConflict(false);setLeaving(false);setDir(next)}
+  function enter(next:string){setDraft(undefined);setConflict(false);setLeaving(false);setPrompt(undefined);setConfirmDel(undefined);setDir(next)}
+  function submitPrompt(){
+    const p=prompt
+    if(!p||busy)return
+    const name=p.name.trim()
+    if(!name){setError(t('名称不能为空。','The name cannot be empty.'));return}
+    void attempt(async()=>{
+      if(p.kind==='mkdir')await call<MkdirReply>('file_mkdir',{host_id:hostId,path:joinPath(dir,name)})
+      else await call<RenameReply>('file_rename',{host_id:hostId,path:joinPath(dir,p.from??''),to:joinPath(dir,name)})
+      setPrompt(undefined)
+      list()
+    })
+  }
+  function removeEntry(c:Confirm){
+    void attempt(async()=>{
+      await call<DeleteReply>('file_delete',{host_id:hostId,path:c.path})
+      setConfirmDel(undefined)
+      list()
+    })
+  }
+  function download(entry:FileEntry){
+    void attempt(async()=>{
+      const r=await call<DownloadReply>('file_download',{host_id:hostId,path:joinPath(dir,entry.name)})
+      const url=URL.createObjectURL(new Blob([decodeBytes(r.content_b64)]))
+      const a=document.createElement('a')
+      a.href=url
+      a.download=entry.name
+      a.click()
+      URL.revokeObjectURL(url)
+      setNote(t('已下载 ','Downloaded ')+entry.name)
+    })
+  }
+  function upload(file:File){
+    void attempt(async()=>{
+      if(file.size>UPLOAD_LIMIT)throw new Fault('FILE_TOO_LARGE',t('文件超出 2 MiB 传输上限。','This file exceeds the 2 MiB transfer limit.'))
+      const bytes=new Uint8Array(await file.arrayBuffer())
+      await call<UploadReply>('file_upload',{host_id:hostId,path:joinPath(dir,file.name),content_b64:encodeBytes(bytes)})
+      setNote(t('已上传 ','Uploaded ')+file.name)
+      list()
+    })
+  }
   function openFile(path:string){
     void attempt(async()=>{
       const r=await call<ReadReply>('file_read',{host_id:hostId,path})
@@ -114,12 +174,45 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
           <button className={'crumb'+(dir==='/'?' current':'')} onClick={()=>enter('/')}><FolderOpen/>/</button>
           {parts.map((p,i)=><button key={i} className={'crumb'+(i===parts.length-1?' current':'')} onClick={()=>enter('/'+parts.slice(0,i+1).join('/'))}>{p}</button>)}
         </nav>
+        {me.role!=='observe'&&<>
+          <button title={t('新建目录','New folder')} aria-label={t('新建目录','New folder')} disabled={busy} onClick={()=>{setError('');setPrompt({kind:'mkdir',name:''})}}><FolderPlus/>{t('新建目录','New folder')}</button>
+          <button title={t('上传','Upload')} aria-label={t('上传','Upload')} disabled={busy} onClick={()=>uploadRef.current?.click()}><Upload/>{t('上传','Upload')}</button>
+        </>}
+        <input ref={uploadRef} type="file" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)upload(f)}}/>
         <button className="icon" title={t('刷新','Refresh')} aria-label={t('刷新','Refresh')} disabled={busy} onClick={list}><RotateCcw size={17}/></button>
       </div>
+      {prompt&&<div className="conflict" role="group">
+        <div>
+          <b>{prompt.kind==='mkdir'?t('新建目录','New folder'):t('重命名','Rename')}</b>
+          <div className="row">
+            <input value={prompt.name} autoFocus onChange={e=>setPrompt({...prompt,name:e.target.value})}
+              onKeyDown={e=>{if(e.key==='Enter')submitPrompt();if(e.key==='Escape')setPrompt(undefined)}}/>
+            <button disabled={busy} onClick={submitPrompt}>{busy?<Spin/>:t('确定','OK')}</button>
+            <button disabled={busy} onClick={()=>setPrompt(undefined)}>{t('取消','Cancel')}</button>
+          </div>
+        </div>
+      </div>}
+      {confirmDel&&<div className="conflict" role="alert"><AlertTriangle/><div>
+        <b>{t('确认删除','Confirm delete')}</b>
+        <p>{t('将删除 ','This will delete ')}{confirmDel.name}{t('，且不可恢复。',' permanently. This cannot be undone.')}</p>
+        <div className="row">
+          <button className="danger" disabled={busy} onClick={()=>removeEntry(confirmDel)}>{t('删除','Delete')}</button>
+          <button disabled={busy} onClick={()=>setConfirmDel(undefined)}>{t('取消','Cancel')}</button>
+        </div>
+      </div></div>}
       {busy&&!entries?<div className="waiting"><Spin/>{t('读取目录…','Loading folder…')}</div>
-      :entries?.length?entries.map(e=><button key={e.name} className="file-row" onClick={()=>e.is_dir?enter(joinPath(dir,e.name)):openFile(joinPath(dir,e.name))}>
-        {e.is_dir?<Folder/>:<FileText/>}<span>{e.name}</span><small>{e.is_dir?'':human(e.size)}</small></button>)
+      :entries?.length?entries.map(e=><div key={e.name} className="file-row">
+        <button className="file-open" onClick={()=>e.is_dir?enter(joinPath(dir,e.name)):openFile(joinPath(dir,e.name))}>
+          {e.is_dir?<Folder/>:<FileText/>}<span>{e.name}</span><small>{e.is_dir?'':human(e.size)}</small>
+        </button>
+        {me.role!=='observe'&&<span className="file-actions">
+          {!e.is_dir&&<button className="icon" title={t('下载','Download')} aria-label={t('下载','Download')} disabled={busy} onClick={()=>download(e)}><Download size={15}/></button>}
+          <button className="icon" title={t('重命名','Rename')} aria-label={t('重命名','Rename')} disabled={busy} onClick={()=>{setError('');setPrompt({kind:'rename',name:e.name,from:e.name})}}><Pencil size={15}/></button>
+          <button className="icon danger" title={t('删除','Delete')} aria-label={t('删除','Delete')} disabled={busy} onClick={()=>{setError('');setConfirmDel({path:joinPath(dir,e.name),name:e.name})}}><Trash2 size={15}/></button>
+        </span>}
+      </div>)
       :<p>{t('空目录','Empty folder')}</p>}
+      {note&&<small className="files-note">{note}</small>}
       {error&&<p className="error" role="alert">{error}</p>}
     </>}
   </div></Dialog>

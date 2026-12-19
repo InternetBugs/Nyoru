@@ -40,11 +40,17 @@
 .crumb:hover{background:#24273d;color:#fff}
 .crumb.current{color:#e5dfff;background:#393457}
 .crumb.current svg{color:var(--lav)}
-.file-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);padding:9px 12px;color:#dfe1f0}
+.file-row{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);padding:6px 6px 6px 12px;color:#dfe1f0}
 .file-row:hover{background:#24273d;color:#fff}
-.file-row>svg{color:var(--lav);width:16px}
-.file-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.file-row small{color:#8e94ae;flex:none}
+.file-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;border:0;background:none;padding:3px 0;text-align:inherit;color:inherit}
+.file-open:hover{background:transparent;color:inherit}
+.file-open>svg{color:var(--lav);width:16px}
+.file-open span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-open small{color:#8e94ae;flex:none}
+.file-actions{display:flex;align-items:center;gap:3px;flex:none}
+.file-actions .icon{width:28px;height:28px}
+.file-actions .icon:hover{color:#fff}
+.conflict input{flex:1;min-width:0}
 .files-list{display:grid;gap:5px;align-content:start}
 .files-editor{min-height:44dvh;resize:vertical;font-family:'Cascadia Mono',Consolas,monospace;font-size:12.5px;line-height:1.55;white-space:pre;overflow:auto}
 .files-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#aeb3cc;font-size:12px;min-width:0}
@@ -101,3 +107,30 @@
 .recovery .state{display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:#aeb3cc}
 .recovery .devices{display:flex;flex-wrap:wrap;gap:5px}
 .recovery .check small{color:#8e94ae}
+/* Offline banner for the PWA shell (Q18). Same warning palette as .conflict. */
+.banner{position:fixed;top:0;left:0;right:0;z-index:50;display:flex;align-items:center;gap:8px;padding:calc(7px + env(safe-area-inset-top)) 14px 7px;background:#3a2f1d;border-bottom:1px solid #8a6b2f;color:#ffd88a;font-size:12px}
+.banner svg{color:#ffd88a;flex:none}
+/* Session recording replay (Q41/Q12): read-only xterm player in a dialog. */
+.replay-term{border-radius:10px;overflow:hidden;padding:6px 4px;background:#10121c}
+.replay-term .xterm{height:calc(100vh - 260px);min-height:220px}
+.replay-bar{display:flex;align-items:center;gap:10px}
+.replay-bar .replay-track{flex:1;height:8px;border-radius:99px;background:#262a41;overflow:hidden;cursor:pointer;position:relative}
+.replay-bar .replay-fill{display:block;height:100%;border-radius:99px;background:var(--lav)}
+.replay-bar small{color:#8e94be;font:600 12px 'Cascadia Mono',Consolas,monospace;white-space:nowrap}
+.replay-meta{margin:0}
+.replay-meta small{color:#8e94ae}
+/* Jump chain editor and local port forwards (roadmap 3). */
+.jump-edit{padding:11px;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);display:grid;gap:8px}
+.jump-edit>b{font-size:12px}
+.jump-chain{margin:0;padding:0;list-style:none;display:grid;gap:5px}
+.jump-chain li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:#22243a;border-radius:var(--small-radius);font-size:12px}
+.jump-chain li>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jump-pick{display:flex;flex-wrap:wrap;gap:5px}
+.jump-pick button{display:inline-flex;align-items:center;gap:4px;padding:5px 10px;font-size:12px;border-radius:99px;background:#393457;border:1px solid #494269;color:#dfe1f0}
+.jump-pick button svg{width:12px;height:12px}
+.jump-pick button:hover{background:#4a4470;color:#fff}
+.jump-edit>small{color:#8e94ae;overflow-wrap:anywhere}
+.fwd-list{margin:0;padding:0;list-style:none;display:grid;gap:5px}
+.fwd-list li{padding:8px 10px;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius);font-size:12px}
+.fwd-list .mono{font-family:"Cascadia Code",Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fwd-list .between{gap:10px;flex:none}
