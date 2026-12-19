@@ -995,6 +995,7 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
             | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
             | "file_download" | "local_open" | "resources" | "branch" | "forward_add"
+            | "reverse_add" | "backup_export" | "backup_restore"
     ) {
         w.in_flight += 1;
         drop(w);
@@ -1090,6 +1091,7 @@ async fn outside(
                     | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
                     | "file_download" | "local_open" | "resources" | "branch"
                     | "forward_add"
+                    | "reverse_add"
             ),
         "FORBIDDEN"
     );
