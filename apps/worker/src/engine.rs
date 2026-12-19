@@ -1,7 +1,7 @@
 use crate::{
     Actor, as_id,
     catalog::{self, Catalog, Host},
-    invalid, safe_error,
+    safe_error,
     session::Session,
     store::Store,
     text_field,
@@ -20,6 +20,9 @@ use zeroize::Zeroizing;
 pub type Shared = Arc<Mutex<Workspace>>;
 pub struct Workspace {
     pub catalog: Catalog,
+    pub peers: crate::peer::Peers,
+    stopping: bool,
+    in_flight: usize,
     sessions: Vec<Session>,
     demo: bool,
     receipts: VecDeque<(String, String, Value)>,
@@ -30,7 +33,7 @@ fn now(clock: Instant) -> u64 {
 }
 
 fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
-    let m = e.to_string();
+    let m = e.root_cause().to_string();
     anyhow::anyhow!(if m.contains("指纹") {
         "FINGERPRINT_CHANGED"
     } else if m.contains("认证") || m.contains("身份") || m.contains("私钥") {
@@ -44,6 +47,9 @@ impl Workspace {
     pub fn new(store: Store, demo: bool) -> Self {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
         Self {
+            peers: crate::peer::Peers::new(),
+            stopping: false,
+            in_flight: 0,
             catalog: Catalog {
                 store,
                 keys: HashMap::new(),
@@ -86,6 +92,14 @@ impl Workspace {
         self.update(ms);
         let db = &self.catalog.store;
         match op {
+            "shutdown" if actor.local => {
+                ensure!(
+                    self.in_flight == 0 && self.sessions.iter().all(|s| s.ended() || s.is_demo()),
+                    "WORKSPACE_BUSY"
+                );
+                self.stopping = true;
+                Ok(json!({"stopping":true}))
+            }
             "whoami" | "status" => Ok(self.identity(actor)),
             "hosts" => self.catalog.list(actor, req),
             "sessions" | "tasks" => Ok(self.visible(actor)),
@@ -93,11 +107,12 @@ impl Workspace {
                 let hosts = self.catalog.list(actor, req)?;
                 let mut sessions = self.visible(actor);
                 sessions.as_array_mut().unwrap().retain(|s| {
-                    hosts
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|h| h["id"] == s["host_id"])
+                    (s["demo"] == true && req["query"].as_str().unwrap_or_default().is_empty())
+                        || hosts
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|h| h["id"] == s["host_id"])
                 });
                 Ok(json!({"hosts":hosts,"sessions":sessions}))
             }
@@ -215,14 +230,44 @@ fn effect(op: &str) -> bool {
             | "tasks"
             | "heartbeat"
             | "operation"
+            | "peer_info"
     )
 }
 
+pub fn agent_request(
+    state: &Shared,
+    token: String,
+    request: Value,
+    clock: Instant,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> {
+    // Type erasure keeps the async TLS callback independent of local peer operations.
+    let e = Envelope {
+        token,
+        request,
+        worker_token: String::new(),
+        web: true,
+    };
+    Box::pin(async move {
+        dispatch(state, e, clock, true)
+            .await
+            .unwrap_or_else(safe_error)
+    })
+}
 pub async fn process(state: &Shared, e: Envelope, clock: Instant) -> Result<Value> {
+    dispatch(state, e, clock, false).await
+}
+async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) -> Result<Value> {
     let req = &e.request;
     let op = as_id(&req["op"])?;
     let mut w = state.lock().await;
     let actor = w.catalog.store.authenticate(&e.token, e.web, req)?;
+    ensure!(!w.stopping, "WORKSPACE_BUSY");
+    ensure!(!from_peer || (!actor.owner && !actor.local), "FORBIDDEN");
+    let peer = op.starts_with("peer_");
+    if peer {
+        ensure!(actor.local && !from_peer, "FORBIDDEN");
+        ensure!(!w.demo, "DEMO_ONLY");
+    }
     let id = if effect(op) {
         Some(as_id(&req["request_id"])?)
     } else {
@@ -242,10 +287,16 @@ pub async fn process(state: &Shared, e: Envelope, clock: Instant) -> Result<Valu
         }
     }
     // Drop the database mutex before DNS, SSH handshake, remote exec or key derivation.
-    let result = if matches!(op, "probe" | "open" | "exec" | "add_host" | "unlock") {
+    let result = if peer || matches!(op, "probe" | "open" | "exec" | "add_host" | "unlock") {
+        w.in_flight += 1;
         drop(w);
-        let value = outside(state, &actor, &e, op, clock).await;
+        let value = if peer {
+            crate::peer::handle(state, &actor, req, op, clock).await
+        } else {
+            outside(state, &actor, &e, op, clock).await
+        };
         w = state.lock().await;
+        w.in_flight -= 1;
         value
     } else {
         w.local(&actor, req, op, now(clock)).await
@@ -314,9 +365,13 @@ async fn outside(
             let config = state.lock().await.catalog.config(actor, req)?;
             if op == "exec" {
                 let cmd = text_field(req, "command", 65536)?;
-                let result = nyoru_ssh::exec(config, cmd)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("RESULT_UNKNOWN"))?;
+                let result = nyoru_ssh::exec(config, cmd).await.map_err(|e| {
+                    if e.is::<nyoru_ssh::BeforeExec>() {
+                        ssh_failure(e)
+                    } else {
+                        anyhow::anyhow!("RESULT_UNKNOWN")
+                    }
+                })?;
                 state
                     .lock()
                     .await

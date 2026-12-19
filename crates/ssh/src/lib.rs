@@ -287,12 +287,24 @@ impl Shell {
     }
 }
 
+/// The command was never submitted. This marker is not used once exec begins.
+#[derive(Debug)]
+pub struct BeforeExec;
+
+impl std::fmt::Display for BeforeExec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SSH 连接未建立，命令未发送")
+    }
+}
+
 /// One command on a separate connection. Cap stdout and stderr together at 1 MiB.
 /// Timeouts and lost connections do not imply the remote command has stopped.
 pub async fn exec(config: Config, command: &str) -> Result<ExecResult> {
     let mut session = timeout(SETUP_TIMEOUT, open(config))
         .await
-        .map_err(|_| anyhow!("SSH 连接超时"))??;
+        .map_err(|_| anyhow!("SSH 连接超时"))
+        .and_then(|result| result)
+        .map_err(|e| e.context(BeforeExec))?;
     timeout(EXEC_TIMEOUT, run(&mut session.channel, command))
         .await
         .map_err(|_| anyhow!("SSH 命令超时，结果未知"))?

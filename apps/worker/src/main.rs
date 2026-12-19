@@ -1,6 +1,7 @@
 //! Runtime owner of the SSH streams. Only accepts authenticated local IPC from nyorud.
 mod catalog;
 mod engine;
+mod peer;
 mod session;
 mod store;
 
@@ -130,6 +131,9 @@ fn safe_error(e: anyhow::Error) -> Value {
         "ENDED" => "连接已结束，请新建终端",
         "LIMIT_REACHED" => "已达到本地资源上限，请先关闭不用的会话",
         "HOST_BUSY" => "此主机仍有活跃终端",
+        "WORKSPACE_BUSY" => "仍有活跃连接或操作，请先结束后再退出",
+        "PEER_UNPAIRED" => "请先与另一台设备配对",
+        "PEER_CONFLICT" => "对端已有不同的数据，请核对后手动处理",
         "NOT_CLAIMED" => "请先领取任务",
         "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
         _ => "操作未完成，请核对当前状态",
@@ -152,11 +156,16 @@ async fn main() -> Result<()> {
     let workspace = Arc::new(Mutex::new(Workspace::new(store, args.demo)));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
-    eprintln!("Nyoru Worker ready. Local IPC only.");
+    let stop = Arc::new(tokio::sync::Notify::new());
+    eprintln!("Nyoru Worker ready. Local IPC.");
     loop {
         let permit = limit.clone().acquire_owned().await?;
-        let mut channel = server.accept().await?;
+        let mut channel = tokio::select! {
+            _ = stop.notified() => return Ok(()),
+            c = server.accept() => c?,
+        };
         let state = workspace.clone();
+        let stopping = stop.clone();
         let key = token.clone();
         tokio::spawn(async move {
             let _slot = permit;
@@ -171,10 +180,14 @@ async fn main() -> Result<()> {
             if !bool::from(key.as_bytes().ct_eq(e.worker_token.as_bytes())) {
                 return;
             }
+            let shutdown = e.request["op"] == "shutdown";
             let reply = engine::process(&state, e, start)
                 .await
                 .unwrap_or_else(safe_error);
             let _ = timeout(Duration::from_secs(12), send(&mut channel, &reply)).await;
+            if shutdown && reply["ok"] == true && reply["data"]["stopping"] == true {
+                stopping.notify_one();
+            }
         });
     }
 }
