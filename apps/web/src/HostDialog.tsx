@@ -23,7 +23,7 @@ export function HostDialog({call,t,close,host,done}:Shared&{host?:Host;done:(hos
     }
     if(!verified)throw new Error(t('先通过独立渠道确认主机指纹','Verify the fingerprint independently first'))
     const credentials=locked?undefined:auth==='key'?{kind:'key',pem:get('pem'),passphrase:get('passphrase')||undefined}:{kind:auth, secret:get('secret')}
-    const record=host?{host_id:host.id}:{name:get('name').trim()||address.trim(),host:address.trim(),port:Number(port),username:get('username').trim(),fingerprint,tags:get('tags').trim()}
+    const record=host?{host_id:host.id,fingerprint}:{name:get('name').trim()||address.trim(),host:address.trim(),port:Number(port),username:get('username').trim(),fingerprint,tags:get('tags').trim()}
     const result=await call<Host>(host?'unlock':'add_host',{...record,auth:credentials,vault_passphrase:vault?get('vault'):undefined})
     await done(result,connect)
   }

@@ -70,7 +70,10 @@ fn recheck(db: &Store, reauth: &Reauth<'_>, req: &Value) -> Result<()> {
 
 fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
     let m = e.root_cause().to_string();
-    anyhow::anyhow!(if m.contains("指纹") {
+    anyhow::anyhow!(if m.contains("需要有效的 SHA256 主机指纹") {
+        // 导入后尚未 pin 指纹，与"指纹不一致"是两种不同的现场。
+        "FINGERPRINT_UNSET"
+    } else if m.contains("指纹") {
         "FINGERPRINT_CHANGED"
     } else if m.contains("认证") || m.contains("身份") || m.contains("私钥") {
         "SSH_AUTH"
@@ -653,7 +656,22 @@ async fn outside(
         }
         "unlock" => {
             let id = as_id(&req["host_id"])?;
-            let host = state.lock().await.catalog.store.host(id)?;
+            let mut host = state.lock().await.catalog.store.host(id)?;
+            // 导入的主机初始没有指纹：owner 独立核实后可随解锁补写。已
+            // pin 的主机只接受相同值，解锁不得成为指纹改写入口。
+            if let Some(fp) = req["fingerprint"].as_str().filter(|s| !s.is_empty()) {
+                ensure!(
+                    fp.starts_with("SHA256:") && fp.len() == 50,
+                    "INVALID_ARGUMENT"
+                );
+                ensure!(
+                    host.fingerprint.is_empty() || host.fingerprint == fp,
+                    "FINGERPRINT_CHANGED"
+                );
+                if host.fingerprint.is_empty() {
+                    host = state.lock().await.catalog.store.set_fingerprint(id, fp)?;
+                }
+            }
             let cred = if host.protected {
                 let bytes = state.lock().await.catalog.store.sealed(id)?;
                 catalog::unlock(

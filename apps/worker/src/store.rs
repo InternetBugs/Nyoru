@@ -519,6 +519,16 @@ impl Store {
         )?;
         Ok(json!({"id":id,"group":host.group}))
     }
+    /// 补写主机指纹：导入的主机初始为空，owner 独立核实后在解锁时写入。
+    pub fn set_fingerprint(&self, id: &str, fingerprint: &str) -> Result<Host> {
+        let mut host = self.host(id)?;
+        host.fingerprint = fingerprint.to_owned();
+        self.conn.execute(
+            "UPDATE hosts SET profile=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&host)?],
+        )?;
+        Ok(host)
+    }
     pub fn approve(&self, id: &str, reviewer: &str) -> Result<Value> {
         let tx = self.conn.unchecked_transaction()?;
         ensure!(
