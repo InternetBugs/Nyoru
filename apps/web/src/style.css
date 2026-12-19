@@ -53,3 +53,10 @@
 .conflict b{color:#ffd88a}
 .conflict p{color:#cbb68a;margin:3px 0 0}
 .conflict .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+/* Import dialog (host import from config, Q92). */
+.import-table{border-collapse:collapse;width:100%;font-size:12.5px}
+.import-table th{text-align:left;color:#969eb9;font-size:11px;font-weight:550;padding:4px 8px;border-bottom:1px solid #34364d}
+.import-table td{padding:6px 8px;border-bottom:1px solid #2a2c42;overflow-wrap:anywhere}
+.import-table tr.exists td{color:#8e94ae}
+.import-table td small{display:block;color:#d9b25f;font-size:11px}
+.import-table input{accent-color:var(--lav)}

@@ -1,15 +1,16 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {Files} from './Files'
 import {HostDialog} from './HostDialog'
+import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -314,7 +315,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
             <SquareTerminal/><span>{x.name}<small>{x.demo?t('模拟','Demo'):x.session_id.slice(0,6)} · {x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small></span><i className={'led '+(x.status==='live'?'good':'')}/>
           </button>)}
           {!treeSessions.length&&<p>{query?t('没有匹配项','No matches'):t('连接后会话会显示在这里','Sessions appear after connecting.')}</p>}
-          {!me.demo&&<><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}</h3>
+          {!me.demo&&<><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>}{!me.demo&&!normal&&<IconButton disabled label={t('导入需要在登录的本机工作区进行','Import requires a signed-in local workspace')} icon={FileDown}/>}</h3>
           {treeHosts.map(h=><div key={h.id} className="host-row"><button className="nav tree-entry" title={h.name} onClick={()=>{const match=sessions.find(x=>x.host_id===h.id&&x.status==='live');if(match)pick(match);else if(canOpen)void openHost(h);else openPanel('options',h)}}>
             {h.unlocked?<Server/>:<Lock/>}<span>{h.name}<small>{h.host?h.username+'@'+h.host:h.tags||h.id.slice(0,8)}</small></span></button><IconButton icon={Ellipsis} label={t('主机详情','Host details')+' '+h.name} onClick={()=>openPanel('options',h)}/></div>)}
           {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>}
@@ -375,6 +376,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {panel==='pair'&&normal&&<Pairing {...shared} onConnect={onPeer}/>}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
       {panel==='host'&&normal&&<HostDialog {...shared} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
+      {panel==='import'&&normal&&<ImportDialog {...shared}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
       {panel==='files'&&<Files {...shared} host={selected}/>}
       {(panel==='share'||panel==='handoff')&&s&&<Share {...shared} s={s} handoff={panel==='handoff'}/>}
