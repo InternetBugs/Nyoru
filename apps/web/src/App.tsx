@@ -1,7 +1,8 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
+import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
 import {Files} from './Files'
 import {HostDialog} from './HostDialog'
 import {ImportDialog} from './Import'
@@ -87,6 +88,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   const [frame,setFrame]=useState<Frame>(),[working,busy]=useState(false)
   const [split,setSplit]=useState(false),[second,setSecond]=useState(''),[maximized,expand]=useState<'main'|'second'|null>(null)
   const [bindPane,bindTo]=useState<0|1>(0),[paneSearch,findPane]=useState(false)
+  const [notify,setNotify]=useState<NotifyPrefs>(loadNotifyPrefs)
   const [rail,setRail]=useState(()=>{const saved=Number(preference('rail',''));return saved>=200&&saved<=440?saved:0})
   const railDrag=useRef(false),hydrated=useRef(false)
   const initialized=useRef(false),generation=useRef(0),submitting=useRef(false),alive=useRef(true)
@@ -167,6 +169,39 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     if(hydrated.current)save('layout.'+me.id,JSON.stringify({tabs,active,split,second,maximized}))
   },[me.id,tabs,active,split,second,maximized])
   useEffect(()=>{if(rail)save('rail',String(rail))},[rail])
+  // Desktop/webhook notifications (Q42). Transitions are read from the polled
+  // session list only; sessions this window ends itself never trigger one.
+  const endedByUs=useRef(new Set<string>())
+  const known=useRef(new Map<string,{live:boolean;controller:string|null;recipient:string|null;claimed_by:string|null}>())
+  const primed=useRef(false)
+  useEffect(()=>{
+    const prev=known.current,next=new Map<string,{live:boolean;controller:string|null;recipient:string|null;claimed_by:string|null}>()
+    const myId=me.owner?'owner':me.id
+    const silent=!primed.current  // the first snapshot after (re)load never notifies
+    if(ready)primed.current=true
+    for(const x of sessions){
+      next.set(x.session_id,{live:x.status==='live',controller:x.controller,recipient:x.recipient,claimed_by:x.claimed_by})
+      const was=prev.get(x.session_id)
+      if(x.demo)continue
+      const onScreen=x.session_id===active||x.session_id===second
+      const host=hosts.find(h=>h.id===x.host_id)
+      const label=host?.host?host.username+'@'+host.host:x.name
+      if(was?.live&&x.status==='ended'){
+        const ours=endedByUs.current.delete(x.session_id)
+        if(!silent&&!ours&&!onScreen){
+          if(was.controller&&was.controller!==myId)
+            sendNotify(notify,'task_done',{host:label,sessionId:x.session_id,title:x.name,body:who(was.controller,t,me.id)+' · '+t('任务已结束，请查看结果。','The task has ended. Check the outcome.')})
+          else if(was.controller===myId||was.recipient===myId||was.claimed_by===myId||tabs.includes(x.session_id))
+            sendNotify(notify,'ended',{host:label,sessionId:x.session_id,title:x.name,body:t('连接意外结束，请查看会话。','The session ended unexpectedly. Check the terminal.')})
+        }
+      }
+      const claimable=(!me.owner?x.recipient===me.id:x.recipient==='owner')&&me.role!=='observe'
+      const wasClaimable=was?(!me.owner?was.recipient===me.id:was.recipient==='owner'):false
+      if(!silent&&x.status==='live'&&claimable&&!x.claimed_by&&(!wasClaimable||was?.claimed_by)&&!onScreen)
+        sendNotify(notify,'handoff',{host:label,sessionId:x.session_id,title:x.name,body:t('有任务等待你领取。','A task is waiting for you to claim.')})
+    }
+    known.current=next
+  },[sessions,ready,active,second,tabs,me,hosts,t,notify])
   function toggleSide(){sidebar(!side);inspect(visible=>visible&&(!matchMedia('(max-width:780px)').matches||side))}
   function close(){show(undefined);choose(undefined);ask(undefined)}
   function openPanel(name:Modal,h?:Host){choose(h);show(name);if(matchMedia('(max-width:780px)').matches)sidebar(false)}
@@ -241,7 +276,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   function showControl(op:'private'|'close'|'dismiss',item:Session){
     const title=op==='private'?t('设为私密','Make private'):op==='dismiss'?t('清理会话','Clear session'):t('断开 SSH','Disconnect SSH')
     ask({title,ok:title,danger:true,body:op==='private'?t('将立即接管并移除所有 Agent。这个终端之后无法再次分享。','Take control and remove all agents. This session cannot be shared again.'):op==='dismiss'?t('本机将清除此终端画面。','Remove this terminal snapshot.'):t('这会结束远端连接。想让任务继续运行，请仅关闭标签。','This ends the connection. Close the tab to leave work running.'),
-      action:async()=>{await call(op,{session_id:item.session_id,epoch:item.epoch});await refresh()}})
+      action:async()=>{if(op==='close')endedByUs.current.add(item.session_id);await call(op,{session_id:item.session_id,epoch:item.epoch});await refresh()}})
   }
   useEffect(()=>{
     function keys(e:KeyboardEvent){
@@ -407,9 +442,11 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <div className="between"><b>Nyoru v{me.version}</b><span>{accountLabel(me,t)}</span></div>
         <div className="between"><span>{t('语言','Language')}</span><button onClick={changeLang}><Languages/>{en?'简体中文':'English'}</button></div>
         <div className="between"><span>{t('配色','Color theme')}</span><button onClick={theme}>{pro?t('专业主题','Professional'):t('夜猫主题','Night cat')}</button></div>
+        <div className="between"><span>{t('桌面通知','Desktop notifications')}</span><button aria-pressed={notify.desktop} onClick={()=>{const next={...notify,desktop:!notify.desktop};if(next.desktop)void askNotifyPermission().then(()=>{setNotify(next);saveNotifyPrefs(next)});else{setNotify(next);saveNotifyPrefs(next)}}}><Bell/>{notify.desktop?t('已开启','On'):t('已关闭','Off')}</button></div>
+        <label>{t('Webhook 地址（可选）','Webhook URL (optional)')}<input type="url" placeholder="https://" spellCheck={false} value={notify.webhook} onChange={e=>{const next={...notify,webhook:e.target.value};setNotify(next);saveNotifyPrefs(next)}}/><small>{t('任务事件会以 JSON（类型、主机、会话 ID、时间）POST 到此地址，失败时不重试。','Task events are POSTed here as JSON: type, host, session ID and time. Failures are never retried.')}</small></label>
         {me.local?<><button onClick={()=>openPanel('access')}><Globe/>{t('管理 Web 入口与授权','Manage web access')}</button>
         <p>{t('关闭窗口后，后台仍会持有 SSH 连接和已解锁的凭据。','After you close the window, the Worker keeps SSH sessions and unlocked credentials.')}</p>
-        <button className="danger" onClick={()=>ask({title:t('退出后台','Stop background services'),body:t('需要先断开所有 SSH 终端。退出后会清空内存凭据，配对失效。','Disconnect active SSH sessions first. Stopping clears in-memory credentials and pairing.'),ok:t('退出后台','Stop services'),danger:true,action:async()=>{await call('shutdown');stopped()}})}><Power/>{t('退出后台','Stop services')}</button></>:<button onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}
+        <button className="danger" onClick={()=>ask({title:t('退出后台','Stop background services'),body:t('需要先断开所有 SSH 终端。退出后会清空内存凭据，配对失效。','Disconnect active SSH sessions first. Stopping clears in-memory credentials and pairing.'),ok:t('退出后台','Stop services'),danger:true,action:async()=>{for(const x of sessions)if(x.status==='live')endedByUs.current.add(x.session_id);await call('shutdown');stopped()}})}><Power/>{t('退出后台','Stop services')}</button></>:<button onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}
       </div></Dialog>}
       {panel==='help'&&<Dialog t={t} close={close} title={t('使用说明','Help')}><div className="stack">
         <p>{t('关掉标签只会离开视图。要结束连接，先接管，再点断开 SSH。停止输入超过租约时，程序仍会运行。','Closing a tab leaves the session running. Take control and disconnect SSH to end it. The program can keep running after a lease expires.')}</p>
