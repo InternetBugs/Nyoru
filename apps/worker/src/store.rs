@@ -30,10 +30,30 @@ impl Store {
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, profile TEXT NOT NULL, sealed BLOB);
         CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, allowed TEXT NOT NULL, verifier TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE, layer TEXT NOT NULL DEFAULT 'host' CHECK(layer IN ('global','group','host','service')), scope TEXT, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS provenance(note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, session_id TEXT, reviewer TEXT, reviewed_at INTEGER);
         CREATE TABLE IF NOT EXISTS requests(actor TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL, time INTEGER NOT NULL, op TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(actor,id));
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, op TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL);")?;
+        // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
+        // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
+        let legacy = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes') \
+             AND NOT EXISTS(SELECT 1 FROM pragma_table_info('notes') WHERE name='layer')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if legacy {
+            conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+            conn.execute_batch(
+                "BEGIN;
+                CREATE TABLE notes_migrated(id TEXT PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE, layer TEXT NOT NULL DEFAULT 'host' CHECK(layer IN ('global','group','host','service')), scope TEXT, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
+                INSERT INTO notes_migrated(id,host_id,body,author,confirmed,created,layer,scope) SELECT id,host_id,body,author,confirmed,created,'host',NULL FROM notes;
+                DROP TABLE notes;
+                ALTER TABLE notes_migrated RENAME TO notes;
+                COMMIT;",
+            )?;
+            conn.execute_batch("PRAGMA foreign_keys=ON")?;
+        }
         conn.execute("INSERT OR IGNORE INTO env VALUES(1,?1)", [demo])?;
         ensure!(
             conn.query_row("SELECT demo FROM env", [], |r| r.get::<_, bool>(0))? == demo,
@@ -214,26 +234,46 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    pub fn notes(&self, id: &str, actor: &Actor) -> Result<Value> {
-        let mut q=self.conn.prepare("SELECT n.id,body,author,confirmed,created,session_id,reviewer,reviewed_at FROM notes n LEFT JOIN provenance p ON n.id=p.note_id WHERE host_id=?1 AND (confirmed=1 OR author=?2 OR ?3) ORDER BY n.rowid DESC LIMIT 100")?;
-        let result=q.query_map(params![id,actor.id,actor.owner],|r|{
+    /// 某主机可见的记忆 = global 层 + 该主机所属 group 的 group 层 + 该主机的
+    /// host 层；service 层只在点名同一服务时随行。返回项带 layer 与 scope 来源。
+    pub fn notes(&self, id: &str, actor: &Actor, service: Option<&str>) -> Result<Value> {
+        let group = self.host(id)?.group;
+        let mut q=self.conn.prepare("SELECT n.id,n.body,n.author,n.confirmed,n.created,session_id,reviewer,reviewed_at,n.layer,n.scope FROM notes n LEFT JOIN provenance p ON n.id=p.note_id WHERE (n.layer='global' OR (n.layer='host' AND n.host_id=?1) OR (n.layer='group' AND n.scope=?2) OR (n.layer='service' AND n.scope=?3)) AND (n.confirmed=1 OR n.author=?4 OR ?5) ORDER BY n.rowid DESC LIMIT 100")?;
+        let result=q.query_map(params![id,group,service,actor.id,actor.owner],|r|{
             let confirmed=r.get::<_,bool>(3)?;
             Ok(json!({"id":r.get::<_,String>(0)?,"text":r.get::<_,String>(1)?,"author":r.get::<_,String>(2)?,
                 "confirmed":confirmed,"status":if confirmed {"approved"} else {"pending"},"version":1,
                 "created":r.get::<_,u64>(4)?,"session_id":r.get::<_,Option<String>>(5)?,
-                "reviewer":r.get::<_,Option<String>>(6)?,"reviewed_at":r.get::<_,Option<u64>>(7)?}))
+                "reviewer":r.get::<_,Option<String>>(6)?,"reviewed_at":r.get::<_,Option<u64>>(7)?,
+                "layer":r.get::<_,String>(8)?,"scope":r.get::<_,Option<String>>(9)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Value::Array(result))
     }
     pub fn remember(&self, actor: &Actor, req: &Value) -> Result<Value> {
         let id = uuid::Uuid::new_v4().to_string();
+        // host_id 始终是授权锚点；只有 host 层把它存成归属，其余层归属在 layer/scope。
         let host = as_id(&req["host_id"])?;
+        let layer = req["layer"].as_str().unwrap_or("host");
+        ensure!(
+            matches!(layer, "global" | "group" | "host" | "service"),
+            "INVALID_ARGUMENT"
+        );
+        let scope = match layer {
+            "group" => Some(as_id(&req["group"])?),
+            "service" => Some(as_id(&req["service"])?),
+            _ => {
+                ensure!(req["group"].is_null() && req["service"].is_null(), "INVALID_ARGUMENT");
+                None
+            }
+        };
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO notes VALUES(?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO notes(id,host_id,layer,scope,body,author,confirmed,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 id,
-                host,
+                if layer == "host" { Some(host) } else { None },
+                layer,
+                scope,
                 text_field(req, "text", 4096)?,
                 actor.id,
                 actor.owner,
@@ -250,7 +290,17 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok(json!({"id":id,"confirmed":actor.owner,"version":1}))
+        Ok(json!({"id":id,"confirmed":actor.owner,"layer":layer,"version":1}))
+    }
+    /// 分组只作为 group 层记忆的可见性聚合，不建新表；None 清除分组。
+    pub fn set_group(&self, id: &str, group: Option<&str>) -> Result<Value> {
+        let mut host = self.host(id)?;
+        host.group = group.map(str::to_owned);
+        self.conn.execute(
+            "UPDATE hosts SET profile=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&host)?],
+        )?;
+        Ok(json!({"id":id,"group":host.group}))
     }
     pub fn approve(&self, id: &str, reviewer: &str) -> Result<Value> {
         let tx = self.conn.unchecked_transaction()?;

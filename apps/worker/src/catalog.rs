@@ -22,6 +22,9 @@ pub struct Host {
     pub fingerprint: String,
     pub tags: String,
     pub protected: bool,
+    /// 可选主机分组，缺省 null。group 层记忆按它聚合可见性。
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
@@ -50,6 +53,10 @@ impl Host {
         );
         let tags = req["tags"].as_str().unwrap_or_default();
         ensure!(tags.len() <= 500, "INVALID_ARGUMENT");
+        let group = match req.get("group") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(as_id(v)?.to_owned()),
+        };
         Ok(Self {
             id: Uuid::new_v4().simple().to_string(),
             name: text_field(req, "name", 96)?.to_owned(),
@@ -59,6 +66,7 @@ impl Host {
             fingerprint: fingerprint.to_owned(),
             tags: tags.to_owned(),
             protected: false,
+            group,
         })
     }
     pub fn public(&self, actor: &Actor, unlocked: bool) -> Value {
@@ -129,7 +137,7 @@ impl Catalog {
             let id = &host.id;
             let mut item = host.public(actor, self.keys.contains_key(id));
             if req["op"] == "prepare" {
-                item["memory"] = self.store.notes(id, actor)?;
+                item["memory"] = self.store.notes(id, actor, None)?;
                 item["can_open"] = json!(actor.write && self.keys.contains_key(id));
             }
             if query.is_empty() || item.to_string().to_lowercase().contains(&query) {

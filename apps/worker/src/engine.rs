@@ -178,7 +178,12 @@ impl Workspace {
                     }
                     db.remember(actor, req)
                 } else {
-                    db.notes(id, actor)
+                    // 服务层记忆只在点名同一服务时随行，其余层按主机聚合返回。
+                    let service = match req.get("service") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(as_id(v)?),
+                    };
+                    db.notes(id, actor, service)
                 }
             }
             "approve_memory" if actor.owner => db.approve(as_id(&req["id"])?, &actor.id),
@@ -186,6 +191,15 @@ impl Workspace {
             "lock" if actor.local => {
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
                 Ok(json!({"locked":true}))
+            }
+            // 分组仅影响 group 层记忆的可见性；不传或 null 清除分组。
+            "set_host_group" if actor.owner => {
+                let id = as_id(&req["host_id"])?;
+                let group = match req.get("group") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(as_id(v)?),
+                };
+                db.set_group(id, group)
             }
             "forget_host" if actor.local => {
                 let id = as_id(&req["host_id"])?;
@@ -257,6 +271,7 @@ impl Workspace {
                         fingerprint: String::new(),
                         tags: String::new(),
                         protected: false,
+                        group: None,
                     };
                     db.insert(&host, None)?;
                     added.push(host.id.clone());
