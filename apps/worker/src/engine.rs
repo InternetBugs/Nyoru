@@ -2708,6 +2708,22 @@ fn backup_write(dir: &str, bytes: &[u8], created: u64) -> Result<PathBuf> {
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                match backup_create_new(&path, bytes) {
+                    Ok(()) => {
+                        if std::fs::remove_file(&temp).is_err() {
+                            let _ = std::fs::remove_file(&path);
+                            return Err(anyhow!("BACKUP_WRITE_FAILED"));
+                        }
+                        return Ok(path);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&temp);
+                        return Err(anyhow!("BACKUP_WRITE_FAILED"));
+                    }
+                }
+            }
             Err(_) => {
                 let _ = std::fs::remove_file(&temp);
                 return Err(anyhow!("BACKUP_WRITE_FAILED"));
@@ -2716,6 +2732,24 @@ fn backup_write(dir: &str, bytes: &[u8], created: u64) -> Result<PathBuf> {
     }
     let _ = std::fs::remove_file(&temp);
     Err(anyhow!("BACKUP_WRITE_FAILED"))
+}
+
+/// 硬链接不可用时的跨文件系统兜底。create_new 仍然保证不会覆盖旧文件，
+/// 代价是目标文件本身不是原子替换，写入期间进程崩溃可能留下不完整文件。
+fn backup_create_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// 目录滚动：只清理本产品命名（nyoru-backup-*.nyoru-backup）的文件，
