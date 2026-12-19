@@ -182,6 +182,15 @@ const OVERWRITE: Field = Field {
         true,
     )
 };
+const EXPECTED_VERSION: Field = Field {
+    optional: true,
+    ..field(
+        "expected_version",
+        "Version from file_read. Refuses with SFTP_CONFLICT if the file changed since",
+        Kind::Text,
+        true,
+    )
+};
 const TEXT: Field = field(
     "text",
     "Shareable maintenance note without credentials or private output",
@@ -332,7 +341,7 @@ pub const OPERATIONS: &[Operation] = &[
         "file_write",
         "Create or replace one remote file in a single request. This changes remote state",
         Write,
-        &[HOST, PATH, FILE_DATA, OVERWRITE],
+        &[HOST, PATH, FILE_DATA, OVERWRITE, EXPECTED_VERSION],
     ),
 ];
 

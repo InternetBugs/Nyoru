@@ -439,17 +439,20 @@ async fn outside(
                 }
                 "file_read" => {
                     let max = req["max_bytes"].as_u64().unwrap_or(1024 * 1024).min(16 * 1024 * 1024);
-                    let data = nyoru_ssh::file_read(config, path, max)
+                    let (data, version) = nyoru_ssh::file_read(config, path, max)
                         .await
                         .map_err(|e| file_failure(op, e))?;
-                    json!({"data": BASE64.encode(&data), "size": data.len()})
+                    json!({"data": BASE64.encode(&data), "size": data.len(), "version": version})
                 }
                 _ => {
                     let raw = text_field(req, "data", 1_500_000)?;
                     let bytes = BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
                     ensure!(bytes.len() <= 1024 * 1024, "INVALID_ARGUMENT");
                     let overwrite = req["overwrite"].as_bool().unwrap_or(false);
-                    nyoru_ssh::file_write(config, path, &bytes, overwrite)
+                    // Some(expected_version) refuses with SFTP_CONFLICT when the
+                    // file changed since that version; None writes unconditionally.
+                    let expected = req["expected_version"].as_str();
+                    nyoru_ssh::file_write(config, path, &bytes, overwrite, expected)
                         .await
                         .map_err(|e| file_failure(op, e))?;
                     json!({"path": path, "size": bytes.len()})

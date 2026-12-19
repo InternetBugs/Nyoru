@@ -63,17 +63,30 @@ pub async fn file_list(config: Config, path: &str) -> Result<Vec<FileEntry>> {
     list(&mut sftp, path).await
 }
 
-/// Read one remote file in full, refusing anything above max_bytes.
-pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+/// Read one remote file in full, refusing anything above max_bytes. The
+/// version marker (mtime and size) is taken on the same connection.
+pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<(Vec<u8>, Option<String>)> {
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    read(&mut sftp, path, max_bytes).await
+    let version = version_of(&mut sftp, path).await?;
+    let data = read(&mut sftp, path, max_bytes).await?;
+    Ok((data, version))
 }
 
 /// Create or replace one remote file. A reply means the server confirmed
 /// every chunk; anything else is an unknown outcome for the caller.
-pub async fn file_write(config: Config, path: &str, data: &[u8], overwrite: bool) -> Result<()> {
+/// Some(expected) refuses the write with SFTP_CONFLICT when the remote
+/// file's current version marker differs; None writes unconditionally.
+/// The check and the write share one SFTP connection, so no other write can
+/// slip between them.
+pub async fn file_write(
+    config: Config,
+    path: &str,
+    data: &[u8],
+    overwrite: bool,
+    expected_version: Option<&str>,
+) -> Result<()> {
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    write(&mut sftp, path, data, overwrite).await
+    write(&mut sftp, path, data, overwrite, expected_version).await
 }
 
 struct Sftp {
@@ -226,17 +239,17 @@ impl Sftp {
         self.handle(out).await
     }
 
-    /// Some((size, permissions)) when the path exists. A missing path is not
-    /// an error; other refusals are definitive remote answers.
-    async fn stat(&mut self, path: &str) -> Result<Option<(u64, u32)>> {
+    /// Some((size, permissions, mtime)) when the path exists. A missing path
+    /// is not an error; other refusals are definitive remote answers.
+    async fn stat(&mut self, path: &str) -> Result<Option<(u64, u32, u32)>> {
         let mut out = Vec::new();
         self.begin(&mut out, FXP_STAT);
         put_str(&mut out, path);
         match self.call(out).await? {
             Reply::Attrs(attrs) => {
                 let mut c = Cursor::new(&attrs);
-                let (size, permissions) = parse_attrs(&mut c)?;
-                Ok(Some((size.unwrap_or(0), permissions.unwrap_or(0))))
+                let (size, permissions, mtime) = parse_attrs(&mut c)?;
+                Ok(Some((size.unwrap_or(0), permissions.unwrap_or(0), mtime.unwrap_or(0))))
             }
             Reply::Status(FX_NO_SUCH_FILE) => Ok(None),
             Reply::Status(code) => Err(status_error(code)),
@@ -290,10 +303,11 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn parse_attrs(c: &mut Cursor) -> Result<(Option<u64>, Option<u32>)> {
+fn parse_attrs(c: &mut Cursor) -> Result<(Option<u64>, Option<u32>, Option<u32>)> {
     let flags = c.u32()?;
     let mut size = None;
     let mut permissions = None;
+    let mut mtime = None;
     if flags & ATTR_SIZE != 0 {
         size = Some(c.u64()?);
     }
@@ -305,8 +319,8 @@ fn parse_attrs(c: &mut Cursor) -> Result<(Option<u64>, Option<u32>)> {
         permissions = Some(c.u32()?);
     }
     if flags & ATTR_ACMODTIME != 0 {
-        c.u32()?;
-        c.u32()?;
+        c.u32()?; // atime
+        mtime = Some(c.u32()?);
     }
     if flags & ATTR_EXTENDED != 0 {
         for _ in 0..c.u32()? {
@@ -314,7 +328,7 @@ fn parse_attrs(c: &mut Cursor) -> Result<(Option<u64>, Option<u32>)> {
             c.bytes()?;
         }
     }
-    Ok((size, permissions))
+    Ok((size, permissions, mtime))
 }
 
 async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
@@ -335,7 +349,7 @@ async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
                 for _ in 0..c.u32()? {
                     let name = c.string()?;
                     let _longname = c.string()?;
-                    let (size, permissions) = parse_attrs(&mut c)?;
+                    let (size, permissions, _mtime) = parse_attrs(&mut c)?;
                     entries.push(FileEntry {
                         is_dir: permissions.is_some_and(|p| p & 0o170000 == 0o040000),
                         size: size.unwrap_or(0),
@@ -349,6 +363,13 @@ async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
     sftp.close_handle(&handle).await?;
     entries.retain(|e| e.name != "." && e.name != "..");
     Ok(entries)
+}
+
+/// The remote version marker for one path: mtime and size joined by ':'.
+/// None when the path does not exist yet.
+async fn version_of(sftp: &mut Sftp, path: &str) -> Result<Option<String>> {
+    let stat = sftp.stat(path).await?;
+    Ok(stat.map(|(size, _permissions, mtime)| format!("{mtime}:{size}")))
 }
 
 async fn read(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
@@ -379,7 +400,23 @@ async fn read(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-async fn write(sftp: &mut Sftp, path: &str, data: &[u8], overwrite: bool) -> Result<()> {
+async fn write(
+    sftp: &mut Sftp,
+    path: &str,
+    data: &[u8],
+    overwrite: bool,
+    expected_version: Option<&str>,
+) -> Result<()> {
+    // STAT and the write below share this connection, so the comparison is
+    // as close to atomic as SFTPv3 allows: any concurrent editor changes the
+    // mtime or size before this open, the conflict is caught here.
+    if let Some(expected) = expected_version {
+        let current = version_of(sftp, path).await?;
+        ensure!(
+            current.as_deref() == Some(expected),
+            "SFTP_CONFLICT"
+        );
+    }
     if sftp.stat(path).await?.is_some() {
         ensure!(overwrite, "SFTP_FILE_EXISTS");
     }

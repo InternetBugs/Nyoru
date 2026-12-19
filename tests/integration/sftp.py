@@ -137,6 +137,39 @@ async def write_roundtrip(run, root, host):
     print("PASS  file_write round-trips bytes, refuses without overwrite and replays receipts")
 
 
+async def concurrent_edit(run, root, host):
+    # A reads version v1, B writes v2, A's write with v1 must be refused.
+    await rpc(run.muse, "file_write", host_id=host, path="shared.txt",
+              data=b64(b"editor A draft\n"))
+    first = await rpc(run.muse, "file_read", host_id=host, path="shared.txt")
+    v1 = first["version"]
+    check(isinstance(v1, str) and v1, "file_read did not return a version marker")
+
+    b_data = b"editor B rewrote everything\n"
+    await rpc(run.muse, "file_write", host_id=host, path="shared.txt",
+              data=b64(b_data), overwrite=True)
+    v2 = (await rpc(run.muse, "file_read", host_id=host, path="shared.txt"))["version"]
+    check(v2 != v1, "concurrent write did not change the version marker")
+
+    await rpc(run.muse, "file_write", host_id=host, path="shared.txt",
+              data=b64(b"editor A stale\n"), overwrite=True,
+              expected_version=v1, deny="SFTP_CONFLICT")
+    check((root / "shared.txt").read_bytes() == b_data,
+          "conflicting write changed the file content")
+
+    await rpc(run.muse, "file_write", host_id=host, path="shared.txt",
+              data=b64(b"editor A fresh\n"), overwrite=True, expected_version=v2)
+    check((root / "shared.txt").read_bytes() == b"editor A fresh\n",
+          "write with the current version did not land")
+
+    # Omitting expected_version keeps the old unconditional behavior.
+    await rpc(run.muse, "file_write", host_id=host, path="shared.txt",
+              data=b64(b"unconditional\n"), overwrite=True)
+    check((root / "shared.txt").read_bytes() == b"unconditional\n",
+          "write without expected_version was not unconditional")
+    print("PASS  Concurrent edits conflict on stale versions and pass on fresh ones")
+
+
 async def boundary(run, root, host):
     # The chroot never resolves outside its own tree, relative or absolute.
     secret = run.base / "outside-secret.txt"
@@ -226,6 +259,7 @@ async def run_test(options):
             check((root / "hello.txt").is_file(), "fixture did not seed the SFTP root")
             await listing_and_reads(run, host, codex)
             await write_roundtrip(run, root, host)
+            await concurrent_edit(run, root, host)
             await boundary(run, root, host)
             await authorization(run, fixture, host)
             await locked_credentials(run, fixture)
