@@ -18,7 +18,7 @@
         "minHeight": 600,
         "center": true,
         "resizable": true,
-        "decorations": true,
+        "decorations": false,
         "backgroundColor": "#111326"
       }
     ],
@@ -27,7 +27,7 @@
         {
           "identifier": "desktop-main",
           "windows": ["main"],
-          "permissions": ["allow-nyoru-rpc"]
+          "permissions": ["allow-nyoru-rpc", "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-is-maximized"]
         }
       ],
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"

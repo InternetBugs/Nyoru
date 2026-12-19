@@ -61,3 +61,11 @@
 .import-table tr.exists td{color:#8e94ae}
 .import-table td small{display:block;color:#d9b25f;font-size:11px}
 .import-table input{accent-color:var(--lav)}
+.winctl{display:flex;align-items:center;gap:2px;flex:none;margin-left:4px}
+.winctl .icon{width:34px;height:26px;border-radius:7px}
+.winctl .icon:hover{background:#ffffff1a;color:#f2f3ff}
+.winctl .icon:active{background:#ffffff2e}
+.winctl .win-close:hover{background:#e2454f;color:#fff}
+.entry-tools{position:absolute;z-index:3;top:10px;right:12px}
+.focus-tools{position:absolute;z-index:6;right:10px;top:10px;display:flex;align-items:center;gap:6px}
+.focus-tools .exit-focus{position:static}

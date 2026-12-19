@@ -1,6 +1,7 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
 import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
-import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
+import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
 import {Files} from './Files'
@@ -35,6 +36,24 @@ function readLayout(id:string){
   }catch{return}
 }
 
+function WindowControls({t}:{t:Text}) {
+  const [maximized,expand]=useState(false)
+  useEffect(()=>{
+    const win=desktopWindow()
+    if(!win)return
+    let live=true,off:undefined|(()=>void)
+    void win.onResized(()=>{void win.isMaximized().then(expand)}).then(stop=>{if(live)off=stop;else stop()})
+    void win.isMaximized().then(expand)
+    return()=>{live=false;off?.()}
+  },[])
+  const win=desktopWindow()
+  return <div className="winctl">
+    <IconButton icon={Minus} label={t('最小化','Minimize')} onClick={()=>void win?.minimize()}/>
+    <IconButton icon={maximized?Copy:Square} label={maximized?t('还原','Restore'):t('最大化','Maximize')} onClick={()=>void win?.toggleMaximize()}/>
+    <IconButton icon={X} className="win-close" label={t('关闭窗口','Close window')} onClick={()=>void win?.close()}/>
+  </div>
+}
+
 export default function App(){
   const [language,languageTo]=useState(()=>preference('language',navigator.language.toLowerCase().startsWith('zh')?'zh':'en'))
   const [pro,setPro]=useState(()=>preference('theme','cat')==='pro')
@@ -64,7 +83,8 @@ export default function App(){
     if(me.owner||me.local)throw new Error(t('对端身份必须是受限实例','Expected a restricted identity'))
     setRemote({call,me,peer:addr})
   }
-  if(!route)return <main className="entry">
+  if(!route)return <main className="entry" data-tauri-drag-region={native?'':undefined}>
+    {native&&<div className="entry-tools"><WindowControls t={t}/></div>}
     <section><div className="brand"><img src="./icon.png" alt=""/>Nyoru</div>
     <h1>{stopped?t('后台已退出','Worker stopped'):native?t('连接本机工作区','Connecting locally'):t('打开工作区','Open workspace')}</h1>
     {(!native)&&<p>{t('在桌面端的「访问与授权」中打开 Web 入口，再粘贴短期令牌。','Enable Web in desktop Access and paste a short-lived browser token.')}</p>}
@@ -336,7 +356,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   </>:paneEmpty(1)
 
   return <main className={'shell '+(pro?'professional ':'')+(focus?'focus':'')} style={rail?({'--rail':rail+'px'} as CSSProperties):undefined}>
-    {!focus&&<header className="bar">
+    {!focus&&<header className="bar" data-tauri-drag-region={native?'deep':undefined}>
       <button className="brand" onClick={()=>pick()}><img src="./icon.png" alt=""/>Nyoru</button>
       <IconButton icon={PanelLeft} aria-expanded={side} label={t('切换侧栏','Toggle sidebar')} onClick={toggleSide}/>
       <span className="device-name">{peer?<Link2/>:native?<Monitor/>:<Globe/>}{peer||(me.demo?t('演示工作区','Demo workspace'):native?t('本机工作区','Local workspace'):t('网页工作区','Web workspace'))}</span>
@@ -345,6 +365,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       <button className="icon" title={t('切换语言','Change language')} onClick={changeLang}>{en?'中':'EN'}</button>
       <IconButton icon={CircleHelp} label={t('帮助','Help')} onClick={()=>openPanel('help')}/>
       <IconButton icon={Settings2} label={t('设置','Settings')} onClick={()=>openPanel('settings')}/>
+      {native&&<WindowControls t={t}/>}
     </header>}
     <div className="panes">
       {!focus&&side&&<><button className="scrim" aria-hidden="true" tabIndex={-1} onClick={toggleSide}/><aside className="rail">
@@ -382,7 +403,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
           <div className="spacer"/>
           {s&&<><IconButton icon={Columns2} aria-pressed={split} label={t('分屏','Split view')} onClick={toggleSplit}/><IconButton icon={Search} label={t('查找终端输出','Search terminal')} onClick={()=>find(!search)}/><IconButton icon={Maximize2} label={t('专注模式','Focus mode')} onClick={()=>zoom(true)}/><IconButton icon={PanelRight} aria-expanded={inspector} label={t('会话详情','Session details')} onClick={()=>inspect(!inspector)}/></>}
         </nav>}
-        {focus&&<IconButton className="exit-focus" icon={Minimize2} label={t('退出专注','Exit focus')} onClick={()=>zoom(false)}/>}
+        {focus&&<div className="focus-tools"><IconButton className="exit-focus" icon={Minimize2} label={t('退出专注','Exit focus')} onClick={()=>zoom(false)}/>{native&&<WindowControls t={t}/>}</div>}
         {fault!=null&&<div role="alert" className="flash"><p>{describe(fault,t)}</p><IconButton icon={X} label={t('关闭提示','Dismiss')} onClick={()=>report(undefined)}/></div>}
         {!ready?<div className="waiting"><Spin/>{offline?t('无法读取工作区，正在重连','Workspace offline. Reconnecting…'):t('读取工作区…','Loading workspace…')}</div>:!s&&!split?<div className="welcome">
           <div className="cover"><div className="cover-copy"><span className="eyebrow"><i/>{me.demo?'NYORU LAB':peer?'REMOTE SSH':'NYORU SSH'}</span>
@@ -414,7 +435,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         </section>
       </aside></>}
     </div>
-    <footer className="status"><i className={'led '+(ready&&!offline?'good':'')}/><span>{offline?t('后台失联','Disconnected'):ready?accountLabel(me,t):t('连接中','Connecting')}</span><div className="spacer"/>{working&&<Spin/>}{s&&<><span>{s.demo?'DEMO':'SSH'}</span><span>{actualFrame?.cols} × {actualFrame?.rows}</span><span>UTF-8</span></>}<span>v{me.version}</span></footer>
+    <footer className="status" data-tauri-drag-region={native?'deep':undefined}><i className={'led '+(ready&&!offline?'good':'')}/><span>{offline?t('后台失联','Disconnected'):ready?accountLabel(me,t):t('连接中','Connecting')}</span><div className="spacer"/>{working&&<Spin/>}{s&&<><span>{s.demo?'DEMO':'SSH'}</span><span>{actualFrame?.cols} × {actualFrame?.rows}</span><span>UTF-8</span></>}<span>v{me.version}</span></footer>
 
     {confirm?<Confirm info={confirm} close={close} t={t}/>:<>
       {panel==='access'&&me.local&&<Access {...shared}/>}

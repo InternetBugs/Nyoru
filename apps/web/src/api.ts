@@ -13,9 +13,11 @@ export type Memory = {id:string;text:string;author:string;confirmed:boolean;crea
 export type Text = (zh:string, en:string) => string
 
 type Reply<T> = {ok:true; data:T} | {ok:false; code:string; message:string}
-type Desktop = {core: {invoke: <T>(name:string, data:{request:Record<string,unknown>})=>Promise<Reply<T>>}}
+type DesktopWindow = {minimize():Promise<void>;toggleMaximize():Promise<void>;close():Promise<void>;isMaximized():Promise<boolean>;onResized(handler:()=>void):Promise<()=>void>}
+type Desktop = {core: {invoke: <T>(name:string, data:{request:Record<string,unknown>})=>Promise<Reply<T>>};window:{getCurrentWindow:()=>DesktopWindow}}
 const desktop = (window as unknown as {__TAURI__?: Desktop}).__TAURI__
 export const native = Boolean(desktop)
+export const desktopWindow = () => desktop?.window.getCurrentWindow()
 export class Fault extends Error {
   constructor(readonly code:string, message:string, readonly requestId?:string) { super(message) }
 }
