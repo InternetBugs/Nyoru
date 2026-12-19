@@ -31,13 +31,21 @@ pub struct Host {
     pub jump: Vec<String>,
 }
 
-pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
-    let host = text_field(req, "host", 253)?;
+pub fn validate_endpoint_host(host: &str) -> Result<()> {
     ensure!(
-        host.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-.:%_".contains(&c)),
+        !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-.:%_".contains(&c)),
         "INVALID_ARGUMENT"
     );
+    Ok(())
+}
+
+pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
+    let host = text_field(req, "host", 253)?;
+    validate_endpoint_host(host)?;
     let port = if req.get("port").is_some() {
         req["port"].as_u64().ok_or_else(invalid)?
     } else {
@@ -120,6 +128,11 @@ impl Host {
 
 pub fn credential(req: &Value) -> Result<Credentials> {
     let c: Credentials = serde_json::from_value(req["auth"].clone()).map_err(|_| invalid())?;
+    validate_credential(&c)?;
+    Ok(c)
+}
+
+pub fn validate_credential(c: &Credentials) -> Result<()> {
     match &c {
         Credentials::Password { secret } => ensure!(
             !secret.is_empty() && secret.len() <= 4096,
@@ -132,7 +145,7 @@ pub fn credential(req: &Value) -> Result<Credentials> {
             "INVALID_ARGUMENT"
         ),
     }
-    Ok(c)
+    Ok(())
 }
 
 pub struct Catalog {

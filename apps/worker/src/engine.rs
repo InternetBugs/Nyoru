@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -831,12 +833,12 @@ impl Workspace {
     }
 }
 
-/// 按转发 id 停止并回收一条活动条目：先 stop 信号后 abort 任务。
+/// 按转发 id 停止一条活动条目。pump 收到 stop 后会自行断开 SSH，
+/// 不能在这里 abort，否则会跳过它的清理路径。
 fn remove_forward(forwards: &mut Vec<ForwardEntry>, id: &str) -> bool {
     if let Some(at) = forwards.iter().position(|f| f.id == id) {
         let entry = forwards.remove(at);
         let _ = entry.stop.send(());
-        entry.task.abort();
         return true;
     }
     false
@@ -848,7 +850,6 @@ fn stop_forwards(forwards: &mut Vec<ForwardEntry>, host_id: &str) {
     for f in forwards.drain(..) {
         if f.host_id == host_id {
             let _ = f.stop.send(());
-            f.task.abort();
         } else {
             rest.push(f);
         }
@@ -889,8 +890,6 @@ fn effect(op: &str) -> bool {
             | "extension_list"
             | "recording_list"
             | "recording_read"
-            | "recording_delete"
-            | "recording_start"
             | "backup_config_get"
     )
 }
@@ -1575,12 +1574,7 @@ async fn outside(
             );
             ensure!(payload.len() <= 4 * 1024 * 1024, "LIMIT_REACHED");
             let bytes = backup_seal(&payload, passphrase)?;
-            std::fs::create_dir_all(dir)
-                .map_err(|_| anyhow::anyhow!("BACKUP_WRITE_FAILED"))?;
-            let path =
-                Path::new(dir).join(format!("nyoru-backup-{}.nyoru-backup", utc_stamp(wall())));
-            std::fs::write(&path, &bytes)
-                .map_err(|_| anyhow::anyhow!("BACKUP_WRITE_FAILED"))?;
+            let path = backup_write(dir, &bytes, wall())?;
             // 目录滚动：按文件名（UTC 戳即时序）保留最近 keep 个备份。
             backup_retain(dir, keep);
             Ok(json!({"path": path.to_string_lossy(), "count": picked.len()}))
@@ -1598,6 +1592,11 @@ async fn outside(
             let payload = backup_open(&file, passphrase)?;
             let payload: Value = serde_json::from_slice(&payload)
                 .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+            ensure!(
+                payload["format"] == "nyoru-backup"
+                    && payload["version"].as_u64() == Some(BACKUP_VERSION as u64),
+                "BACKUP_DECRYPT"
+            );
             let list = payload["entries"]
                 .as_array()
                 .cloned()
@@ -1612,9 +1611,12 @@ async fn outside(
                 ),
                 _ => bail!("INVALID_ARGUMENT"),
             };
-            let vault = req["vault_passphrase"]
-                .as_str()
-                .filter(|s| !s.is_empty());
+            let vault = match req.get("vault_passphrase") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+                Some(Value::String(_)) => None,
+                _ => bail!("INVALID_ARGUMENT"),
+            };
             if let Some(pass) = vault {
                 ensure!(pass.chars().count() >= 8, "INVALID_ARGUMENT");
             }
@@ -2635,6 +2637,87 @@ fn backup_open(file: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
+/// 以私有权限写入备份，并用临时文件 + 硬链接完成同目录原子落盘。
+/// 硬链接创建失败时不会覆盖同名旧备份，因此同一秒内的导出会顺延文件名。
+fn backup_write(dir: &str, bytes: &[u8], created: u64) -> Result<PathBuf> {
+    let dir = Path::new(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(dir)
+            .map_err(|_| anyhow!("BACKUP_WRITE_FAILED"))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir).map_err(|_| anyhow!("BACKUP_WRITE_FAILED"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| anyhow!("BACKUP_WRITE_FAILED"))?;
+    }
+
+    let temp = dir.join(format!(
+        ".nyoru-backup-{}-{}.tmp",
+        utc_stamp(created),
+        Uuid::new_v4().simple()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|_| anyhow!("BACKUP_WRITE_FAILED"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(_) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(anyhow!("BACKUP_WRITE_FAILED"));
+        }
+    }
+    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(anyhow!("BACKUP_WRITE_FAILED"));
+    }
+    drop(file);
+
+    for offset in 0..1000u64 {
+        let path = dir.join(format!(
+            "nyoru-backup-{}.nyoru-backup",
+            utc_stamp(created.saturating_add(offset))
+        ));
+        match std::fs::hard_link(&temp, &path) {
+            Ok(()) => {
+                if std::fs::remove_file(&temp).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(anyhow!("BACKUP_WRITE_FAILED"));
+                }
+                #[cfg(unix)]
+                {
+                    if let Ok(directory) = OpenOptions::new().read(true).open(dir) {
+                        let _ = directory.sync_all();
+                    }
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(anyhow!("BACKUP_WRITE_FAILED"));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&temp);
+    Err(anyhow!("BACKUP_WRITE_FAILED"))
+}
+
 /// 目录滚动：只清理本产品命名（nyoru-backup-*.nyoru-backup）的文件，
 /// 按文件名序保留最近 keep 个；删除失败留待下次备份再试。
 fn backup_retain(dir: &str, keep: usize) {
@@ -2660,35 +2743,43 @@ fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
     let id = as_id(&e["id"]).map_err(|_| bad())?;
     let cred: crate::Credentials =
         serde_json::from_value(e["secret"].clone()).map_err(|_| bad())?;
+    catalog::validate_credential(&cred).map_err(|_| bad())?;
     let name = e["name"].as_str().ok_or_else(bad)?;
     ensure!(!name.is_empty() && name.len() <= 96, "BACKUP_DECRYPT");
     let host = e["host"].as_str().ok_or_else(bad)?;
-    ensure!(!host.is_empty() && host.len() <= 253, "BACKUP_DECRYPT");
+    catalog::validate_endpoint_host(host).map_err(|_| bad())?;
     let username = e["username"].as_str().ok_or_else(bad)?;
     ensure!(!username.is_empty() && username.len() <= 128, "BACKUP_DECRYPT");
     let port = e["port"]
         .as_u64()
         .filter(|p| (1..=65535).contains(p))
         .ok_or_else(bad)? as u16;
-    let fingerprint = e["fingerprint"].as_str().unwrap_or_default();
-    ensure!(fingerprint.is_empty() || (fingerprint.starts_with("SHA256:") && fingerprint.len() == 50), "BACKUP_DECRYPT");
-    let tags = e["tags"].as_str().unwrap_or_default();
-    ensure!(tags.len() <= 256, "BACKUP_DECRYPT");
-    let group = match e["group"].as_str() {
-        None | Some("") => None,
-        Some(g) => {
-            ensure!(g.len() <= 96, "BACKUP_DECRYPT");
-            Some(g.to_owned())
-        }
+    let fingerprint = match e.get("fingerprint") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s.as_str(),
+        _ => return Err(bad()),
     };
-    let jump: Vec<String> = match e["jump"].as_array() {
-        None => vec![],
-        Some(list) => {
+    ensure!(fingerprint.is_empty() || (fingerprint.starts_with("SHA256:") && fingerprint.len() == 50), "BACKUP_DECRYPT");
+    let tags = match e.get("tags") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s.as_str(),
+        _ => return Err(bad()),
+    };
+    ensure!(tags.len() <= 500, "BACKUP_DECRYPT");
+    let group = match e.get("group") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(v) => Some(as_id(v).map_err(|_| bad())?.to_owned()),
+    };
+    let jump: Vec<String> = match e.get("jump") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(list)) => {
             ensure!(list.len() <= 16, "BACKUP_DECRYPT");
             list.iter()
                 .map(|v| Ok(as_id(v).map_err(|_| bad())?.to_owned()))
                 .collect::<Result<_>>()?
         }
+        _ => return Err(bad()),
     };
     Ok((
         Host {
@@ -2705,4 +2796,59 @@ fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
         },
         cred,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_operations_require_receipts() {
+        assert!(effect("backup_config_set"));
+        assert!(effect("recording_start"));
+        assert!(effect("recording_delete"));
+        assert!(!effect("backup_config_get"));
+        assert!(!effect("recording_read"));
+    }
+
+    #[test]
+    fn backup_entry_uses_host_and_credential_contracts() {
+        let valid = json!({
+            "id": "host-1",
+            "name": "test",
+            "host": "db.example.com",
+            "port": 22,
+            "username": "operator",
+            "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "tags": "edge",
+            "group": "site-a",
+            "jump": [],
+            "secret": {"kind": "key", "pem": "PRIVATE KEY", "passphrase": null}
+        });
+        assert!(backup_entry(&valid).is_ok());
+
+        let mut bad_secret = valid.clone();
+        bad_secret["secret"]["pem"] = json!("");
+        assert!(backup_entry(&bad_secret).is_err());
+
+        let mut bad_host = valid.clone();
+        bad_host["host"] = json!("db.example.com:22/invalid");
+        assert!(backup_entry(&bad_host).is_err());
+
+        let mut bad_group = valid;
+        bad_group["group"] = json!("group with spaces");
+        assert!(backup_entry(&bad_group).is_err());
+    }
+
+    #[test]
+    fn backup_write_does_not_overwrite_same_second() {
+        let dir = std::env::temp_dir().join(format!("nyoru-backup-test-{}", Uuid::new_v4()));
+        let first = backup_write(dir.to_str().unwrap(), b"first", 1_700_000_000).unwrap();
+        let second = backup_write(dir.to_str().unwrap(), b"second", 1_700_000_000).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
