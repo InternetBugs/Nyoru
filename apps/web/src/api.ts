@@ -19,7 +19,16 @@ export const native = Boolean(desktop)
 export class Fault extends Error {
   constructor(readonly code:string, message:string, readonly requestId?:string) { super(message) }
 }
-const reads = new Set(['whoami','status','prepare','hosts','probe','observe','memory','events','agents','sessions','session','tasks','heartbeat','operation','peer_info'])
+const reads = new Set(['whoami','status','prepare','hosts','probe','observe','memory','events','agents','sessions','session','tasks','heartbeat','operation','peer_info','web_status'])
+
+export function peerClient(local:Rpc,addr:string):Rpc {
+  return async <T>(op:string,args:Record<string,unknown>={})=>{
+    const request_id=reads.has(op)?undefined:crypto.randomUUID()
+    const result=await local<Reply<T>>('peer_rpc',{addr,request:{...args,op,request_id}})
+    if(!result.ok)throw new Fault(result.code,result.message,request_id)
+    return result.data
+  }
+}
 
 // Credentials and viewer IDs stay in this window only. Only retry reads in the UI.
 export function connect(token=''):Rpc {

@@ -13,6 +13,7 @@ type Props = {
   call: Rpc
   onFrame: (f: Frame) => void
   onError: (e: unknown) => void
+  onRetake?: () => void
   en: boolean
   search: boolean
   onHideSearch: () => void
@@ -197,8 +198,21 @@ function mountTerminal(
       if (!writable() || !lease || !host.clientHeight || !host.clientWidth) return
       const dims = fit.proposeDimensions()
       if (!dims || !Number.isFinite(dims.cols + dims.rows)) return
-      const cols = Math.min(400, Math.max(2, dims.cols))
-      const rows = Math.min(200, Math.max(2, dims.rows))
+      let cols = Math.min(400, Math.max(2, dims.cols))
+      let rows = Math.min(200, Math.max(2, dims.rows))
+      // vt100 crops existing cells when its grid shrinks. Keep occupied rows
+      // and columns scrollable when taking over on a smaller display.
+      const buffer = term.buffer.normal
+      if (cols < term.cols || rows < term.rows) {
+        if (buffer.cursorX >= cols) cols = term.cols
+        if (buffer.cursorY >= rows) rows = term.rows
+        for (let y = 0; y < term.rows && (cols < term.cols || rows < term.rows); y++) {
+          const line = buffer.getLine(buffer.baseY + y)
+          if (!line) continue
+          if (y >= rows && line.translateToString(true)) rows = term.rows
+          if (cols < term.cols && (line.translateToString(true, cols) || line.getCell(cols - 1)?.getWidth() === 2)) cols = term.cols
+        }
+      }
       const key = [lease.epoch, cols, rows].join('/')
       if (proposed === key) return
       const initial = !proposed
@@ -456,7 +470,8 @@ export function TerminalPane(props: Props) {
       {notice === 'denied' ? <><TriangleAlert size={17}/>{t('无法查看此终端，请检查会话和授权。',
         'Terminal unavailable. Check the session and your access.')}</> :
         notice === 'unknown' ? <><TriangleAlert size={17}/>{t('写入结果未知，已暂停输入。请核对画面后重新接管。',
-        'Write outcome unknown. Input paused. Check the terminal and retake control.')}</> :
+        'Write outcome unknown. Input paused. Check the terminal and retake control.')}
+        {props.onRetake&&<button type="button" onClick={props.onRetake}>{t('重新接管','Retake')}</button>}</> :
         <><WifiOff size={17}/>{t('连接中断，正在恢复读取。未发送的按键已清除。',
           'Connection lost. Retrying reads. Unsent keys were discarded.')}</>}
     </div>}
