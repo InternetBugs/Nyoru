@@ -1,0 +1,51 @@
+# Agent 接入规范草案
+
+首个验证问题是两个真实平台能否读取同一条无敏感信息的测试任务，再以不同身份提交回执。下面的接口为设计目标，尚无已部署的端点。
+
+| 题号 | 决定 |
+|---|---|
+| Q47 | 首批适配本地 Codex 与 Meta Muse。分别在用户实际使用的宿主里验证，记录版本、认证方式和限制。 |
+| Q79 | MCP、CLI、HTTP 和 SDK 共用一个业务入口。公开模型生成 OpenAPI 和 JSON Schema。 |
+| Q80 | Agent 身份管理长期授权。每个实例单独认证，任务记录参与者。没有外部对话 ID 时使用 Nyoru 任务 ID。 |
+| Q81 | 提供接入向导。展示配置变更，经确认后应用。不能自动配置的平台给出手动步骤与只读自检。 |
+| Q82 | Muse 优先走用户开启的 HTTPS 入口。只开放授权工具，不开放设备管理和凭据导出。未来可选托管转发或直连。 |
+| Q83 | 可搜索时按需加载工具，否则提供精简工具集，另有完整模式。服务端每次独立验证权限。 |
+| Q84 | prepare 汇总已授权的服务、主机、维护说明、来源、风险和候选节点。只读，无副作用，遇到歧义先选目标。 |
+| Q85 | 短操作直接返回。长操作返回持久任务 ID，支持轮询和可选通知。双方声明支持后才启用 MCP Tasks。 |
+| Q86 | 收件箱可指向实例、Agent 或获准的参与者。任务协调节点原子确认唯一负责人，离线只看已同步摘要。 |
+| Q87 | 交接文档区分事实和推测。默认不传原始聊天记录。引用历史和文件时重新检查读权限。 |
+| Q88 | 每个 Agent 分别限制资产、记忆、历史和其他任务的可见范围。云端按最少必要信息返回。 |
+| Q89 | 按平台生成 MCP 说明、Skill、连接器说明或 AGENTS.md 片段。写入外部文件由用户选择。 |
+| Q90 | 客户端可创建任务，Agent 可领取和交还。第一版不主动启动外部 Agent。 |
+
+## 最小可验证交互
+
+1. 接入后以服务端验证的实例身份查询自身能力。实例名只用于展示。禁用实例后重试，预期拒绝访问。
+2. 用 `search` 和 `prepare` 获取 Blog 的候选记录。`task` 领取工作。`handoff` 取得经授权的交接包。领取成功不会自动获得终端输入权。
+3. `observe` 返回当前画面、序号、可用历史范围、等待状态及其依据。`terminal` 在确认交接后才允许操作持续终端。独立操作用 `exec`。结果未知时取原操作状态。
+4. 通过 `memory` 追加经验。交接包写明目标、已完成事项、现状、变更文件、失败尝试、下一步建议和待决定事项。主机、服务、终端、证据使用 ID 引用。
+
+### 收件箱示例
+
+```json
+{
+  "task_id": "T42",
+  "state": "WaitingHandoff",
+  "session_id": "S17",
+  "recipient": "Codex",
+  "goal": "验证两个提示都只收到一次回答",
+  "observed": ["首个回答已收到", "当前为第二个提示"],
+  "next": "读取最新屏幕后再申请输入权",
+  "can_write": false
+}
+```
+
+公开接口建议用 `GET /v1/tasks/{id}` 查询，`POST /v1/tasks/{id}/claim` 申请领取。变更携带请求 ID 和预期版本。用 `FORBIDDEN`、`ALREADY_CLAIMED`、`STALE_CONTROL`、`HISTORY_GAP`、`RESULT_UNKNOWN` 区分错误。过期控制权重新申请，历史缺口补快照，结果未知不重试写入。
+
+任务从 Pending 进入 Running，可暂停在 WaitingInput、WaitingApproval 或 WaitingHandoff。Completed、Failed、Cancelled 为终态。证据不足进入 Unknown 等待核实。取消请求只有在确认停止后才能标记 Cancelled。
+
+## 证据边界
+
+[Codex MCP](https://developers.openai.com/codex/mcp/) 支持本地 stdio 与远程 Streamable HTTP。仍需在 T3 Code 实测工具发现与超时。[Meta Muse](https://www.meta.com/help/superintelligence/1687253048996149/) 提供自定义连接器流程。其持续交互、认证兼容性及工具调用时限待实测，不能预设支持 MCP、CLI 或自动唤醒。外部平台已取得的数据可能保留在其历史中。
+
+参考 [MCP 工具规范](https://modelcontextprotocol.io/specification/latest/server/tools) 与 [异步任务扩展](https://modelcontextprotocol.io/extensions/tasks/overview)。
