@@ -1,0 +1,310 @@
+use crate::{Actor, Host, as_id, invalid, text_field, unix};
+use anyhow::{Result, bail, ensure};
+use nyoru_control::Control;
+use nyoru_screen::Screen;
+use nyoru_ssh::Shell;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+pub const DEMO_HOST: &str = "night-lab";
+const MAX_INPUT: usize = 64 * 1024;
+
+pub fn size(req: &Value) -> Result<(u16, u16)> {
+    let cols = req["cols"].as_u64().unwrap_or(120);
+    let rows = req["rows"].as_u64().unwrap_or(40);
+    ensure!(
+        (2..=400).contains(&cols) && (2..=200).contains(&rows),
+        "INVALID_ARGUMENT"
+    );
+    Ok((cols as u16, rows as u16))
+}
+
+enum Write {
+    Keys(String),
+    Size(u16, u16),
+    Close,
+}
+struct Instruction {
+    op: Write,
+    reply: oneshot::Sender<bool>,
+}
+
+struct Display {
+    screen: Mutex<Screen>,
+    ended: AtomicBool,
+}
+impl Display {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            screen: Mutex::new(Screen::new(cols, rows)),
+            ended: AtomicBool::new(false),
+        }
+    }
+    fn feed(&self, buf: &[u8]) {
+        self.screen.lock().unwrap().feed(buf)
+    }
+    fn resize(&self, cols: u16, rows: u16) {
+        self.screen.lock().unwrap().resize(cols, rows)
+    }
+    fn seq(&self) -> u64 {
+        self.screen.lock().unwrap().seq()
+    }
+}
+
+/// The session serializes every input until the I/O task has accepted it. This
+/// leaves no unvalidated queue behind the controller when a takeover completes.
+async fn pump(mut ssh: Shell, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
+    loop {
+        tokio::select! {
+            bytes=ssh.recv()=>match bytes {Some(b)=>display.feed(&b),None=>break},
+            instruction=rx.recv()=>{
+                let Some(Instruction{op,reply})=instruction else {break};
+                let result=match op {
+                    Write::Keys(s)=>ssh.write(s.as_bytes()).await,
+                    Write::Size(c,r)=>ssh.resize(c,r).await.map(|_|display.resize(c,r)),
+                    Write::Close=>{let _=reply.send(ssh.close().await.is_ok());break;}
+                };
+                let _=reply.send(result.is_ok());
+                if result.is_err(){break;}
+            }
+        }
+    }
+    display.ended.store(true, Ordering::Release);
+}
+
+pub struct Session {
+    pub id: String,
+    pub host: String,
+    title: String,
+    created: u64,
+    pub control: Control,
+    participants: BTreeSet<String>,
+    note: String,
+    private: bool,
+    display: Arc<Display>,
+    writer: Option<mpsc::Sender<Instruction>>,
+    pub demo_stage: u8,
+    trail: Vec<Value>,
+}
+
+impl Session {
+    pub fn live(ssh: Shell, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
+        let mut s = Self::new(&host.id, &host.name, &actor.id, cols, rows, now);
+        let (tx, rx) = mpsc::channel(1);
+        tokio::spawn(pump(ssh, s.display.clone(), rx));
+        s.writer = Some(tx);
+        s
+    }
+    pub fn demo(_now: u64) -> Self {
+        let s = Self::new(DEMO_HOST, "Night Lab", "muse", 76, 23, 0);
+        s.display.feed(b"\x1b[38;5;147mnyoru\x1b[0m  /  isolated demo\r\n\r\n\x1b[38;5;122mdeploy@night-lab\x1b[0m:\x1b[38;5;111m~/blog\x1b[0m$ ./verify\r\n\x1b[38;5;245mprocess 4821   /   marker LUNA-17\x1b[0m\r\n\r\n  \x1b[38;5;122m[ok]\x1b[0m  Blog assets ready\r\n  \x1b[38;5;122m[ok]\x1b[0m  Health check passed\r\n\r\n\x1b[38;5;222m[1/2]\x1b[0m Confirm the preview (first) > ");
+        s
+    }
+    fn new(host: &str, title: &str, actor: &str, cols: u16, rows: u16, now: u64) -> Self {
+        let mut s = Self {
+            id: Uuid::new_v4().simple().to_string(),
+            host: host.to_string(),
+            title: title.to_owned(),
+            created: unix(),
+            control: Control::new(actor, now),
+            participants: BTreeSet::from([actor.to_string()]),
+            note: String::new(),
+            private: false,
+            display: Arc::new(Display::new(cols, rows)),
+            writer: None,
+            demo_stage: 0,
+            trail: vec![],
+        };
+        s.record(actor, "open");
+        s
+    }
+    pub fn is_demo(&self) -> bool {
+        self.host == DEMO_HOST
+    }
+    pub fn ended(&self) -> bool {
+        self.display.ended.load(Ordering::Acquire)
+    }
+    pub fn record(&mut self, actor: &str, op: &str) {
+        if self.trail.len() >= 40 {
+            self.trail.remove(0);
+        }
+        self.trail
+            .push(json!({"actor":actor,"op":op,"time":unix()}));
+    }
+    pub fn update(&mut self, now: u64) {
+        if (self.control.holder().is_some() || self.control.recipient().is_some()) && self.ended() {
+            self.control.release();
+            self.record("worker", "ended");
+        } else if !self.is_demo() && self.control.expire(now) {
+            self.record("worker", "expired");
+        }
+    }
+    pub fn revoke(&mut self, id: &str) {
+        let scope = format!("owner@{id}.");
+        let matches = |who: &str| who == id || (id.starts_with("web-") && who.starts_with(&scope));
+        self.participants.retain(|p| !matches(p));
+        if self.control.holder().is_some_and(matches)
+            || self.control.recipient().is_some_and(matches)
+            || self.control.claimant().is_some_and(matches)
+        {
+            self.control.release();
+            self.record(id, "revoked");
+        }
+    }
+    pub fn can_view(&self, actor: &Actor) -> bool {
+        actor.owner
+            || (!self.private
+                && actor.can_host(&self.host)
+                && self.participants.contains(&actor.id))
+    }
+    pub fn info(&self, actor: &Actor) -> Value {
+        let ctl = &self.control;
+        json!({"session_id":self.id,"task_id":self.id,"host_id": self.host,"name":self.title,
+            "epoch":ctl.epoch(), "seq":self.display.seq(),"created":self.created,
+            "controller":ctl.holder(),"recipient":ctl.recipient(),"claimed_by":ctl.claimant(),
+            "status":if self.ended(){"ended"}else{"live"},"private":self.private,
+            "can_write":actor.write && !self.ended() && ctl.holder()==Some(&actor.id),
+            "note":self.note,"participants":self.participants,"demo":self.is_demo(),"stage":self.demo_stage})
+    }
+    pub fn observe(&mut self, actor: &Actor, after: Option<u64>) -> Value {
+        let mut data = self.info(actor);
+        let v = self.display.screen.lock().unwrap().view(after);
+        self.control.observe(&actor.id, v["seq"].as_u64().unwrap());
+        let map = data.as_object_mut().unwrap();
+        map.extend(v.as_object().unwrap().clone());
+        map.insert("events".into(), json!(self.trail));
+        data
+    }
+    async fn write(&mut self, op: Write) -> Result<()> {
+        if let Some(tx) = &self.writer {
+            let (reply, rx) = oneshot::channel();
+            tx.send(Instruction { op, reply })
+                .await
+                .map_err(|_| anyhow::anyhow!("ENDED"))?;
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(8), rx).await,
+                Ok(Ok(true))
+            ) {
+                self.display.ended.store(true, Ordering::Release);
+                self.writer = None;
+                bail!("RESULT_UNKNOWN");
+            }
+        } else {
+            match op {
+                Write::Close => self.display.ended.store(true, Ordering::Release),
+                Write::Size(c, r) => self.display.resize(c, r),
+                Write::Keys(s) => {
+                    let stage = self.demo_stage;
+                    let (expected, response) = match stage {
+                        0 => (
+                            "first",
+                            "first\r\n  \x1b[38;5;122m[ok]\x1b[0m  Preview confirmed once\r\n\r\n\x1b[38;5;222m[2/2]\x1b[0m Confirm handoff (second) > ",
+                        ),
+                        1 => (
+                            "second",
+                            "second\r\n  \x1b[38;5;122m[ok]\x1b[0m  Handoff confirmed once\r\n\r\n\x1b[38;5;122mDONE\x1b[0m  pid 4821   /   LUNA-17   /   first=1  second=1\r\n",
+                        ),
+                        _ => bail!("ENDED"),
+                    };
+                    ensure!(s.trim() == expected, "DEMO_ANSWER");
+                    self.display.feed(response.as_bytes());
+                    self.demo_stage += 1;
+                    if self.demo_stage == 2 {
+                        self.display.ended.store(true, Ordering::Release);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub async fn act(&mut self, actor: &Actor, req: &Value, op: &str, now: u64) -> Result<Value> {
+        // Guided steps stay valid while the user reads the instructions.
+        let now = if self.is_demo() { 0 } else { now };
+        ensure!(self.can_view(actor), "FORBIDDEN");
+        if op == "observe" {
+            return Ok(self.observe(actor, req["after"].as_u64()));
+        }
+        ensure!(actor.write, "FORBIDDEN");
+        ensure!(!self.ended(), "ENDED");
+        let epoch = req["epoch"].as_u64().ok_or_else(invalid)?;
+        let who = actor.id.as_str();
+        let checked = |r: Result<(), &'static str>| r.map_err(anyhow::Error::msg);
+        match op {
+            "takeover" => {
+                ensure!(actor.owner, "FORBIDDEN");
+                checked(self.control.takeover(who, epoch, now))?;
+                self.note.clear();
+            }
+            "claim" => {
+                ensure!(
+                    self.control.recipient() == Some(who)
+                        || (actor.owner && self.control.recipient() == Some("owner")),
+                    "FORBIDDEN"
+                );
+                checked(self.control.claim(who, epoch))?;
+            }
+            "accept" => {
+                let seq = req["seq"].as_u64().ok_or_else(invalid)?;
+                let current = self.display.screen.lock().unwrap();
+                checked(self.control.accept(who, epoch, seq, current.seq(), now))?;
+            }
+            "handoff" => {
+                ensure!(!self.private, "PRIVATE");
+                let to = as_id(&req["to"])?;
+                let note = text_field(req, "note", 2048)?;
+                checked(self.control.offer(who, epoch, to, now))?;
+                self.participants.insert(to.to_string());
+                self.note = note.to_owned();
+            }
+            "share" => {
+                ensure!(actor.owner && !self.private, "FORBIDDEN");
+                ensure!(epoch == self.control.epoch(), "STALE_CONTROL");
+                self.participants.insert(as_id(&req["to"])?.to_owned());
+            }
+            "unshare" => {
+                ensure!(actor.owner && epoch == self.control.epoch(), "FORBIDDEN");
+                self.revoke(as_id(&req["to"])?);
+            }
+            "private" => {
+                ensure!(actor.owner, "FORBIDDEN");
+                checked(self.control.takeover(who, epoch, now))?;
+                self.private = true;
+                self.participants.clear();
+                self.note.clear();
+            }
+            "input" | "resize" | "heartbeat" | "close" => {
+                checked(self.control.check(who, epoch, now))?;
+                match op {
+                    "input" => {
+                        self.write(Write::Keys(text_field(req, "data", MAX_INPUT)?.to_string()))
+                            .await?
+                    }
+                    "resize" => {
+                        let (c, r) = size(req)?;
+                        self.write(Write::Size(c, r)).await?;
+                    }
+                    "close" => {
+                        self.write(Write::Close).await?;
+                        self.display.ended.store(true, Ordering::Release);
+                    }
+                    _ => {}
+                }
+            }
+            _ => bail!("UNKNOWN_OPERATION"),
+        }
+        if !matches!(op, "heartbeat" | "input" | "resize") {
+            self.record(who, op);
+        }
+        self.update(now);
+        Ok(self.info(actor))
+    }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/daemon", "apps/cli", "apps/worker"]
 exclude = ["apps/desktop"]
 
 [workspace.package]

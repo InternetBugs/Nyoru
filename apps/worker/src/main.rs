@@ -1,0 +1,180 @@
+//! Runtime owner of the SSH streams. Only accepts authenticated local IPC from nyorud.
+mod catalog;
+mod engine;
+mod session;
+mod store;
+
+use anyhow::{Result, ensure};
+use catalog::Host;
+use clap::Parser;
+use engine::Workspace;
+use nyoru_protocol::{Envelope, Listener, Service, error, receive, secret_file, send};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::timeout;
+use zeroize::ZeroizeOnDrop;
+
+#[derive(Parser)]
+#[command(version, about = "Nyoru isolated session process")]
+struct Args {
+    #[arg(long, env = "NYORU_HOME")]
+    data_dir: Option<PathBuf>,
+    #[arg(long)]
+    demo: bool,
+}
+
+#[derive(Serialize, Deserialize, ZeroizeOnDrop)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Credentials {
+    Password {
+        secret: String,
+    },
+    Key {
+        pem: String,
+        passphrase: Option<String>,
+    },
+}
+
+struct Actor {
+    id: String,
+    owner: bool,
+    local: bool,
+    write: bool,
+    hosts: Vec<String>,
+}
+impl Actor {
+    fn owner() -> Self {
+        Self {
+            id: "owner".into(),
+            owner: true,
+            local: true,
+            write: true,
+            hosts: vec![],
+        }
+    }
+    fn can_host(&self, host: &str) -> bool {
+        self.owner || self.hosts.iter().any(|id| id == host)
+    }
+    fn lab(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            owner: false,
+            local: false,
+            write: true,
+            hosts: vec![session::DEMO_HOST.to_string()],
+        }
+    }
+}
+
+fn unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn invalid() -> anyhow::Error {
+    anyhow::anyhow!("INVALID_ARGUMENT")
+}
+fn as_id(value: &Value) -> Result<&str> {
+    let id = value.as_str().ok_or_else(invalid)?;
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 96
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
+        "INVALID_ARGUMENT"
+    );
+    Ok(id)
+}
+fn text_field<'a>(v: &'a Value, name: &str, max: usize) -> Result<&'a str> {
+    let s = v[name].as_str().ok_or_else(invalid)?;
+    ensure!(!s.is_empty() && s.len() <= max, "INVALID_ARGUMENT");
+    Ok(s)
+}
+fn safe_error(e: anyhow::Error) -> Value {
+    let s = e.to_string();
+    let code = if s.len() <= 42 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        s.as_str()
+    } else {
+        "SERVICE_ERROR"
+    };
+    let message = match code {
+        "FORBIDDEN" => "当前身份没有权限，或授权已失效",
+        "NOT_FOUND" => "找不到该记录",
+        "INVALID_ARGUMENT" => "请检查输入和必填字段",
+        "DUPLICATE_ID" => "标识已存在，请换一个新名称",
+        "READ_ONLY" => "仅当前控制者可输入",
+        "STALE_CONTROL" => "控制权已变化，请刷新终端",
+        "ALREADY_CLAIMED" => "任务已被其他实例领取",
+        "SNAPSHOT_REQUIRED" => "请读取当前终端并核对最新画面",
+        "RECIPIENT_DENIED" => "接收者缺少此主机或身份的授权",
+        "REQUEST_CONFLICT" => "同一请求编号不能用于不同操作",
+        "RESULT_UNKNOWN" => "结果未知，请核对现场，不要自动重试",
+        "RECORDED" => "请求已处理，结果不再保留。请核对状态",
+        "UNLOCK_FAILED" => "口令无效或凭据无法解密",
+        "SEAL_FAILED" => "凭据加密失败，请检查保管口令",
+        "CREDENTIAL_REQUIRED" => "请先在执行设备上解锁或提供凭据",
+        "FINGERPRINT_CHANGED" => "主机指纹不一致，已停止登录。请独立核实",
+        "SSH_AUTH" => "SSH 身份验证未通过，请检查登录账号与凭据",
+        "SSH_FAILED" => "SSH 连接失败，请核对主机、端口、指纹和登录方式",
+        "DEMO_ONLY" => "隔离演示不连接真实主机",
+        "PRIVATE" => "私密终端不可分享，请另开一个会话",
+        "ENDED" => "连接已结束，请新建终端",
+        "LIMIT_REACHED" => "已达到本地资源上限，请先关闭不用的会话",
+        "HOST_BUSY" => "此主机仍有活跃终端",
+        "NOT_CLAIMED" => "请先领取任务",
+        "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
+        _ => "操作未完成，请核对当前状态",
+    };
+    error(code, message)
+}
+
+#[tokio::main(worker_threads = 3)]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let home = args.data_dir.unwrap_or_else(nyoru_protocol::default_home);
+    let mut server = Listener::bind(&home, Service::Worker)?;
+    let token = Arc::new(secret_file(&home, "worker.token", true)?);
+    let store = store::Store::open(
+        &home,
+        secret_file(&home, "owner.token", true)?,
+        &token,
+        args.demo,
+    )?;
+    let workspace = Arc::new(Mutex::new(Workspace::new(store, args.demo)));
+    let limit = Arc::new(Semaphore::new(64));
+    let start = Instant::now();
+    eprintln!("Nyoru Worker ready. Local IPC only.");
+    loop {
+        let permit = limit.clone().acquire_owned().await?;
+        let mut channel = server.accept().await?;
+        let state = workspace.clone();
+        let key = token.clone();
+        tokio::spawn(async move {
+            let _slot = permit;
+            let Ok(Ok(e)) = timeout(
+                Duration::from_secs(8),
+                receive::<Envelope>(&mut channel, 2 * 1024 * 1024),
+            )
+            .await
+            else {
+                return;
+            };
+            if !bool::from(key.as_bytes().ct_eq(e.worker_token.as_bytes())) {
+                return;
+            }
+            let reply = engine::process(&state, e, start)
+                .await
+                .unwrap_or_else(safe_error);
+            let _ = timeout(Duration::from_secs(12), send(&mut channel, &reply)).await;
+        });
+    }
+}
