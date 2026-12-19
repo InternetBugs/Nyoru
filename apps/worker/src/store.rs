@@ -55,6 +55,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS reverse_forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, remote_port INTEGER NOT NULL, local_port INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);")?;
@@ -650,6 +651,48 @@ impl Store {
     }
     pub fn forward_delete(&self, id: &str) -> Result<bool> {
         Ok(self.conn.execute("DELETE FROM forwards WHERE id=?1", [id])? == 1)
+    }
+    /// 反向端口转发档案（-R）。服务端监听随 Worker 重启失效，live 以内存为准。
+    /// host_id 为 None 时列出全部主机。
+    pub fn reverse_forward_insert(
+        &self,
+        id: &str,
+        host_id: &str,
+        remote_port: u16,
+        local_port: u16,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO reverse_forwards VALUES(?1,?2,?3,?4,?5)",
+            params![id, host_id, remote_port, local_port, unix()],
+        )?;
+        Ok(())
+    }
+    pub fn reverse_forward_list(
+        &self,
+        host_id: Option<&str>,
+    ) -> Result<Vec<(String, String, u16, u16, u64)>> {
+        let mut q = self.conn.prepare(
+            "SELECT id,host_id,remote_port,local_port,created FROM reverse_forwards \
+             WHERE (?1 IS NULL OR host_id=?1) ORDER BY created",
+        )?;
+        let rows = q.query_map(params![host_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u16>(2)?,
+                r.get::<_, u16>(3)?,
+                r.get::<_, u64>(4)?,
+            ))
+        })?;
+        let mut rows = rows;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next() {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+    pub fn reverse_forward_delete(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM reverse_forwards WHERE id=?1", [id])? == 1)
     }
     /// 到期提醒（里程碑三）：凭据/续费等到期事项。同主机同 due 同
     /// title 重复保存幂等返回原 id；删除随 forget_host 由外键级联完成。

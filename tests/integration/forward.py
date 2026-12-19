@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import tempfile
 from uuid import uuid4
@@ -18,8 +19,8 @@ PIPE, NULL = asyncio.subprocess.PIPE, asyncio.subprocess.DEVNULL
 WAIT = 15
 LIMIT = 16 * 1024 * 1024
 LOOPBACK = "127.0.0.1"
-WRITES = {"add_host", "set_host_jump", "forward_add", "forward_remove", "lock",
-          "unlock", "open", "grant"}
+WRITES = {"add_host", "set_host_jump", "forward_add", "forward_remove",
+          "reverse_add", "reverse_remove", "lock", "unlock", "open", "grant"}
 
 
 class Failure(Exception):
@@ -200,6 +201,22 @@ async def echo_roundtrip(port, payload=b"nyoru-forward-roundtrip"):
     check(got == payload, "forwarded data roundtrip mismatch")
 
 
+async def local_echo(reader, writer):
+    # In-process receiver for the reverse (-R) tunnel: echo bytes back so the
+    # roundtrip proves the fixture-side listener lands on this machine.
+    while chunk := await reader.read(4096):
+        writer.write(chunk)
+        await writer.drain()
+    writer.close()
+
+
+def free_port():
+    probe = socket.socket()
+    with probe:
+        probe.bind((LOOPBACK, 0))
+        return probe.getsockname()[1]
+
+
 async def run_test(options):
     suffix = ".exe" if os.name == "nt" else ""
     binaries = {}
@@ -289,6 +306,60 @@ async def run_test(options):
             await rpc(run.owner, "forward_remove", id=forward["id"], denied={"NOT_FOUND"})
             print("PASS  Forward removed, listener refuses, stale removal rejected")
 
+            # Reverse (-R) forwarding through the chain: the fixture listens on a
+            # remote port and tunnels incoming connections back to this machine.
+            remote_port = free_port()
+            echo_server = await asyncio.start_server(local_echo, LOOPBACK, 0)
+            local_port = echo_server.sockets[0].getsockname()[1]
+            try:
+                reverse = await rpc(run.owner, "reverse_add", host_id=host2["id"],
+                                    remote_port=remote_port, local_port=local_port)
+                check(type(reverse["id"]) is str and reverse["remote_port"] == remote_port
+                      and reverse["local_port"] == local_port,
+                      "invalid reverse_add response")
+                await echo_roundtrip(remote_port, b"nyoru-reverse-roundtrip")
+
+                listed = await rpc(run.owner, "reverse_list", host_id=host2["id"])
+                check(len(listed["items"]) == 1, "reverse list mismatch")
+                item = listed["items"][0]
+                check(item["id"] == reverse["id"] and item["host_id"] == host2["id"]
+                      and item["remote_port"] == remote_port
+                      and item["local_port"] == local_port
+                      and type(item["created"]) is int
+                      and item["live"] is True, "reverse entry mismatch")
+                # Duplicate live listener on the same remote port is rejected,
+                # and out-of-range ports never reach the server.
+                await rpc(run.owner, "reverse_add", host_id=host2["id"],
+                          remote_port=remote_port, local_port=local_port,
+                          denied={"INVALID_ARGUMENT"})
+                await rpc(run.owner, "reverse_add", host_id=host2["id"],
+                          remote_port=70000, local_port=local_port,
+                          denied={"INVALID_ARGUMENT"})
+                await rpc(run.owner, "reverse_add", host_id=host2["id"],
+                          remote_port=remote_port, local_port=0,
+                          denied={"INVALID_ARGUMENT"})
+                print("PASS  Reverse forward added, remote listener tunnels back to local receiver")
+
+                # Removal tears down the remote listener; a new connection is
+                # refused once the teardown reaches the fixture.
+                removed = await rpc(run.owner, "reverse_remove", id=reverse["id"])
+                check(removed["removed"] is True, "reverse removal not confirmed")
+                for _ in range(50):
+                    try:
+                        await echo_roundtrip(remote_port, b"nyoru-reverse-roundtrip")
+                    except OSError:
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise Failure("remote listener still accepts after reverse_remove")
+                await rpc(run.owner, "reverse_remove", id=reverse["id"], denied={"NOT_FOUND"})
+                listed = await rpc(run.owner, "reverse_list", host_id=host2["id"])
+                check(listed["items"] == [], "reverse list not empty after removal")
+                print("PASS  Reverse forward removed, remote listener refuses, stale removal rejected")
+            finally:
+                echo_server.close()
+                await echo_server.wait_closed()
+
             # The agent face cannot manage forwarding at all.
             grant = await rpc(run.owner, "grant", id="agent", label="Agent", mode="operate",
                               host_ids=[host2["id"]], ttl_seconds=3600)
@@ -296,6 +367,10 @@ async def run_test(options):
             await rpc(run.agent, "forward_list", host_id=host2["id"], denied={"FORBIDDEN"})
             await rpc(run.agent, "forward_add", host_id=host2["id"], target_host=LOOPBACK,
                       target_port=second["echo_port"], denied={"FORBIDDEN"})
+            await rpc(run.agent, "reverse_list", host_id=host2["id"], denied={"FORBIDDEN"})
+            await rpc(run.agent, "reverse_add", host_id=host2["id"], remote_port=1,
+                      local_port=1, denied={"FORBIDDEN"})
+            await rpc(run.agent, "reverse_remove", id="anything", denied={"FORBIDDEN"})
             await rpc(run.agent, "set_host_jump", host_id=host2["id"], jump=[],
                       denied={"FORBIDDEN"})
             print("PASS  Agent face cannot view or manage forwarding (FORBIDDEN)")

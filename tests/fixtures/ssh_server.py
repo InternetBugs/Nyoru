@@ -337,6 +337,11 @@ class FixtureServer(asyncssh.SSHServer):
         # 跳板链测试：放行 direct-tcpip，把连接原样转往请求的目标。
         return True
 
+    def server_requested(self, listen_host: str, listen_port: int) -> bool:
+        # 反向转发（-R）测试：放行 tcpip-forward 全局请求，在 fixture
+        # 进程内监听；listen_port 为 0 时由 asyncssh 分配临时端口。
+        return True
+
 
 @contextmanager
 def publish(path: Path, values: dict):

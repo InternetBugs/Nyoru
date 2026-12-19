@@ -163,6 +163,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "LIMIT_REACHED" => "已达到本地资源上限，请先关闭不用的会话",
         "JUMP_CYCLE" => "跳板链存在循环或自指，无法建立连接",
         "FORWARD_BIND_FAILED" => "无法创建本地转发端口",
+        "REVERSE_BIND_FAILED" => "无法在服务器上创建反向转发监听端口",
         "HOST_BUSY" => "此主机仍有活跃终端",
         "WORKSPACE_BUSY" => "仍有活跃连接或操作，请先结束后再退出",
         "PEER_UNPAIRED" => "请先与另一台设备配对",

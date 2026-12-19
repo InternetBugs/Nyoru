@@ -29,6 +29,11 @@ export type Forward = { id:string; listen_port:number; target_host:string; targe
 export type ForwardList = { forwards: Forward[] }
 export type ForwardAdd = { id:string; listen_port:number }
 export type ForwardRemove = { removed: boolean }
+// 反向端口转发（路线图三，-R）：仅 owner 可管理。服务端监听 remote_port，
+// 进来的连接转回 Worker 本机 127.0.0.1:local_port；重启后 live=false。
+export type ReverseForward = { id:string; host_id:string; remote_port:number; local_port:number; created:number; live:boolean }
+export type ReverseList = { items: ReverseForward[] }
+export type ReverseAdd = { id:string; remote_port:number; local_port:number }
 // 资产到期提醒（路线图三）：凭据/续费等到期事项，仅 owner 可读写。
 export type Reminder = { id:string; host_id:string; title:string; note:string; due:number; created:number }
 export type ReminderList = { reminders: Reminder[] }
@@ -51,6 +56,7 @@ const reads: Record<string, true> = {
   whoami: true, status: true, prepare: true, hosts: true, probe: true, observe: true, memory: true,
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
   peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
+  reverse_list: true,
   reminder_list: true,
   extension_list: true,
   recording_list: true, recording_read: true,

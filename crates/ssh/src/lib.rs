@@ -53,6 +53,9 @@ pub struct ExecResult {
 enum HostKey {
     Probe,
     Pinned(Fingerprint),
+    /// 反向转发（-R）：链尾连接校验指纹后，服务端回开的
+    /// forwarded-tcpip 通道转回本机 local 端口。
+    PinnedReverse { expected: Fingerprint, local: u16 },
 }
 
 #[derive(Debug)]
@@ -81,7 +84,36 @@ impl client::Handler for HostKey {
             Self::Probe => Err(HandshakeError::Observed(actual)),
             Self::Pinned(expected) if *expected == actual => Ok(true),
             Self::Pinned(_) => Err(HandshakeError::Mismatch),
+            Self::PinnedReverse { expected, .. } if *expected == actual => Ok(true),
+            Self::PinnedReverse { .. } => Err(HandshakeError::Mismatch),
         }
+    }
+
+    /// 反向转发（-R）：服务端为 remote_port 上到来的连接回开
+    /// forwarded-tcpip 通道；接受后与本机 127.0.0.1:local 双向透传。
+    /// 其余变体不实现反向转发，丢弃 reply 即自动回绝。
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Self::PinnedReverse { local, .. } = *self {
+            reply.accept().await;
+            tokio::spawn(async move {
+                let mut stream = channel.into_stream();
+                let Ok(mut socket) = tokio::net::TcpStream::connect(("127.0.0.1", local)).await
+                else {
+                    return;
+                };
+                let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+            });
+        }
+        Ok(())
     }
 }
 
@@ -356,8 +388,8 @@ fn hop_error(err: HandshakeError) -> anyhow::Error {
 async fn hop(
     prev: Option<client::Handle<HostKey>>,
     config: Config,
+    key: HostKey,
 ) -> Result<client::Handle<HostKey>> {
-    let key = pinned(&config)?;
     let connect = |handler: HostKey| async move {
         match prev {
             None => client::connect(client_config(), (config.host.as_str(), config.port), handler)
@@ -394,11 +426,39 @@ async fn chain_client(chain: Vec<Config>) -> Result<client::Handle<HostKey>> {
     let Some(first) = chain.next() else {
         bail!("INVALID_ARGUMENT");
     };
-    let mut client = hop(None, first).await?;
+    let key = pinned(&first)?;
+    let mut client = hop(None, first, key).await?;
     for config in chain {
-        client = hop(Some(client), config).await?;
+        let key = pinned(&config)?;
+        client = hop(Some(client), config, key).await?;
     }
     Ok(client)
+}
+
+/// 反向转发链：逐跳登录与 chain_client 一致，仅链尾（-R 出口主机）
+/// 的 handler 携带本机回连端口；单主机链时唯一一跳即出口。
+async fn chain_client_reverse(
+    mut chain: Vec<Config>,
+    local_port: u16,
+) -> Result<client::Handle<HostKey>> {
+    let Some(last) = chain.pop() else {
+        bail!("INVALID_ARGUMENT");
+    };
+    let tail = match pinned(&last)? {
+        HostKey::Pinned(expected) => HostKey::PinnedReverse { expected, local: local_port },
+        _ => bail!("INVALID_ARGUMENT"),
+    };
+    let mut hops = chain.into_iter();
+    let Some(first) = hops.next() else {
+        return hop(None, last, tail).await;
+    };
+    let key = pinned(&first)?;
+    let mut client = hop(None, first, key).await?;
+    for config in hops {
+        let key = pinned(&config)?;
+        client = hop(Some(client), config, key).await?;
+    }
+    hop(Some(client), last, tail).await
 }
 
 async fn open_chain(chain: Vec<Config>) -> Result<Session> {
@@ -428,7 +488,8 @@ pub async fn connect_chain(chain: Vec<Config>) -> Result<Shell> {
 pub async fn probe_chain(jumps: Vec<Config>, host: &str, port: u16) -> Result<String> {
     let mut prev = None;
     for config in jumps {
-        prev = Some(hop(prev, config).await?);
+        let key = pinned(&config)?;
+        prev = Some(hop(prev, config, key).await?);
     }
     let handshake = |handler: HostKey| async move {
         match prev {
@@ -461,6 +522,26 @@ impl Forwarder {
         Ok(Self {
             client: chain_client(chain).await?,
         })
+    }
+
+    /// 反向转发（-R）：链尾连接携带回连回调，服务端回开的通道
+    /// 由 handler 转回本机 127.0.0.1:local_port。
+    pub async fn connect_reverse(chain: Vec<Config>, local_port: u16) -> Result<Self> {
+        Ok(Self {
+            client: chain_client_reverse(chain, local_port).await?,
+        })
+    }
+
+    /// 请求服务端监听 remote_port（0 表示由服务端分配），
+    /// 返回实际绑定端口。服务器拒绝（如端口占用）时报错。
+    /// 协议只在服务端分配端口时才回传端口号；指定端口成功时回包无数据，
+    /// russh 此时返回 0，换回请求值。
+    pub async fn listen_remote(&self, remote_port: u16) -> Result<u16> {
+        self.client
+            .tcpip_forward("127.0.0.1", remote_port as u32)
+            .await
+            .map(|port| if port == 0 { remote_port } else { port as u16 })
+            .map_err(|_| anyhow!("SSH 反向转发监听请求被拒绝"))
     }
 
     /// 打开一条到 (host, port) 的隧道流。单条流失败不影响整条连接。

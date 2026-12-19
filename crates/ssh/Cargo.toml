@@ -10,7 +10,7 @@ anyhow = "1"
 russh = { version = "0.66.2", default-features = false, features = [
     "ring", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "key-encryption",
 ] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

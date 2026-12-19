@@ -40,6 +40,9 @@ pub struct Workspace {
     /// 活动中的本地端口转发（Worker 重启后由档案恢复则不自动重建，
     /// live=false 由 UI 展示，用户可手动删除）。
     forwards: Vec<ForwardEntry>,
+    /// 活动中的反向端口转发（-R）。与 forwards 同口径：重启后档案在、
+    /// 服务端监听失效，live=false 由 UI 展示。
+    reverse_forwards: Vec<ForwardEntry>,
 }
 /// 单条转发：后台 pump 任务 + 停止开关。删除时先 stop 后回收任务。
 struct ForwardEntry {
@@ -271,6 +274,7 @@ impl Workspace {
             receipts: VecDeque::new(),
             home,
             forwards: vec![],
+            reverse_forwards: vec![],
         }
     }
     fn add(&mut self, s: Session, actor: &Actor) -> Result<Value> {
@@ -399,6 +403,7 @@ impl Workspace {
                     "HOST_BUSY"
                 );
                 stop_forwards(&mut self.forwards, id);
+                stop_forwards(&mut self.reverse_forwards, id);
                 db.delete(id)?;
                 self.catalog.keys.remove(id);
                 self.sessions.retain(|s| s.host != id);
@@ -638,14 +643,44 @@ impl Workspace {
             }
             "forward_remove" if actor.owner => {
                 let id = as_id(&req["id"])?;
-                let mut removed = false;
-                if let Some(at) = self.forwards.iter().position(|f| f.id == id) {
-                    let entry = self.forwards.remove(at);
-                    let _ = entry.stop.send(());
-                    entry.task.abort();
-                    removed = true;
-                }
+                let mut removed = remove_forward(&mut self.forwards, id);
                 removed |= db.forward_delete(id)?;
+                ensure!(removed, "NOT_FOUND");
+                Ok(json!({"removed":true}))
+            }
+            // 反向端口转发管理面（-R）：仅 owner，口径同 forward_list。
+            // host_id 缺省时列出全部主机；live 以内存活动条目为准。
+            "reverse_list" if actor.owner => {
+                let host_id = match req["host_id"].as_str() {
+                    Some(_) => Some(as_id(&req["host_id"])?),
+                    None => None,
+                };
+                if let Some(id) = host_id {
+                    db.host(id)?;
+                }
+                let live: HashSet<&str> =
+                    self.reverse_forwards.iter().map(|f| f.id.as_str()).collect();
+                let items: Vec<Value> = db
+                    .reverse_forward_list(host_id)?
+                    .into_iter()
+                    .map(|(rid, host, remote, local, created)| {
+                        let is_live = live.contains(rid.as_str());
+                        json!({
+                            "id": rid,
+                            "host_id": host,
+                            "remote_port": remote,
+                            "local_port": local,
+                            "created": created,
+                            "live": is_live,
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items": items}))
+            }
+            "reverse_remove" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                let mut removed = remove_forward(&mut self.reverse_forwards, id);
+                removed |= db.reverse_forward_delete(id)?;
                 ensure!(removed, "NOT_FOUND");
                 Ok(json!({"removed":true}))
             }
@@ -672,6 +707,8 @@ impl Workspace {
                 ensure!(db.reminder_delete(id)?, "NOT_FOUND");
                 Ok(json!({"deleted":true}))
             }
+                        let result = as_id(&v["result"])?;
+                        Some((result, path))
             // 扩展管理面（Q43）：owner-only。扩展是带固定 op 边界的外部程序
             // 身份，token 复用 agents 的 verifier 机制；执行期边界在 dispatch
             // 入口处按 extensions 表逐请求校验。
@@ -703,6 +740,17 @@ impl Workspace {
             _ => bail!("FORBIDDEN"),
         }
     }
+}
+
+/// 按转发 id 停止并回收一条活动条目：先 stop 信号后 abort 任务。
+fn remove_forward(forwards: &mut Vec<ForwardEntry>, id: &str) -> bool {
+    if let Some(at) = forwards.iter().position(|f| f.id == id) {
+        let entry = forwards.remove(at);
+        let _ = entry.stop.send(());
+        entry.task.abort();
+        return true;
+    }
+    false
 }
 
 /// 停掉某主机的全部活动转发（忘记主机时级联调用）。
@@ -747,6 +795,7 @@ fn effect(op: &str) -> bool {
             | "approval_decide"
             | "recovery_list"
             | "forward_list"
+            | "reverse_list"
             | "reminder_list"
             | "extension_list"
             | "recording_list"
@@ -1261,6 +1310,77 @@ async fn outside(
             });
             Ok(json!({"id":fid,"listen_port":listen_port}))
         }
+        // 反向端口转发（-R）：owner 专属，占一条专用 SSH 连接。请求服务端
+        // 监听 remote_port（0 表示由服务端分配），进来的连接转回本机
+        // 127.0.0.1:local_port。同一主机同一 remote_port 已有活动监听时拒加。
+        "reverse_add" => {
+            ensure!(actor.owner && actor.write, "FORBIDDEN");
+            let id = as_id(&req["host_id"])?;
+            let remote_port = req["remote_port"].as_u64().unwrap_or(0);
+            ensure!(matches!(remote_port, 0..=65535), "INVALID_ARGUMENT");
+            let local_port = req["local_port"].as_u64().unwrap_or(0);
+            ensure!(matches!(local_port, 1..=65535), "INVALID_ARGUMENT");
+            {
+                // 指定端口的重复申请在建链前就按 INVALID_ARGUMENT 拒绝；
+                // 端口由服务端分配（0）时不会撞库。
+                let w = state.lock().await;
+                let live: HashSet<String> =
+                    w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
+                ensure!(
+                    remote_port == 0
+                        || !w.catalog
+                            .store
+                            .reverse_forward_list(Some(id))?
+                            .iter()
+                            .any(|(rid, _, remote, _, _)| {
+                                *remote == remote_port as u16 && live.contains(rid)
+                            }),
+                    "INVALID_ARGUMENT"
+                );
+            }
+            let chain = state.lock().await.catalog.chain_for(actor, id, 80, 24)?;
+            let forwarder = nyoru_ssh::Forwarder::connect_reverse(chain, local_port as u16)
+                .await
+                .map_err(ssh_failure)?;
+            let bound = forwarder
+                .listen_remote(remote_port as u16)
+                .await
+                .map_err(|_| anyhow::anyhow!("REVERSE_BIND_FAILED"))?;
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            let live: HashSet<String> =
+                w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
+            let dup = w
+                .catalog
+                .store
+                .reverse_forward_list(Some(id))?
+                .iter()
+                .any(|(rid, _, remote, _, _)| *remote == bound && live.contains(rid));
+            ensure!(!dup, "INVALID_ARGUMENT");
+            let fid = Uuid::new_v4().simple().to_string();
+            w.catalog
+                .store
+                .reverse_forward_insert(&fid, id, bound, local_port as u16)?;
+            let (tx, rx) = oneshot::channel::<()>();
+            let shared = Arc::new(forwarder);
+            // 反向转发没有本地监听循环：后台任务只等 stop 信号断开链路，
+            // 服务端回开的通道由 SSH 层 handler 直接转回本机端口。
+            let task = tokio::spawn(async move {
+                let _ = rx.await;
+                shared.disconnect().await;
+            });
+            w.reverse_forwards.push(ForwardEntry {
+                id: fid.clone(),
+                host_id: id.to_owned(),
+                task,
+                stop: tx,
+            });
+            Ok(json!({"id":fid,"remote_port":bound,"local_port":local_port}))
+        }
+                                let sealed = w.catalog.store.sealed(&h.id)?;
+                                sealed_hosts.push((h, sealed));
+                let batch_ids: HashSet<String> =
+                    items.iter().map(|(h, _)| h.id.clone()).collect();
         _ => bail!("UNKNOWN_OPERATION"),
     }
 }

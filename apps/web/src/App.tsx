@@ -41,10 +41,15 @@ function ForwardField({call,t,host}:Shared&{host:Host}) {
   const [items,setItems]=useState<{id:string;listen_port:number;target_host:string;target_port:number;live:boolean}[]>([])
   const [target,editTarget]=useState('')
   const [port,editPort]=useState('22')
+  // 反向（-R）：服务端监听 remote_port，进来的连接转回本机 local_port。
+  const [ritems,setRItems]=useState<{id:string;remote_port:number;local_port:number;created:number;live:boolean}[]>([])
+  const [rport,editRPort]=useState(''),[lport,editLPort]=useState('')
   const {run,busy,error}=useRun(t)
   const reload=()=>call<{forwards:typeof items}>('forward_list',{host_id:host.id}).then(r=>setItems(r.forwards))
-  useEffect(()=>{void reload().catch(()=>{})},[host.id])
+  const rreload=()=>call<{items:typeof ritems}>('reverse_list',{host_id:host.id}).then(r=>setRItems(r.items))
+  useEffect(()=>{void reload().catch(()=>{});void rreload().catch(()=>{})},[host.id])
   const add=()=>run(async()=>{await call('forward_add',{host_id:host.id,target_host:target.trim(),target_port:Number(port)});editTarget('');await reload()})
+  const radd=()=>run(async()=>{await call('reverse_add',{host_id:host.id,remote_port:Number(rport)||undefined,local_port:Number(lport)});editRPort('');await rreload()})
   return <div className="stack tight">
     <b>{t('端口转发','Port forwarding')}</b>
     {items.length?<ul className="fwd-list">{items.map(f=><li key={f.id} className="between"><span className="mono">127.0.0.1:{f.listen_port} → {f.target_host}:{f.target_port}</span>
@@ -56,7 +61,16 @@ function ForwardField({call,t,host}:Shared&{host:Host}) {
       <label>{t('目标端口','Target port')}<input type="number" min={1} max={65535} value={port} disabled={busy} onChange={e=>editPort(e.target.value)}/></label>
       <button disabled={busy||!target.trim()} onClick={add}><Plus/>{t('添加本地转发','Add local forward')}</button>
     </div>
-    <small>{t('在本机 127.0.0.1 上监听随机端口。远程（-R）转发未实现。','Listens on a random 127.0.0.1 port. Remote (-R) forwarding is not implemented.')}</small>
+    {ritems.length?<ul className="fwd-list">{ritems.map(f=><li key={f.id} className="between"><span className="mono">{host.name}:{f.remote_port} → 127.0.0.1:{f.local_port}</span>
+      <span className="between"><small>{f.live?t('活跃','live'):t('已断开','down')}</small>
+      <IconButton label={t('删除反向转发','Remove reverse forward')} icon={X} disabled={busy} onClick={()=>run(async()=>{await call('reverse_remove',{id:f.id});await rreload()})}/></span></li>)}</ul>
+    :<small>{t('暂无反向转发。','No reverse forwards yet.')}</small>}
+    <div className="fields">
+      <label>{t('远程端口','Remote port')}<input type="number" min={0} max={65535} value={rport} disabled={busy} placeholder={t('留空自动','auto')} onChange={e=>editRPort(e.target.value)}/></label>
+      <label>{t('本机端口','Local port')}<input type="number" min={1} max={65535} value={lport} disabled={busy} onChange={e=>editLPort(e.target.value)}/></label>
+      <button disabled={busy||!Number(lport)} onClick={radd}><Plus/>{t('添加反向转发','Add reverse forward')}</button>
+    </div>
+    <small>{t('本地转发在本机 127.0.0.1 上监听随机端口；反向（-R）转发让服务器监听远程端口，并把连接转回本机。','Local forwards listen on a random 127.0.0.1 port; reverse (-R) forwards make the server listen on a remote port and tunnel connections back here.')}</small>
     {error}
   </div>
 }
