@@ -148,6 +148,15 @@ class FixtureSession(asyncssh.SSHServerSession[bytes]):
             if self.command == "pwd":
                 self.channel.write(CWD + "\n")
                 self.channel.exit(0)
+            elif "nyoru-resources" in self.command:
+                if getattr(self.args, "garbage_resources", False):
+                    self.channel.write("resources? total chaos\n")
+                else:
+                    self.channel.write(
+                        "cpu_percent=7.5 mem_used_mb=2048 mem_total_mb=8192 "
+                        "disk_used_gb=42.5 disk_total_gb=100.0 "
+                        "net_rx_kb=12.5 net_tx_kb=3.25\n")
+                self.channel.exit(0)
             else:
                 self.channel.write_stderr("unsupported command\n")
                 self.channel.exit(127)
@@ -375,6 +384,7 @@ if __name__ == "__main__":
     parser.add_argument("--chinese", action="store_true")
     parser.add_argument("--flood", type=int, default=0)
     parser.add_argument("--sftp-write-delay", type=float, default=0.0)
+    parser.add_argument("--garbage-resources", action="store_true")
     try:
         asyncio.run(serve(parser.parse_args()))
     except FileExistsError:

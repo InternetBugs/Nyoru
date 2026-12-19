@@ -362,6 +362,12 @@ pub const OPERATIONS: &[Operation] = &[
         &[HOST, PATH, FILE_DATA, OVERWRITE, EXPECTED_VERSION],
     ),
     op(
+        "resources",
+        "Sample CPU, memory, disk and network usage on one authorized host. Fields may be null",
+        OwnerOnly,
+        &[HOST],
+    ),
+    op(
         "import_scan",
         "Parse an OpenSSH config, CSV or JSON into a host preview without saving anything",
         OwnerOnly,

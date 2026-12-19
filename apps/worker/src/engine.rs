@@ -47,6 +47,35 @@ fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
     })
 }
 
+/// 一次性采样命令：1 秒窗口读 /proc 与 df，输出固定 key=value 行。结尾注释
+/// 是 fixture 识别采样请求的标记。net_rx_kb/net_tx_kb 为窗口内的 KB/s。
+const RESOURCES_COMMAND: &str = r#"r1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n1=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); sleep 1; r2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n2=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); awk -v r1="$r1" -v r2="$r2" -v n1="$n1" -v n2="$n2" -v mt=$(awk '/^MemTotal/{print $2}' /proc/meminfo) -v ma=$(awk '/^MemAvailable/{print $2}' /proc/meminfo) -v du=$(df -kP / | awk 'END{print $3}') -v dt=$(df -kP / | awk 'END{print $2}') 'BEGIN{split(r1,a," ");split(r2,b," ");split(n1,c," ");split(n2,d," ");t=b[1]-a[1];cpu=t>0?100*(b[2]-a[2])/t:0;printf "cpu_percent=%.1f mem_used_mb=%.0f mem_total_mb=%.0f disk_used_gb=%.2f disk_total_gb=%.2f net_rx_kb=%.1f net_tx_kb=%.1f\n",cpu,(mt-ma)/1024,mt/1024,du/1048576,dt/1048576,(d[1]-c[1])/1024,(d[2]-c[2])/1024}' # nyoru-resources"#;
+
+/// 从采样输出里挑出固定字段；缺失或不可解析的字段保持 null，不报错。
+fn parse_resources(stdout: &str) -> Value {
+    let mut out = json!({});
+    for key in [
+        "cpu_percent",
+        "mem_used_mb",
+        "mem_total_mb",
+        "disk_used_gb",
+        "disk_total_gb",
+        "net_rx_kb",
+        "net_tx_kb",
+    ] {
+        let needle = format!("{key}=");
+        let value = stdout.rfind(&needle).and_then(|at| {
+            stdout[at + needle.len()..]
+                .split_whitespace()
+                .next()
+                .and_then(|token| token.parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+        });
+        out[key] = value.map_or(Value::Null, |n| json!(n));
+    }
+    out
+}
+
 impl Workspace {
     pub fn new(store: Store, snippets: Snippets, demo: bool) -> Self {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
@@ -313,6 +342,7 @@ fn effect(op: &str) -> bool {
             | "file_read"
             | "import_scan"
             | "snippet_list"
+            | "resources"
     )
 }
 
@@ -392,10 +422,10 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
     // Drop the database mutex before DNS, SSH handshake, remote exec or key derivation.
     let result = if peer
         || matches!(
-            op,
-            "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
-                | "local_open"
-        )
+        op,
+        "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
+            | "local_open" | "resources"
+    )
     {
         w.in_flight += 1;
         drop(w);
@@ -433,6 +463,7 @@ async fn outside(
             || matches!(
                 op,
                 "open" | "exec" | "file_list" | "file_read" | "file_write" | "local_open"
+                    | "resources"
             ),
         "FORBIDDEN"
     );
@@ -520,6 +551,24 @@ async fn outside(
                 Session::live(shell, &host, actor, cols, rows, now(clock)),
                 actor,
             )
+        }
+        // 资源采样是只读操作：单次无 PTY exec，整体失败报 RESOURCES_FAILED。
+        "resources" => {
+            let config = state.lock().await.catalog.config(actor, req)?;
+            let result = match nyoru_ssh::exec(config, RESOURCES_COMMAND).await {
+                Ok(result) if result.exit_code == Some(0) => result,
+                Ok(_) => bail!("RESOURCES_FAILED"),
+                // 采样命令只读可重试，不区分超时与断连。
+                Err(e) if e.is::<nyoru_ssh::BeforeExec>() => return Err(ssh_failure(e)),
+                Err(_) => bail!("RESOURCES_FAILED"),
+            };
+            state
+                .lock()
+                .await
+                .catalog
+                .store
+                .authenticate(&e.token, e.web, req)?;
+            Ok(parse_resources(&result.stdout))
         }
         "file_list" | "file_read" | "file_write" => {
             let config = state.lock().await.catalog.config(actor, req)?;
