@@ -1,0 +1,158 @@
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use nyoru_protocol::{
+    Envelope, Listener, Service, error, exchange, owner_token, receive, secret_file, send,
+};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+use tokio::{sync::Semaphore, time::timeout};
+
+const MAX_IPC: usize = 2 * 1024 * 1024 - 1024;
+
+pub struct Relay {
+    home: PathBuf,
+    worker: String,
+    owner: String,
+    #[cfg(windows)]
+    endpoint: String,
+}
+
+impl Relay {
+    pub async fn connect(home: PathBuf, demo: bool) -> Result<Self> {
+        let relay = Self {
+            worker: secret_file(&home, "worker.token", false)
+                .context("Start nyoru-worker first")?,
+            owner: owner_token(&home).context("Missing Worker owner credential")?,
+            #[cfg(windows)]
+            endpoint: secret_file(&home, "endpoint.key", false)?,
+            home,
+        };
+        let check = timeout(
+            Duration::from_secs(8),
+            relay.forward(&relay.owner, json!({"op":"whoami"}), false),
+        )
+        .await
+        .context("Timeout checking Worker identity")?;
+        ensure!(
+            check["ok"] == true,
+            "Could not authenticate to the running Worker"
+        );
+        ensure!(
+            check["data"]["demo"].as_bool() == Some(demo),
+            "Worker mode mismatch. Check --data-dir and --demo"
+        );
+        Ok(relay)
+    }
+
+    fn local_secret(&self, token: &str) -> bool {
+        let token = token.as_bytes();
+        let local = self.owner.as_bytes().ct_eq(token) | self.worker.as_bytes().ct_eq(token);
+        #[cfg(windows)]
+        let local = local | self.endpoint.as_bytes().ct_eq(token);
+        bool::from(local)
+    }
+
+    fn leaks_credential(&self, value: &Value, token: &str, web: bool) -> bool {
+        let sensitive = |s: &str| {
+            #[cfg(windows)]
+            if s.contains(&self.endpoint) {
+                return true;
+            }
+            s.contains(&self.owner) || s.contains(&self.worker) || s.contains(token)
+        };
+        match value {
+            Value::String(s) => sensitive(s),
+            Value::Array(values) => values.iter().any(|v| self.leaks_credential(v, token, web)),
+            Value::Object(map) => map.iter().any(|(key, v)| {
+                sensitive(key)
+                    || (web
+                        && matches!(
+                            key.as_str(),
+                            "token"
+                                | "worker_token"
+                                | "owner_token"
+                                | "secret"
+                                | "auth"
+                                | "private_key"
+                                | "pem"
+                                | "passphrase"
+                                | "password"
+                        ))
+                    || self.leaks_credential(v, token, web)
+            }),
+            _ => false,
+        }
+    }
+
+    pub async fn local(&self, envelope: Envelope) -> Value {
+        // The protocol sends empty/false defaults. Neither flag is client-controlled.
+        if envelope.web || !envelope.worker_token.is_empty() {
+            return error("FORBIDDEN", "Reserved IPC fields");
+        }
+        self.forward(&envelope.token, envelope.request, false).await
+    }
+
+    pub async fn browser(&self, token: &str, request: Value) -> Value {
+        if self.local_secret(token) {
+            return error("FORBIDDEN", "This action requires the local client");
+        }
+        self.forward(token, request, true).await
+    }
+
+    async fn forward(&self, token: &str, request: Value, web: bool) -> Value {
+        if token.trim().is_empty() || token.len() > 512 {
+            return error("UNAUTHORIZED", "Missing or invalid credential");
+        }
+        if matches!(request["op"].as_str(), Some("web_login" | "grant"))
+            && (web || !bool::from(self.owner.as_bytes().ct_eq(token.as_bytes())))
+        {
+            return error("FORBIDDEN", "Only the local owner may issue credentials");
+        }
+        if !request["op"].as_str().is_some_and(|op| !op.is_empty())
+            || ["web", "worker_token", "token"]
+                .iter()
+                .any(|field| request.get(field).is_some())
+        {
+            return error(
+                "INVALID_ARGUMENT",
+                "Expected an RPC object without transport fields",
+            );
+        }
+        let body = Envelope {
+            token: token.to_owned(),
+            request,
+            worker_token: self.worker.clone(),
+            web,
+        };
+        // A failed receive can follow a successful write. Never replay it.
+        match exchange(&self.home, Service::Worker, body).await {
+            Ok(reply) if reply["ok"].is_boolean() && !self.leaks_credential(&reply, token, web) => {
+                reply
+            }
+            _ => error(
+                "RESULT_UNKNOWN",
+                "No confirmed Worker response. Check state and do not resend writes.",
+            ),
+        }
+    }
+}
+
+pub async fn serve(mut listener: Listener, relay: Arc<Relay>) -> Result<()> {
+    let slots = Arc::new(Semaphore::new(64));
+    loop {
+        let permit = slots.clone().acquire_owned().await?;
+        let mut channel = listener.accept().await?;
+        let relay = relay.clone();
+        tokio::spawn(async move {
+            let _slot = permit;
+            let Ok(Ok(envelope)) =
+                timeout(Duration::from_secs(8), receive(&mut channel, MAX_IPC)).await
+            else {
+                return;
+            };
+            let reply = relay.local(envelope).await;
+            let _ = timeout(Duration::from_secs(12), send(&mut channel, &reply)).await;
+        });
+    }
+}
