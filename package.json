@@ -1,0 +1,14 @@
+{
+  "name": "nyoru-workspace", "version":"0.1.0", "private":true,
+  "packageManager": "pnpm@8.15.5",
+  "scripts": {
+    "dev": "pnpm --filter @nyoru/web dev",
+    "dev:web": "pnpm --filter @nyoru/web dev",
+    "build:web": "pnpm --filter @nyoru/web build",
+    "check:web": "pnpm --filter @nyoru/web check",
+    "icons": "node scripts/icons.mjs",
+    "build:server":"pnpm build:web && cargo build --release -p nyoru -p nyoru-worker -p nyorud",
+    "build:desktop":"pwsh -NoProfile -File apps/desktop/portable.ps1"
+  },
+  "devDependencies":{"sharp":"^0.34.5", "playwright":"1.58.2"}
+}
