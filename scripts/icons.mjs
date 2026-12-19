@@ -25,4 +25,3 @@ for (const [i, size] of sizes.entries()) {
 await writeFile(asset('apps/desktop/icons/nyoru.ico'), Buffer.concat([header,...pngs]))
 await writeFile(asset('apps/web/public/icon.png'), pngs.at(-1))
 await writeFile(asset('apps/web/public/favicon.png'), pngs[3])
-await sharp(asset('docs/brand/nyoru.png')).resize(720).webp({quality:90}).toFile(asset('apps/web/public/night.webp'))
