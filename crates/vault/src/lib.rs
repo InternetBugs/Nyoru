@@ -1,0 +1,77 @@
+//! Passphrase-protected binary age files for local credential storage.
+//!
+//! Both operations are blocking. Schedule them off the async runtime and limit
+//! concurrency. Each scrypt operation can use around 128 MiB of working memory.
+//! Callers own the borrowed inputs and are responsible for clearing them.
+
+use std::io::Read;
+
+use age::{DecryptError, Decryptor, scrypt, secrecy::SecretString};
+use anyhow::{Result, anyhow, ensure};
+use zeroize::Zeroizing;
+
+#[cfg(test)]
+mod tests;
+
+const MAX_PLAIN_BYTES: usize = 1024 * 1024;
+/// Bound the file read to this many bytes plus one to detect oversized files.
+pub const MAX_CIPHER_BYTES: usize = MAX_PLAIN_BYTES + 4096;
+const MAX_PASSPHRASE_BYTES: usize = 1024;
+const HEADER_BUDGET: usize = 1024;
+// Pin both directions to the same budget, independent of CPU speed at creation.
+const WORK_FACTOR: u8 = 17;
+const UNLOCK_FAILED: &str = "凭据解锁失败，口令错误或文件无效";
+
+fn secret(passphrase: &str) -> Result<SecretString> {
+    ensure!(passphrase.len() <= MAX_PASSPHRASE_BYTES, "解锁口令过长");
+    ensure!(!passphrase.trim().is_empty(), "解锁口令不能为空");
+    Ok(SecretString::from(passphrase))
+}
+
+/// Encrypt up to 1 MiB with a user-supplied passphrase of at most 1024 UTF-8 bytes.
+/// Leading and trailing spaces are significant. Blank passphrases are rejected.
+pub fn seal(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    ensure!(plain.len() <= MAX_PLAIN_BYTES, "凭据内容过大");
+    let mut recipient = scrypt::Recipient::new(secret(passphrase)?);
+    recipient.set_work_factor(WORK_FACTOR);
+    let cipher = age::encrypt(&recipient, plain).map_err(|_| anyhow!("凭据加密失败"))?;
+    ensure!(cipher.len() <= MAX_CIPHER_BYTES, "凭据文件过大");
+    Ok(cipher)
+}
+
+/// Accept only binary age files with a single passphrase recipient.
+/// No plaintext is returned until the entire stream has been authenticated.
+pub fn unlock(cipher: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>> {
+    ensure!(cipher.len() <= MAX_CIPHER_BYTES, "凭据文件过大");
+    let passphrase = secret(passphrase)?;
+
+    // Let age parse the header within a small budget before giving it the full
+    // input. This also bounds work on malformed files with many recipient lines.
+    let prefix = &cipher[..cipher.len().min(HEADER_BUDGET)];
+    let header = Decryptor::new_buffered(prefix).map_err(|_| anyhow!(UNLOCK_FAILED))?;
+    ensure!(header.is_scrypt(), UNLOCK_FAILED);
+    let decryptor = if prefix.len() == cipher.len() {
+        header
+    } else {
+        Decryptor::new_buffered(cipher).map_err(|_| anyhow!(UNLOCK_FAILED))?
+    };
+
+    let mut identity = scrypt::Identity::new(passphrase);
+    identity.set_max_work_factor(WORK_FACTOR);
+    let reader = decryptor
+        .decrypt(std::iter::once(&identity as _))
+        .map_err(|err| match err {
+            DecryptError::ExcessiveWork { .. } => anyhow!("凭据文件的解锁计算量超限"),
+            _ => anyhow!(UNLOCK_FAILED),
+        })?;
+
+    // A single allocation avoids leaving copies behind during buffer growth.
+    // On a late authentication failure, the partial plaintext is wiped on drop.
+    let mut plain = Zeroizing::new(Vec::with_capacity(cipher.len()));
+    reader
+        .take((MAX_PLAIN_BYTES + 1) as u64)
+        .read_to_end(&mut plain)
+        .map_err(|_| anyhow!(UNLOCK_FAILED))?;
+    ensure!(plain.len() <= MAX_PLAIN_BYTES, "凭据内容过大");
+    Ok(plain)
+}

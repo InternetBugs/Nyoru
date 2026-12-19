@@ -1,0 +1,11 @@
+[package]
+name = "nyoru-vault"
+version = "0.1.0"
+authors = ["Nyoru contributors"]
+edition = "2024"
+publish = false
+
+[dependencies]
+age = { version = "0.13", default-features = false }
+anyhow = "1"
+zeroize = "1"
