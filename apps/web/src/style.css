@@ -95,3 +95,9 @@
 .approvals .row{flex:none;flex-wrap:wrap;justify-content:flex-end}
 .approvals .row button{padding:6px 12px;font-size:12px}
 .approvals .preview{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Joint recovery (Q63): status, device list and owner editor in the access panel. */
+.recovery h3{display:flex;align-items:center;gap:7px;margin:0}
+.recovery h3 svg{color:var(--mint);width:14px;height:14px}
+.recovery .state{display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:#aeb3cc}
+.recovery .devices{display:flex;flex-wrap:wrap;gap:5px}
+.recovery .check small{color:#8e94ae}

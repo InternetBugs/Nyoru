@@ -21,11 +21,15 @@ export const desktopWindow = () => desktop?.window.getCurrentWindow()
 export class Fault extends Error {
   constructor(readonly code:string, message:string, readonly requestId?:string) { super(message) }
 }
-const reads = new Set(['whoami','status','prepare','hosts','probe','observe','memory','events','agents','sessions','session','tasks','heartbeat','operation','peer_info','web_status'])
+const reads: Record<string, true> = {
+  whoami: true, status: true, prepare: true, hosts: true, probe: true, observe: true, memory: true,
+  events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
+  peer_info: true, web_status: true, approval_list: true, recovery_list: true,
+}
 
 export function peerClient(local:Rpc,addr:string):Rpc {
   return async <T>(op:string,args:Record<string,unknown>={})=>{
-    const request_id=reads.has(op)?undefined:crypto.randomUUID()
+    const request_id=reads[op]!==undefined?undefined:crypto.randomUUID()
     const result=await local<Reply<T>>('peer_rpc',{addr,request:{...args,op,request_id}})
     if(!result.ok)throw new Fault(result.code,result.message,request_id)
     return result.data
@@ -36,7 +40,7 @@ export function peerClient(local:Rpc,addr:string):Rpc {
 export function connect(token=''):Rpc {
   const viewer = crypto.randomUUID()
   return async function call<T>(op:string, args:Record<string,unknown>={}):Promise<T> {
-    const requestId = reads.has(op) ? undefined : crypto.randomUUID()
+    const requestId = reads[op]!==undefined ? undefined : crypto.randomUUID()
     const request = {...args, op, viewer, request_id:requestId}
     let reply:Reply<T>
     try {

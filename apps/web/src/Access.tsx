@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react'
 import { Bot, Check, Globe, KeyRound, ListChecks, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import {alive, describe, Fault, timeOf, who, type Activity, type Host, type Memory, type Session} from './api'
+import {RecoverySection} from './Recovery'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
 
 type Issued={id:string;token:string;expires:number}
@@ -108,6 +109,7 @@ export function Access(p:Shared) {
           <div className="items">{list.map(a=><div className="item" key={a.id}><div className="grow"><b>{a.label}</b><small>{a.id} · {a.mode} · {alive(a)?new Date(a.expires*1000).toLocaleString():a.revoked?t('已撤销','Revoked'):t('已过期','Expired')}</small>
             {a.mode!=='browser'&&<small>{a.host_ids.map(id=>hosts.find(h=>h.id===id)?.name||'—').join(' / ')}</small>}</div>
             {alive(a)&&(confirm===a.id?<button className="danger" disabled={busy} onClick={()=>run(async()=>{await call('revoke',{id:a.id});choose('');await refresh()})}>{t('确认撤销','Revoke')}</button>:<IconButton icon={Trash2} label={t('撤销','Revoke')} onClick={()=>choose(a.id)}/>)}</div>)}</div>
+          {tab==='agents'&&!me.demo&&<RecoverySection call={call} t={t} me={me}/>}
         </>}
       </>}
       {busy&&<Spin/>}{error}
