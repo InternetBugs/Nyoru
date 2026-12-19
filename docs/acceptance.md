@@ -99,22 +99,25 @@
 
 ## 里程碑三执行记录（进行中，2026-12-20）
 
-- 构建版本：`main` 分支 2026-12-20（`dbc8a20`），Windows 打包验证用 `release/Nyoru-0.1.0-windows-x64`；Linux 构建在 WSL Debian 用 `scripts/build-unix.sh`（`target/wsl-desktop`）实测。
-- 复现：同上；合并回归为 22 个集成测试文件 + `cargo test` + `pnpm check:web`/`build:web` + 打包版 `workspace.mjs`。
+- 构建版本：`main` 分支 2026-12-20（`6e15853`），Windows 打包验证用 `release/Nyoru-0.1.0-windows-x64`；Linux 构建在 WSL Debian 用 `scripts/build-unix.sh`（`target/wsl-desktop`）实测。
+- 复现：同上；合并回归为 25 个集成测试文件 + `cargo test` + `pnpm check:web`/`build:web` + 打包版 `workspace.mjs`。
 
 | 用例 | 判定 | 证据（脚本 · 检查行） |
 |---|---|---|
 | 完整文件管理 | 通过 | sftp_full.py · 目录树导航、进度显示、取消、同名覆盖/跳过、8 场景；上传/下载业务上限 2 MiB（超限拒绝），传输层上限 4 MiB，2 MiB 边界文件经 CLI 实测完整到达 |
-| 跳板与转发 | 通过 | forward.py · 多级跳板、`remote -L` 端口转发（6 场景）；`remote -R` 未实现（见仍无法证明） |
+| 跳板与转发 | 通过 | forward.py · 多级跳板、`remote -L`/`remote -R` 端口转发（8 场景）；`-R` 数据经服务端转回本机 echo 接收器实测、经跳板链复用、agent 面 FORBIDDEN |
 | 会话录像回放 | 通过 | record.py · 开始/停止/列表/回放、回放结束事件、9 场景 |
 | PWA | 通过 | 打包版安装清单与 SW 注册仅浏览器模式启用（`__TAURI__` 判定）；workspace.mjs 布局段覆盖 |
 | 资产到期提醒 | 通过 | reminders.py · 增删查、同主机同日期幂等、主机删除级联、owner-only、7 场景；UI 每日一次通知 |
 | 触控目标 | 通过 | Playwright 仿真实机 390×844 扫 5 状态约 90 条命中区全部 ≥44×44（failures:0）；细指针桌面无变化 |
 | Linux 桌面构建 | 通过 | WSL Debian `build-unix.sh` dev 2m45s / release 2m26s、`cargo test` 5 passed；Windows 侧回归构建与测试通过。Linux GUI 运行时未起（无显示环境） |
 | Linux 测试根因修复 | 通过 | backend/tests.rs 临时目录显式 `set_permissions(0700)`（WSL drvfs 按 umask 建出 0755 不过 `protocol::private_dir` 校验） |
+| 扩展接口（Q43） | 通过 | extensions.py · 7 场景（创建/边界拒绝/停用/删除吊销 token/agent 面不可达/known op 校验/e2e 回归）；KNOWN_OPS 白名单 + 逐请求 extension_gate |
+| 独立加密备份（Q64） | 通过 | backup.py · 8 场景（导出/恢复往返+重启解锁、web/agent 面结构性 FORBIDDEN、错口令 BACKUP_DECRYPT、缺凭据 CREDENTIAL_REQUIRED、keep 目录滚动、定时备份落盘加密） |
+| 可选辅助程序（Q34） | 通过 | helper.py · 5 场景；`nyoru helper --once`（Windows CIM/procfs）、未装/超时/坏输出静默省略 extended、资源面板进程 Top10 |
 
 ### 里程碑三仍无法证明的项
 
-- `remote -R` 反向转发未实现；移动客户端、插件、可选辅助程序、更多备份目的地（Q64 导出/定时备份/解密）、可选高级监控、macOS 桌面未开工。
+- 移动客户端、macOS 桌面未开工（本机无 macOS VM：E:\macos-vm 不存在、WSL Debian 无 /opt/osx，等用户提供环境或另行指示）。
 - Linux 桌面仅验证到构建与单测，未在真实 Linux 图形会话运行。
 - 真实丢包与跨异构网络限制同日用版。
