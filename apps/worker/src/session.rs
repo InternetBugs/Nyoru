@@ -6,6 +6,7 @@ use nyoru_ssh::Shell;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    future::Future,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +17,33 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 pub const DEMO_HOST: &str = "night-lab";
+pub const LOCAL_HOST: &str = "local";
 const MAX_INPUT: usize = 64 * 1024;
+
+/// 双向 PTY 流。SSH Shell 与本地 PTY 都实现该接口，pump 只依赖这四条纪律：
+/// recv 在 tokio::select! 中可安全取消且返回 None 表示流结束；write 成功仅
+/// 代表已排队；resize 调整尺寸；close 终结进程或连接。
+pub trait Pty: Send + 'static {
+    fn recv(&mut self) -> impl Future<Output = Option<Vec<u8>>> + Send;
+    fn write(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + Send;
+    fn resize(&mut self, cols: u16, rows: u16) -> impl Future<Output = Result<()>> + Send;
+    fn close(&mut self) -> impl Future<Output = Result<()>> + Send;
+}
+
+impl Pty for Shell {
+    fn recv(&mut self) -> impl Future<Output = Option<Vec<u8>>> + Send {
+        Shell::recv(self)
+    }
+    fn write(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + Send {
+        Shell::write(self, data)
+    }
+    fn resize(&mut self, cols: u16, rows: u16) -> impl Future<Output = Result<()>> + Send {
+        Shell::resize(self, cols, rows)
+    }
+    fn close(&mut self) -> impl Future<Output = Result<()>> + Send {
+        Shell::close(self)
+    }
+}
 
 pub fn size(req: &Value) -> Result<(u16, u16)> {
     let cols = req["cols"].as_u64().unwrap_or(120);
@@ -62,16 +89,16 @@ impl Display {
 
 /// The session serializes every input until the I/O task has accepted it. This
 /// leaves no unvalidated queue behind the controller when a takeover completes.
-async fn pump(mut ssh: Shell, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
+async fn pump<P: Pty>(mut pty: P, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
     loop {
         tokio::select! {
-            bytes=ssh.recv()=>match bytes {Some(b)=>display.feed(&b),None=>break},
+            bytes=pty.recv()=>match bytes {Some(b)=>display.feed(&b),None=>break},
             instruction=rx.recv()=>{
                 let Some(Instruction{op,reply})=instruction else {break};
                 let result=match op {
-                    Write::Keys(s)=>ssh.write(s.as_bytes()).await,
-                    Write::Size(c,r)=>ssh.resize(c,r).await.map(|_|display.resize(c,r)),
-                    Write::Close=>{let _=reply.send(ssh.close().await.is_ok());break;}
+                    Write::Keys(s)=>pty.write(s.as_bytes()).await,
+                    Write::Size(c,r)=>pty.resize(c,r).await.map(|_|display.resize(c,r)),
+                    Write::Close=>{let _=reply.send(pty.close().await.is_ok());break;}
                 };
                 let _=reply.send(result.is_ok());
                 if result.is_err(){break;}
@@ -84,6 +111,7 @@ async fn pump(mut ssh: Shell, display: Arc<Display>, mut rx: mpsc::Receiver<Inst
 pub struct Session {
     pub id: String,
     pub host: String,
+    kind: &'static str,
     title: String,
     created: u64,
     pub control: Control,
@@ -97,22 +125,39 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn live(ssh: Shell, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        let mut s = Self::new(&host.id, &host.name, &actor.id, cols, rows, now);
+    pub fn live(pty: impl Pty, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
+        Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now)
+    }
+    /// 本地会话：host 固定为 LOCAL_HOST，can_host 不含该 ID，实际仅 owner 可见。
+    pub fn local(pty: impl Pty, title: &str, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
+        Self::spawn("local", pty, LOCAL_HOST, title, actor, cols, rows, now)
+    }
+    fn spawn(
+        kind: &'static str,
+        pty: impl Pty,
+        host: &str,
+        title: &str,
+        actor: &Actor,
+        cols: u16,
+        rows: u16,
+        now: u64,
+    ) -> Self {
+        let mut s = Self::new(kind, host, title, &actor.id, cols, rows, now);
         let (tx, rx) = mpsc::channel(1);
-        tokio::spawn(pump(ssh, s.display.clone(), rx));
+        tokio::spawn(pump(pty, s.display.clone(), rx));
         s.writer = Some(tx);
         s
     }
     pub fn demo(_now: u64) -> Self {
-        let s = Self::new(DEMO_HOST, "Night Lab", "muse", 76, 23, 0);
+        let s = Self::new("demo", DEMO_HOST, "Night Lab", "muse", 76, 23, 0);
         s.display.feed(b"\x1b[38;5;147mnyoru\x1b[0m  /  isolated demo\r\n\r\n\x1b[38;5;122mdeploy@night-lab\x1b[0m:\x1b[38;5;111m~/blog\x1b[0m$ ./verify\r\n\x1b[38;5;245mprocess 4821   /   marker LUNA-17\x1b[0m\r\n\r\n  \x1b[38;5;122m[ok]\x1b[0m  Blog assets ready\r\n  \x1b[38;5;122m[ok]\x1b[0m  Health check passed\r\n\r\n\x1b[38;5;222m[1/2]\x1b[0m Confirm the preview (first) > ");
         s
     }
-    fn new(host: &str, title: &str, actor: &str, cols: u16, rows: u16, now: u64) -> Self {
+    fn new(kind: &'static str, host: &str, title: &str, actor: &str, cols: u16, rows: u16, now: u64) -> Self {
         let mut s = Self {
             id: Uuid::new_v4().simple().to_string(),
             host: host.to_string(),
+            kind,
             title: title.to_owned(),
             created: unix(),
             control: Control::new(actor, now),
@@ -168,7 +213,7 @@ impl Session {
     }
     pub fn info(&self, actor: &Actor) -> Value {
         let ctl = &self.control;
-        json!({"session_id":self.id,"task_id":self.id,"host_id": self.host,"name":self.title,
+        json!({"session_id":self.id,"task_id":self.id,"host_id": self.host,"kind":self.kind,"name":self.title,
             "epoch":ctl.epoch(), "seq":self.display.seq(),"created":self.created,
             "controller":ctl.holder(),"recipient":ctl.recipient(),"claimed_by":ctl.claimant(),
             "status":if self.ended(){"ended"}else{"live"},"private":self.private,

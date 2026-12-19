@@ -382,6 +382,7 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         || matches!(
             op,
             "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
+                | "local_open"
         )
     {
         w.in_flight += 1;
@@ -416,7 +417,11 @@ async fn outside(
 ) -> Result<Value> {
     let req = &e.request;
     ensure!(
-        actor.local || matches!(op, "open" | "exec" | "file_list" | "file_read" | "file_write"),
+        actor.local
+            || matches!(
+                op,
+                "open" | "exec" | "file_list" | "file_read" | "file_write" | "local_open"
+            ),
         "FORBIDDEN"
     );
     ensure!(!state.lock().await.demo, "DEMO_ONLY");
@@ -458,6 +463,19 @@ async fn outside(
             w.catalog.store.host(id)?;
             w.catalog.keys.insert(id.to_string(), cred);
             Ok(host.public(actor, true))
+        }
+        "local_open" => {
+            // 本地会话只属于 owner；不需要 unlock，也不进入 Agent 面。
+            ensure!(actor.owner, "FORBIDDEN");
+            let shell = req["shell"].as_str().unwrap_or("default");
+            let (cols, rows) = crate::session::size(req)?;
+            let (pty, title) = crate::local::open(shell, cols, rows).await?;
+            let mut w = state.lock().await;
+            w.catalog.store.authenticate(&e.token, e.web, req)?;
+            w.add(
+                Session::local(pty, &title, actor, cols, rows, now(clock)),
+                actor,
+            )
         }
         "open" | "exec" => {
             let id = as_id(&req["host_id"])?;
@@ -775,7 +793,7 @@ impl Workspace {
                 .unwrap_or_default();
             self.catalog.store.audit(&actor.id, op, target)?;
         }
-        if matches!(op, "input" | "resize" | "remember" | "open" | "file_write") {
+        if matches!(op, "input" | "resize" | "remember" | "open" | "local_open" | "file_write") {
             while self.receipts.len() >= 512 {
                 self.receipts.pop_front();
             }
