@@ -1,0 +1,42 @@
+# 系统架构与工程边界
+
+Windows 桌面 → 本地 Daemon → 设备网络 → Linux Daemon → 独立 Session Worker → SSH 主机。Web 和 Muse 连接获准的 HTTPS 入口。本地 Codex 通过 MCP 适配器使用本机 Daemon。所有路径汇合到执行节点的授权检查。
+
+## 进程与依赖
+
+| 题号 | 决定 |
+|---|---|
+| Q48 | Rust 核心加 TypeScript 前端。候选组件为 Tokio、Axum、russh、iroh 和 SQLite。依赖版本以可编译、可互操作的原型为准。 |
+| Q49 | Daemon 独立于桌面。窗口退出、更新或崩溃不结束后台。 |
+| Q107 | 单仓库。Cargo Workspace 管理 Rust，pnpm Workspace 管理前端。按首个使用者需要建包。 |
+| Q108 | 模块化单体。按进程生命周期拆 Desktop、Daemon 和 Worker。CLI 与 MCP 可共用二进制，Linux 包内含 Web 静态资源。 |
+| Q109 | 桌面 Tauri 2 与 Web 共享工作区和终端组件，目标共享九成业务界面。托盘、文件访问和窗口操作经平台适配。 |
+| Q110 | React、TypeScript、Vite、xterm.js。按需选用 Tailwind、Radix、shadcn/ui、Zustand、TanStack Query 与 Virtual、CodeMirror 6、Lucide、i18next。 |
+| Q111 | 本地 IPC 采用 Windows Named Pipe 或 Unix Domain Socket，核实对端系统身份。Web 走 HTTPS 与 WebSocket，远程 API 走 HTTPS，节点间候选 iroh/QUIC。 |
+| Q112 | 公开类型与存储模型分离。以公开类型生成接口描述和 SDK，检查敏感字段。MCP 工具说明单独优化。 |
+
+### 责任分配
+
+- `apps/` 放进程入口和适配层。Desktop 只消费允许的操作，不直接读取数据库和密钥库。
+- `crates/` 放业务模型、会话、协议、存储、同步和权限。Daemon 管理授权、策略、收件箱和本机数据。Worker 持有 SSH 和屏幕，最后一次校验输入权。每个会话仅有一个最终裁决者。
+- `packages/` 放共享工作区、终端视图、客户端 SDK 和本地化资源。操作经统一接口，浏览器不加载私钥。
+- `tests/` 组织模拟场景、协议契约和平台验收。以上为规划目录。
+
+## 交付与升级
+
+| 题号 | 决定 |
+|---|---|
+| Q113 | 开发与日用环境各自拥有数据库、设备身份、IPC 名称、凭据库和端口。先做开发和预览，随后 Stable、Beta、Nightly。 |
+| Q114 | 自动检查可关，默认由用户确认安装。更新验签，迁移先备份。Worker 有活跃终端时延后更新或征得确认。 |
+| Q115 | 软件版本与协议能力分离。日用版目标兼容最近两个次版本。无法可靠执行新安全策略时拒绝相关功能。 |
+| Q116 | 首发 Linux x86_64 和 ARM64 原生包，使用独立 systemd 服务。容器和发行版安装包后置。生产后台无需 Node.js。 |
+| Q117 | 模拟环境可重现延迟输入、断网、并发、私密模式和审批。仅使用隔离身份与虚构数据。 |
+| Q118 | 平时按变更验证，发布前再覆盖跨节点、终端兼容、升级与真实集成。CI 构建和发布签名分权。 |
+| Q119 | 多 Agent 按模块分工，必要时隔离工作区、端口和测试目录。共享契约先协调。大改动拆小提交。 |
+| Q120 | 规划 pnpm 统一开发入口与 Rust xtask。提供桌面、Web、后台、模拟、增量检查和诊断入口。当前尚未实现开发命令。 |
+
+## 升级失败如何处理
+
+管理服务与 Worker 各自托管，Linux 必须实测独立服务单元不会随管理服务一起停止。管理服务失联时保留终端，冻结新输入。重新附着先认证进程、校验会话清单、同步最新策略，再恢复订阅和租约。不能证实所有权就提示重连，避免创建冒充旧状态的终端。
+
+参考 [Cargo 工作区](https://doc.rust-lang.org/cargo/reference/workspaces.html)、[Tauri 前端](https://v2.tauri.app/start/frontend/)、[更新验签](https://v2.tauri.app/plugin/updater/) 和 [systemd 进程清理](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)。
