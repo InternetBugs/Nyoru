@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-nyoru-rpc"
+description = "Call the local Nyoru daemon from the bundled desktop frontend."
+commands.allow = ["nyoru_rpc"]
