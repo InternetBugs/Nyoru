@@ -4,6 +4,7 @@ mod engine;
 mod local;
 mod peer;
 mod session;
+mod snippets;
 mod store;
 
 use anyhow::{Result, ensure};
@@ -120,6 +121,7 @@ fn safe_error(e: anyhow::Error) -> Value {
     let message = match code {
         "FORBIDDEN" => "当前身份没有权限，或授权已失效",
         "NOT_FOUND" => "找不到该记录",
+        "SNIPPET_NOT_FOUND" => "命令片段不存在或已被删除",
         "INVALID_ARGUMENT" => "请检查输入和必填字段",
         "DUPLICATE_ID" => "标识已存在，请换一个新名称",
         "READ_ONLY" => "仅当前控制者可输入",
@@ -170,7 +172,11 @@ async fn main() -> Result<()> {
         &token,
         args.demo,
     )?;
-    let workspace = Arc::new(Mutex::new(Workspace::new(store, args.demo)));
+    let workspace = Arc::new(Mutex::new(Workspace::new(
+        store,
+        snippets::Snippets::open(&home)?,
+        args.demo,
+    )));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
     let stop = Arc::new(tokio::sync::Notify::new());

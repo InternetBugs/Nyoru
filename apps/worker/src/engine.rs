@@ -3,6 +3,7 @@ use crate::{
     catalog::{self, Catalog, Host},
     safe_error,
     session::Session,
+    snippets::Snippets,
     store::Store,
     text_field,
 };
@@ -22,6 +23,7 @@ use zeroize::Zeroizing;
 pub type Shared = Arc<Mutex<Workspace>>;
 pub struct Workspace {
     pub catalog: Catalog,
+    pub snippets: Snippets,
     pub peers: crate::peer::Peers,
     stopping: bool,
     in_flight: usize,
@@ -46,10 +48,11 @@ fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
 }
 
 impl Workspace {
-    pub fn new(store: Store, demo: bool) -> Self {
+    pub fn new(store: Store, snippets: Snippets, demo: bool) -> Self {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
         Self {
             peers: crate::peer::Peers::new(),
+            snippets,
             stopping: false,
             in_flight: 0,
             catalog: Catalog {
@@ -231,6 +234,14 @@ impl Workspace {
                 }
                 Ok(json!({"added":added}))
             }
+            // 命令片段是 owner 的全工作区功能，不入 Agent 面，CLI/MCP 不透出。
+            "snippet_list" if actor.owner => Ok(json!({"snippets": self.snippets.list()?})),
+            "snippet_save" if actor.owner => self.snippets.save(req),
+            "snippet_delete" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                self.snippets.delete(id)?;
+                Ok(json!({"deleted":true}))
+            }
             "demo" if actor.owner => {
                 self.sessions.retain(|s| !s.is_demo());
                 self.add(Session::demo(ms), actor)
@@ -301,6 +312,7 @@ fn effect(op: &str) -> bool {
             | "file_list"
             | "file_read"
             | "import_scan"
+            | "snippet_list"
     )
 }
 
