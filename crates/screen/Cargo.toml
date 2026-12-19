@@ -1,0 +1,10 @@
+[package]
+name = "nyoru-screen"
+version = "0.1.0"
+authors = ["Nyoru contributors"]
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+vt100 = "0.16"
