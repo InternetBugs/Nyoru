@@ -87,6 +87,7 @@ fn named_commands_map_to_wire_fields() {
         assert_eq!(parse(&[name], &[]).unwrap(), json!({"op":name}));
     }
     let cases = [
+        ("operation r1", json!({"op":"operation","id":"r1"})),
         ("prepare Blog", json!({"op":"prepare","query":"Blog"})),
         ("memory H1", json!({"op":"memory","host_id":"H1"})),
         ("open H1", json!({"op":"open","host_id":"H1"})),
@@ -129,7 +130,7 @@ fn named_commands_map_to_wire_fields() {
     ];
     for (command, mut expected) in cases {
         let mut args: Vec<_> = command.split_whitespace().collect();
-        if !matches!(args[0], "prepare" | "memory") {
+        if !matches!(args[0], "prepare" | "memory" | "operation") {
             args.extend(["--request-id", "example-id"]);
             expected["request_id"] = json!("example-id");
         }
@@ -236,6 +237,7 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
     let expected = [
         "whoami",
         "status",
+        "operation",
         "hosts",
         "tasks",
         "sessions",

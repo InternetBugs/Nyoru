@@ -29,3 +29,5 @@ target/ssh-fixture-venv/Scripts/python.exe -I tests/integration/e2e.py
 - Codex 提交主机记忆，本人审批，Muse 复查。依次撤销两个实例，用原有 HTTP 和 MCP 身份检查访问被拒，同时验证未撤销身份仍可读取。
 
 以上覆盖[验收单](../../docs/acceptance.md) A03–A07、B01、B02 的本机部分。重复请求检查使用已收到确认的操作，未模拟丢包。独立 `exec` 可新建连接，持续 PTY 必须保持同一条连接。
+
+另用相同命令运行 [lost_reply.py](lost_reply.py) 验收 B02。测试先在两条 HTTP 连接上分别暂扣重复请求和另一条旧代输入的最后一个字节。首答到达 SSH 后，丢弃原连接的回包，只用原实例查询收据。等本人接管再放行两条已在途的请求，检查旧收据、旧代拒绝和最终两次计数。全程不因丢失回包而重新发送按键。

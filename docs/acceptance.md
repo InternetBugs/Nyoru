@@ -127,3 +127,4 @@
 Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更新 debug 程序。以下 Python 脚本按前述隔离命令运行。
 
 - B10 通过。`exclusive.py` 在两个新配对的 Worker 上同时发起申请，等双方都进入待确认状态再放行。只产生一个持有者，另一端拒绝后续申请。协调方失联、单向申请和密文暂存场景也通过。范围限于同一对设备、同一主机、当前配对。
+- B02 本机应用层丢回复与迟到投递通过。`lost_reply.py` 在 SSH 已收到首答后丢弃 HTTP 回包，凭原请求号查到记录。接管后到达的在途副本返回原代次收据，另一条旧代输入收到 `STALE_CONTROL`。两次答案均只计一次，MCP 无法读取其他实例的收据。尚未在异构网络上注入 IP 丢包。

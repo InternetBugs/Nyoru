@@ -70,7 +70,7 @@ nyoru rpc '{"op":"whoami"}'
 
 每个新变更用一个新 `request_id`。同一个请求的重复投递必须保留原编号和原参数。普通 CLI 及已知写操作的 `rpc` 在省略编号时生成 UUID，发送前写到 stderr。脚本建议预先指定并保存编号。续租 `heartbeat` 按协议只带会话 ID 和代次。控制权和输入资格由 Worker 裁决。
 
-**出现 `RESULT_UNKNOWN` 时停止写入。** 先核实原操作和当前画面。客户端不会自动重发。若提示控制权过期，重新观察和申请控制，不要沿用旧代次。
+**出现 `RESULT_UNKNOWN` 时停止写入。** 用原实例执行 `nyoru operation lab-input-1`，或通过 MCP 调用 `operation` 并传入 `{"id":"lab-input-1"}`。只查询原请求的状态，再核对当前画面。`RECORDED` 表示 Worker 已登记结果，远端程序的执行情况还要单独确认。查不到记录或结果不明时勿重发。若提示控制权过期，重新观察和申请控制。
 
 ## Codex 的 stdio 配置示例
 

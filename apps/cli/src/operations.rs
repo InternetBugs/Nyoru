@@ -280,6 +280,12 @@ pub const OPERATIONS: &[Operation] = &[
         &[],
     ),
     op("status", "Check the local Nyoru service", Read, &[]),
+    op(
+        "operation",
+        "Check your own request ID after a lost reply. Never resend an uncertain write",
+        Read,
+        &[field("id", "Original request ID", Kind::Id, false)],
+    ),
     op("hosts", "List accessible hosts and their IDs", Read, &[]),
     op(
         "tasks",
