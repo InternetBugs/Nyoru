@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod backend;
 
@@ -18,6 +18,20 @@ async fn nyoru_rpc(request: Value) -> Result<Value, String> {
     BACKEND.rpc(request).await
 }
 
+// The custom-protocol origin differs per platform; Linux and Windows use the
+// http form. macOS uses the app bundle scheme.
+#[cfg(target_os = "macos")]
+const ORIGIN: &str = "tauri://localhost";
+#[cfg(not(target_os = "macos"))]
+const ORIGIN: &str = "http://tauri.localhost";
+
+// Desktop-only local terminal capability bit for the web layer. Windows ships
+// PowerShell/WSL; other platforms offer a plain login shell.
+#[cfg(target_os = "windows")]
+const SHELLS: &str = "window.__NYORU_SHELLS__=['powershell','wsl'];";
+#[cfg(not(target_os = "windows"))]
+const SHELLS: &str = "window.__NYORU_SHELLS__=['login'];";
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -30,8 +44,11 @@ fn main() {
                 window.title.push_str(" · 演示");
             }
             WebviewWindowBuilder::from_config(app, &window)?
+                // Fixed profile directory: the webview stays isolated from the
+                // platform-shared browser profile state on every OS.
                 .data_directory(BACKEND.home.join("webview"))
-                .on_navigation(|url| url.origin().ascii_serialization() == "http://tauri.localhost")
+                .initialization_script(SHELLS)
+                .on_navigation(|url| url.origin().ascii_serialization() == ORIGIN)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
             Ok(())

@@ -1,11 +1,13 @@
 use std::{
     env,
     fs::{self, File, TryLockError},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use nyoru_protocol::{Service, call, owner_token, worker_alive};
 use serde_json::{Value, json};
@@ -14,6 +16,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const POLL: Duration = Duration::from_millis(80);
 const START_LIMIT: Duration = Duration::from_secs(10);
@@ -69,11 +72,12 @@ impl Backend {
             .await
             .map_err(|_| "等待其他窗口启动后台超时")?
             .map_err(|_| "无法锁定 Nyoru 数据目录")?;
+        let suffix = env::consts::EXE_SUFFIX;
         for (service, exe) in [
-            (Service::Worker, "nyoru-worker.exe"),
-            (Service::Daemon, "nyorud.exe"),
+            (Service::Worker, format!("nyoru-worker{suffix}")),
+            (Service::Daemon, format!("nyorud{suffix}")),
         ] {
-            timeout(START_LIMIT, self.ensure_service(service, exe))
+            timeout(START_LIMIT, self.ensure_service(service, &exe))
                 .await
                 .map_err(|_| format!("等待 {exe} 就绪超时"))??;
         }
@@ -109,10 +113,18 @@ impl Backend {
         cmd.arg("--data-dir")
             .arg(&self.home)
             .env("NYORU_HOME", &self.home)
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // Silent launch on every platform: no console window, no controlling
+        // terminal, and no death when the desktop window closes.
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
+        }
         if self.demo {
             cmd.arg("--demo");
         }

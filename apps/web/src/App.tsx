@@ -19,6 +19,9 @@ type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
 const lang=(zh:string)=> (a:string,b:string)=>zh==='zh'?a:b
+// 本地 shell 能力位：桌面 webview 经 initialization_script 注入（apps/desktop/src/main.rs），
+// 浏览器模式无此位，维持完整三选。
+const injectedShells=(window as unknown as {__NYORU_SHELLS__?: string[]}).__NYORU_SHELLS__
 
 function GroupField({call,t,refresh,me,host}:Shared&{host:Host}) {
   const group=(host as Host&{group?:string|null}).group
@@ -582,9 +585,11 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {panel==='host'&&normal&&<HostDialog {...shared} hosts={hosts} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
       {panel==='import'&&normal&&<ImportDialog {...shared}/>}
       {panel==='local'&&normal&&<Dialog t={t} close={close} title={t('本地终端','Local terminal')}><div className="stack">
-        <button className="between" onClick={()=>openLocal('powershell')}><SquareTerminal/>PowerShell<ChevronRight/></button>
-        <button className="between" onClick={()=>openLocal('wsl')}><SquareTerminal/>WSL<ChevronRight/></button>
-        <button className="between" onClick={()=>openLocal('default')}><SquareTerminal/>{t('默认 Shell','Default shell')}<ChevronRight/></button>
+        {(injectedShells??['powershell','wsl','default']).map(shell=>{
+          const kind=shell==='login'?'default':shell as 'powershell'|'wsl'
+          const label=shell==='login'?t('登录 Shell','Login shell'):shell==='wsl'?'WSL':shell==='powershell'?'PowerShell':t('默认 Shell','Default shell')
+          return <button key={shell} className="between" onClick={()=>openLocal(kind)}><SquareTerminal/>{label}<ChevronRight/></button>
+        })}
         <p>{t('在本机打开一个终端会话，仅本人可用。','Open a terminal on this device. Only you can use it.')}</p>
       </div></Dialog>}
       {panel==='snippets'&&normal&&<Snippets {...shared} session={s} onInsert={prefill}/>}

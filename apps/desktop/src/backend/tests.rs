@@ -1,30 +1,46 @@
 use super::*;
 use nyoru_protocol::{Envelope, Listener, ok, receive, secret_file, send};
+// NYORU_HOME 必须 0700（protocol::private_dir 强校验）；tempfile 在部分平台
+// 按 umask 建出 0755 目录，这里统一收紧。
+fn private_tempdir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
 
 #[test]
 fn demo_has_a_separate_home_and_explicit_flag() {
-    let base = Path::new(r"C:\Nyoru 测试");
-    let exe = Path::new("nyoru-worker.exe");
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path();
+    let exe = PathBuf::from(format!("nyoru-worker{}", env::consts::EXE_SUFFIX));
     let normal = Backend::new(base.to_owned(), false);
     let demo = Backend::new(base.to_owned(), true);
     assert_eq!(normal.home, base);
     assert_eq!(demo.home, base.join("demo"));
     assert!(
         normal
-            .command(exe)
+            .command(&exe)
             .get_args()
-            .eq(["--data-dir", r"C:\Nyoru 测试"])
+            .eq([std::ffi::OsStr::new("--data-dir"), base.as_os_str()])
     );
     assert!(
-        demo.command(exe)
+        demo.command(&exe)
             .get_args()
-            .eq(["--data-dir", r"C:\Nyoru 测试\demo", "--demo"])
+            .eq([
+                std::ffi::OsStr::new("--data-dir"),
+                base.join("demo").as_os_str(),
+                std::ffi::OsStr::new("--demo"),
+            ])
     );
 }
 
 #[tokio::test]
 async fn stale_worker_token_does_not_mean_ready() {
-    let home = tempfile::tempdir_in(env!("OUT_DIR")).unwrap();
+    let home = private_tempdir();
     let backend = Backend::new(home.path().to_owned(), false);
     secret_file(&backend.home, "worker.token", true).unwrap();
     let worker = Listener::bind(&backend.home, Service::Worker).unwrap();
@@ -35,7 +51,7 @@ async fn stale_worker_token_does_not_mean_ready() {
 
 #[tokio::test]
 async fn startup_lock_excludes_a_second_window_until_release() {
-    let home = tempfile::tempdir_in(env!("OUT_DIR")).unwrap();
+    let home = private_tempdir();
     let first = startup_lock(home.path()).await.unwrap();
     assert!(timeout(POLL, startup_lock(home.path())).await.is_err());
     drop(first);
@@ -47,7 +63,7 @@ async fn startup_lock_excludes_a_second_window_until_release() {
 
 #[tokio::test]
 async fn whoami_denial_blocks_startup_without_exposing_the_reply() {
-    let home = tempfile::tempdir_in(env!("OUT_DIR")).unwrap();
+    let home = private_tempdir();
     let backend = Backend::new(home.path().to_owned(), false);
     let mut daemon = Listener::bind(&backend.home, Service::Daemon).unwrap();
     let token = secret_file(&backend.home, "owner.token", true).unwrap();
@@ -64,7 +80,7 @@ async fn whoami_denial_blocks_startup_without_exposing_the_reply() {
 
 #[tokio::test]
 async fn ipc_keeps_credentials_native_and_never_replays_a_lost_reply() {
-    let home = tempfile::tempdir_in(env!("OUT_DIR")).unwrap();
+    let home = private_tempdir();
     let backend = Backend::new(home.path().to_owned(), false);
     let _worker = Listener::bind(&backend.home, Service::Worker).unwrap();
     let mut daemon = Listener::bind(&backend.home, Service::Daemon).unwrap();

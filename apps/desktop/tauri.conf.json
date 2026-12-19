@@ -35,6 +35,6 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/nyoru.ico"]
+    "icon": ["icons/nyoru.ico", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png"]
   }
 }
