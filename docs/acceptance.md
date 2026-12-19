@@ -68,9 +68,9 @@
 - B10 双向同时交叉申请的裁决（实现中已注释声明）。
 ## 首个日用版本执行记录（2026-12-20）
 
-- 构建版本：仓库 `main` 分支 2026-12-20 构建（`f580973`），`cargo` debug 二进制跑集成测试，打包验证用 `release/Nyoru-0.1.0-windows-x64-13` 便携包。
+- 构建版本：仓库 `main` 分支 2026-12-20 构建（`f580973`），`cargo` debug 二进制跑集成测试，打包验证用 `release/Nyoru-0.1.0-windows-x64` 便携包。
 - 平台：Windows 11（10.0.26300）与 Debian (WSL2)，127.0.0.1 临时回环端口与隔离临时目录，仅合成凭据与虚构主机。
-- 复现：仓库根目录 `target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/<用例>.py`，退出码 0 为通过；`node tests/desktop/workspace.mjs release/Nyoru-0.1.0-windows-x64-13` 覆盖打包版界面。
+- 复现：仓库根目录 `target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/<用例>.py`，退出码 0 为通过；`node tests/desktop/workspace.mjs release/Nyoru-0.1.0-windows-x64` 覆盖打包版界面。
 
 | 用例 | 判定 | 证据（脚本 · 检查行） |
 |---|---|---|
@@ -96,3 +96,25 @@
 - 真实丢包注入（B02 同款限制）与跨真实异构网络的直连、中继、iroh 选型。
 - 联合恢复仅在 127.0.0.1 多 runtime 演练；系统密钥库与真实多机网络下的恢复未验证。
 - 凭据备份解密路径（按路线图"需要实测再定的选型"仍为待验证，未实现）。
+
+## 里程碑三执行记录（进行中，2026-12-20）
+
+- 构建版本：`main` 分支 2026-12-20（`dbc8a20`），Windows 打包验证用 `release/Nyoru-0.1.0-windows-x64`；Linux 构建在 WSL Debian 用 `scripts/build-unix.sh`（`target/wsl-desktop`）实测。
+- 复现：同上；合并回归为 22 个集成测试文件 + `cargo test` + `pnpm check:web`/`build:web` + 打包版 `workspace.mjs`。
+
+| 用例 | 判定 | 证据（脚本 · 检查行） |
+|---|---|---|
+| 完整文件管理 | 通过 | sftp_full.py · 目录树导航、进度显示、取消、同名覆盖/跳过、8 场景；上传/下载业务上限 2 MiB（超限拒绝），传输层上限 4 MiB，2 MiB 边界文件经 CLI 实测完整到达 |
+| 跳板与转发 | 通过 | forward.py · 多级跳板、`remote -L` 端口转发（6 场景）；`remote -R` 未实现（见仍无法证明） |
+| 会话录像回放 | 通过 | record.py · 开始/停止/列表/回放、回放结束事件、9 场景 |
+| PWA | 通过 | 打包版安装清单与 SW 注册仅浏览器模式启用（`__TAURI__` 判定）；workspace.mjs 布局段覆盖 |
+| 资产到期提醒 | 通过 | reminders.py · 增删查、同主机同日期幂等、主机删除级联、owner-only、7 场景；UI 每日一次通知 |
+| 触控目标 | 通过 | Playwright 仿真实机 390×844 扫 5 状态约 90 条命中区全部 ≥44×44（failures:0）；细指针桌面无变化 |
+| Linux 桌面构建 | 通过 | WSL Debian `build-unix.sh` dev 2m45s / release 2m26s、`cargo test` 5 passed；Windows 侧回归构建与测试通过。Linux GUI 运行时未起（无显示环境） |
+| Linux 测试根因修复 | 通过 | backend/tests.rs 临时目录显式 `set_permissions(0700)`（WSL drvfs 按 umask 建出 0755 不过 `protocol::private_dir` 校验） |
+
+### 里程碑三仍无法证明的项
+
+- `remote -R` 反向转发未实现；移动客户端、插件、可选辅助程序、更多备份目的地（Q64 导出/定时备份/解密）、可选高级监控、macOS 桌面未开工。
+- Linux 桌面仅验证到构建与单测，未在真实 Linux 图形会话运行。
+- 真实丢包与跨异构网络限制同日用版。
