@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +19,15 @@ import asyncssh
 
 HOST = "127.0.0.1"
 CWD = "/nyoru/fixture"
+# 每个 shell 会话一个 keeper 子进程；进程退出时统一回收，避免孤儿滞留。
+KEEPERS: list[subprocess.Popen] = []
+
+
+def reap_keepers() -> None:
+    for keeper in KEEPERS:
+        with suppress(Exception):
+            keeper.terminate()
+    KEEPERS.clear()
 
 
 class TextChannel:
@@ -105,9 +115,20 @@ class SftpChannelWriter:
 
 class FixtureSession(asyncssh.SSHServerSession[bytes]):
     def __init__(self, connection: str, args: argparse.Namespace):
+        # 每个 shell 会话挂一个专属 keeper 子进程：identity 报子进程 pid，
+        # 让集成测试能区分同一 fixture 下的独立会话进程。
+        # cwd 离开临时运行目录：即使孤儿化也不阻塞测试目录的清理。
+        self.keeper = subprocess.Popen(
+            [sys.executable, "-I", "-c", "import time; time.sleep(3600)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=str(Path(sys.executable).resolve().parent),
+        )
+        KEEPERS.append(self.keeper)
         self.identity = (
             f"connection={connection} marker={secrets.token_hex(12)} "
-            f"pid={os.getpid()} cwd={CWD}"
+            f"pid={self.keeper.pid} cwd={CWD}"
         )
         self.args = args
         self.command = None
@@ -193,6 +214,7 @@ class FixtureSession(asyncssh.SSHServerSession[bytes]):
 
     def finish(self, ok: bool) -> None:
         self.finished = True
+        self._retire_keeper()
         if self.fullscreen:
             self.channel.write("\x1b[?1049l")
         result = "DONE" if ok else "ERROR"
@@ -243,6 +265,18 @@ class FixtureSession(asyncssh.SSHServerSession[bytes]):
         if not self.finished:
             self.finish(False)
         return False
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        # 通道异常断开时 finish 不会执行，这里兜底回收 keeper。
+        self._retire_keeper()
+
+    def _retire_keeper(self) -> None:
+        if self.keeper is not None:
+            with suppress(ProcessLookupError):
+                self.keeper.terminate()
+            with suppress(ValueError):
+                KEEPERS.remove(self.keeper)
+            self.keeper = None
 
 
 class FixtureSFTP(asyncssh.SFTPServer):
@@ -374,6 +408,7 @@ async def serve(args: argparse.Namespace) -> None:
             "client_private_key": client_key.export_private_key().decode(),
         }):
             await stop.wait()
+    reap_keepers()
 
 
 if __name__ == "__main__":

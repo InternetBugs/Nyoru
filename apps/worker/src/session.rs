@@ -122,15 +122,43 @@ pub struct Session {
     writer: Option<mpsc::Sender<Instruction>>,
     pub demo_stage: u8,
     trail: Vec<Value>,
+    /// 分支血统：父会话 id 与本会话的分支列表，根会话为 None/空。
+    pub parent: Option<String>,
+    pub children: Vec<String>,
+    /// 当前终端尺寸；resize 后更新，分支按父会话尺寸开屏。
+    pub cols: u16,
+    pub rows: u16,
 }
 
 impl Session {
     pub fn live(pty: impl Pty, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now)
+        Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now, None)
+    }
+    /// 分支会话：同主机第二条独立 SSH 连接，尺寸沿用父会话，血统记入 parent。
+    pub fn branch(
+        pty: impl Pty,
+        host: &Host,
+        actor: &Actor,
+        cols: u16,
+        rows: u16,
+        now: u64,
+        parent: &str,
+    ) -> Self {
+        Self::spawn(
+            "ssh",
+            pty,
+            &host.id,
+            &host.name,
+            actor,
+            cols,
+            rows,
+            now,
+            Some(parent),
+        )
     }
     /// 本地会话：host 固定为 LOCAL_HOST，can_host 不含该 ID，实际仅 owner 可见。
     pub fn local(pty: impl Pty, title: &str, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        Self::spawn("local", pty, LOCAL_HOST, title, actor, cols, rows, now)
+        Self::spawn("local", pty, LOCAL_HOST, title, actor, cols, rows, now, None)
     }
     fn spawn(
         kind: &'static str,
@@ -141,19 +169,29 @@ impl Session {
         cols: u16,
         rows: u16,
         now: u64,
+        parent: Option<&str>,
     ) -> Self {
-        let mut s = Self::new(kind, host, title, &actor.id, cols, rows, now);
+        let mut s = Self::new(kind, host, title, &actor.id, cols, rows, now, parent);
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(pump(pty, s.display.clone(), rx));
         s.writer = Some(tx);
         s
     }
     pub fn demo(_now: u64) -> Self {
-        let s = Self::new("demo", DEMO_HOST, "Night Lab", "muse", 76, 23, 0);
+        let s = Self::new("demo", DEMO_HOST, "Night Lab", "muse", 76, 23, 0, None);
         s.display.feed(b"\x1b[38;5;147mnyoru\x1b[0m  /  isolated demo\r\n\r\n\x1b[38;5;122mdeploy@night-lab\x1b[0m:\x1b[38;5;111m~/blog\x1b[0m$ ./verify\r\n\x1b[38;5;245mprocess 4821   /   marker LUNA-17\x1b[0m\r\n\r\n  \x1b[38;5;122m[ok]\x1b[0m  Blog assets ready\r\n  \x1b[38;5;122m[ok]\x1b[0m  Health check passed\r\n\r\n\x1b[38;5;222m[1/2]\x1b[0m Confirm the preview (first) > ");
         s
     }
-    fn new(kind: &'static str, host: &str, title: &str, actor: &str, cols: u16, rows: u16, now: u64) -> Self {
+    fn new(
+        kind: &'static str,
+        host: &str,
+        title: &str,
+        actor: &str,
+        cols: u16,
+        rows: u16,
+        now: u64,
+        parent: Option<&str>,
+    ) -> Self {
         let mut s = Self {
             id: Uuid::new_v4().simple().to_string(),
             host: host.to_string(),
@@ -168,12 +206,20 @@ impl Session {
             writer: None,
             demo_stage: 0,
             trail: vec![],
+            parent: parent.map(str::to_owned),
+            children: vec![],
+            cols,
+            rows,
         };
         s.record(actor, "open");
         s
     }
     pub fn is_demo(&self) -> bool {
         self.host == DEMO_HOST
+    }
+    /// 远程 SSH 会话：branch 只对这类会话开放。
+    pub fn is_remote(&self) -> bool {
+        self.kind == "ssh"
     }
     pub fn ended(&self) -> bool {
         self.display.ended.load(Ordering::Acquire)
@@ -218,7 +264,8 @@ impl Session {
             "controller":ctl.holder(),"recipient":ctl.recipient(),"claimed_by":ctl.claimant(),
             "status":if self.ended(){"ended"}else{"live"},"private":self.private,
             "can_write":actor.write && !self.ended() && ctl.holder()==Some(&actor.id),
-            "note":self.note,"participants":self.participants,"demo":self.is_demo(),"stage":self.demo_stage})
+            "note":self.note,"participants":self.participants,"demo":self.is_demo(),"stage":self.demo_stage,
+            "parent":&self.parent,"children":&self.children,"cols":self.cols,"rows":self.rows})
     }
     pub fn observe(&mut self, actor: &Actor, after: Option<u64>) -> Value {
         let mut data = self.info(actor);
@@ -336,6 +383,8 @@ impl Session {
                     "resize" => {
                         let (c, r) = size(req)?;
                         self.write(Write::Size(c, r)).await?;
+                        self.cols = c;
+                        self.rows = r;
                     }
                     "close" => {
                         self.write(Write::Close).await?;

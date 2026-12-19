@@ -306,6 +306,12 @@ pub const OPERATIONS: &[Operation] = &[
         &[HOST],
     ),
     op(
+        "branch",
+        "Open an independent session on the same host as an existing session, reusing host credentials and the current terminal size",
+        Write,
+        &[SESSION],
+    ),
+    op(
         "exec",
         "Run a one-off command on an authorized host. This may change remote state",
         Write,

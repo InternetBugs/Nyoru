@@ -241,6 +241,7 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "sessions",
         "prepare",
         "open",
+        "branch",
         "exec",
         "observe",
         "input",

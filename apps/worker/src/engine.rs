@@ -38,7 +38,7 @@ fn now(clock: Instant) -> u64 {
 
 /// 逐项审批模式（approve 授权档）下入队的执行面写操作；读操作与会话
 /// 控制（takeover/claim/handoff 等）按现有规则直接执行。
-const APPROVAL_OPS: &[&str] = &["input", "exec", "remember", "file_write"];
+const APPROVAL_OPS: &[&str] = &["input", "exec", "remember", "file_write", "branch"];
 /// 待审批项默认有效期（秒）。
 const APPROVAL_TTL: u64 = 300;
 
@@ -484,9 +484,8 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         || matches!(
         op,
         "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
-            | "local_open" | "resources"
-    )
-    {
+            | "local_open" | "resources" | "branch"
+    ) {
         w.in_flight += 1;
         drop(w);
         let value = if peer {
@@ -534,7 +533,7 @@ async fn outside(
             || matches!(
                 op,
                 "open" | "exec" | "file_list" | "file_read" | "file_write" | "local_open"
-                    | "resources"
+                    | "resources" | "branch"
             ),
         "FORBIDDEN"
     );
@@ -617,6 +616,44 @@ async fn outside(
                 Session::live(shell, &host, actor, cols, rows, now(clock)),
                 actor,
             )
+        }
+        // 分支：以父会话当前尺寸在同一主机上另开一条独立 SSH 连接，凭据
+        // 沿用主机已解锁凭据；父会话与分支互不影响，血统双向可见。
+        "branch" => {
+            let sid = as_id(&req["session_id"])?;
+            let (host_id, cols, rows) = {
+                let w = state.lock().await;
+                let s = w
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == sid && s.can_view(actor))
+                    .ok_or_else(|| anyhow::anyhow!("FORBIDDEN"))?;
+                ensure!(actor.write, "FORBIDDEN");
+                ensure!(s.is_remote(), "FORBIDDEN");
+                ensure!(!s.ended(), "ENDED");
+                (s.host.clone(), s.cols, s.rows)
+            };
+            let config = {
+                let w = state.lock().await;
+                ensure!(actor.can_host(&host_id), "FORBIDDEN");
+                let host = w.catalog.store.host(&host_id)?;
+                let credential = w
+                    .catalog
+                    .keys
+                    .get(&host_id)
+                    .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
+                host.ssh(credential, cols, rows)
+            };
+            let shell = nyoru_ssh::connect(config).await.map_err(ssh_failure)?;
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            let host = w.catalog.store.host(&host_id)?;
+            let session = Session::branch(shell, &host, actor, cols, rows, now(clock), sid);
+            let new_id = session.id.clone();
+            if let Some(parent) = w.sessions.iter_mut().find(|p| p.id == sid) {
+                parent.children.push(new_id);
+            }
+            w.add(session, actor)
         }
         // 资源采样是只读操作：单次无 PTY exec，整体失败报 RESOURCES_FAILED。
         "resources" => {
@@ -910,7 +947,10 @@ impl Workspace {
                 .unwrap_or_default();
             self.catalog.store.audit(&actor.id, op, target)?;
         }
-        if matches!(op, "input" | "resize" | "remember" | "open" | "local_open" | "file_write") {
+        if matches!(
+            op,
+            "input" | "resize" | "remember" | "open" | "local_open" | "file_write" | "branch"
+        ) {
             while self.receipts.len() >= 512 {
                 self.receipts.pop_front();
             }
@@ -967,6 +1007,15 @@ impl Workspace {
                         "FORBIDDEN"
                     );
                 }
+            }
+            "branch" => {
+                let sid = session.ok_or_else(crate::invalid)?;
+                ensure!(
+                    self.sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.is_remote() && s.can_view(actor)),
+                    "FORBIDDEN"
+                );
             }
             _ => bail!("FORBIDDEN"),
         }
@@ -1065,7 +1114,7 @@ async fn approvals(
     }
     let inner: Value =
         serde_json::from_str(&item.snapshot).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
-    let result = if matches!(item.op.as_str(), "exec" | "file_write") {
+    let result = if matches!(item.op.as_str(), "exec" | "file_write" | "branch") {
         w.in_flight += 1;
         drop(w);
         let value = outside(
