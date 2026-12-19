@@ -31,6 +31,8 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
         self.line = ""
         self.after_cr = False
         self.finished = False
+        self.fullscreen = False
+        self.single = False
 
     def connection_made(self, chan: asyncssh.SSHServerChannel[str]) -> None:
         self.channel = chan
@@ -53,9 +55,17 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
                 self.channel.exit(127)
             return
 
-        if self.args.alternate_screen:
+        flood = getattr(self.args, "flood", 0)
+        if self.args.alternate_screen and not flood:
+            self.fullscreen = True
             self.channel.write("\x1b[?1049h\x1b[2J\x1b[H")
         self.channel.write(f"START {self.identity}\r\n")
+        if flood:
+            self.channel.write("".join(f"LOG {i:05d}\r\n" for i in range(flood)))
+            if self.args.alternate_screen:
+                self.single = True
+                self.enter_fullscreen()
+                return
         self.prompt(1)
 
     def prompt(self, number: int) -> None:
@@ -63,18 +73,31 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
             self.channel.write(f"等待第 {number} 次回答\r\n")
         self.channel.write(f"PROMPT {number}\r\n")
 
+    def enter_fullscreen(self) -> None:
+        self.fullscreen = True
+        self.channel.write("\x1b[?1049h\x1b[2J\x1b[H")
+        if self.args.chinese:
+            self.channel.write("全屏中文界面\r\n等待输入 first 继续 > ")
+        else:
+            self.channel.write("FULLSCREEN\r\nType first to continue > ")
+
     def summary(self) -> str:
         return f"first={self.counts['first']} second={self.counts['second']}"
 
     def finish(self, ok: bool) -> None:
         self.finished = True
-        if self.args.alternate_screen:
+        if self.fullscreen:
             self.channel.write("\x1b[?1049l")
         result = "DONE" if ok else "ERROR"
         self.channel.write(f"{result} {self.identity} {self.summary()}\r\n")
+        if self.single:
+            self.channel.write("\x1b[3;9H")
         self.channel.exit(0 if ok else 2)
 
     def answer(self, line: str) -> None:
+        if self.single:
+            self.finish(line == "first")
+            return
         expected = "second" if self.counts["first"] else "first"
         if line in self.counts:
             self.counts[line] += 1
@@ -206,6 +229,7 @@ if __name__ == "__main__":
     parser.add_argument("--exit-on-stdin-close", action="store_true")
     parser.add_argument("--alternate-screen", action="store_true")
     parser.add_argument("--chinese", action="store_true")
+    parser.add_argument("--flood", type=int, default=0)
     try:
         asyncio.run(serve(parser.parse_args()))
     except FileExistsError:
