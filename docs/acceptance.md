@@ -130,3 +130,5 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - B02 本机应用层丢回复与迟到投递通过。`lost_reply.py` 在 SSH 已收到首答后丢弃 HTTP 回包，凭原请求号查到记录。接管后到达的在途副本返回原代次收据，另一条旧代输入收到 `STALE_CONTROL`。两次答案均只计一次，MCP 无法读取其他实例的收据。尚未在异构网络上注入 IP 丢包。
 - A02 本机预检通过。`agent_check.py` 使用 JS SDK 与 MCP stdio 读取同一条隔离 SSH 任务。HTTP 实例撤销后被拒，MCP 实例仍可见，程序仍停留在首个提示。`pnpm check:api` 核对 23 个公开操作、SDK 行为和 TypeScript 类型。真实 Muse 与 Codex 宿主仍阻塞。
 - Q64 指定条目恢复后 SSH 登录通过。`restore_ssh.py` 只导出选定主机，关闭源 Worker，在独立目录恢复并重启。未选主机缺席，锁定时无法登录，备份口令不能解锁新凭据库。使用新的保管口令解锁后，凭恢复的测试私钥登录已核实指纹的 SSH 夹具。未使用系统密钥库。
+- Q120 在 Windows 上运行开发诊断、桌面 `--build-only`、开发服务 `--smoke` 和按范围检查通过。见[开发命令](development.md)。
+- Q116 在 WSL Debian x86_64 用预构建 Web 资源分别构建 v0.1.0 服务端包和桌面包。两份归档均通过 `check-linux-package.sh`，包内程序完成隔离 SSH 交接和 Daemon 重启，标记及 PID 一致。systemd 仅做静态校验，尚未实测服务管理器重启、Linux 图形窗口和 ARM64。

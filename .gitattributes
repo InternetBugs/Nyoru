@@ -2,3 +2,5 @@
 *.md text eol=lf
 *.html text eol=lf
 *.png binary
+*.sh text eol=lf
+*.service text eol=lf

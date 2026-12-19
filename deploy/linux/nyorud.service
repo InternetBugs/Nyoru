@@ -1,0 +1,18 @@
+[Unit]
+Description=Nyoru local management service
+Wants=nyoru-worker.service
+After=nyoru-worker.service
+
+[Service]
+Type=exec
+User=nyoru
+StateDirectory=nyoru
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/nyoru/nyorud --data-dir /var/lib/nyoru
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

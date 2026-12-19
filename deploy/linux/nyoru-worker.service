@@ -1,0 +1,16 @@
+[Unit]
+Description=Nyoru SSH session worker
+
+[Service]
+Type=exec
+User=nyoru
+StateDirectory=nyoru
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/nyoru/nyoru-worker --data-dir /var/lib/nyoru
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

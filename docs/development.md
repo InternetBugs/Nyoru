@@ -17,4 +17,12 @@
 
 Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主动开启 Web 入口，使用返回的回环地址。不要把令牌放在地址里。
 
+## Linux 构建和验收
+
+在 Linux x86_64 或 aarch64 上运行 `bash scripts/build-unix.sh --server-only` 生成后台包。去掉 `--server-only` 会一起构建桌面，需要安装脚本开头列出的依赖。WSL 可复用刚刚在 Windows 上运行 `pnpm build:web` 的产物，在上述命令后追加 `--prebuilt-web`。脚本拒绝覆盖同名归档。
+
+对自己构建的包运行 `bash scripts/check-linux-package.sh release/Nyoru-0.1.0-linux-x86_64-server.tar.gz`。替换为实际路径。脚本检查校验和、架构及 systemd 单元，使用包内程序执行隔离 SSH 交接和管理服务重启，不安装服务。部署和升级注意事项见[包说明](../deploy/linux/README.md)。
+
+## 增量验证
+
 增量检查可选 `web`、`api`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`、`restore`。最后四个会先构建后台，再运行对应的隔离脚本。`restore` 检查备份恢复后的 SSH 登录。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。
