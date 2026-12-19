@@ -252,6 +252,9 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "close",
         "memory",
         "remember",
+        "file_list",
+        "file_read",
+        "file_write",
     ];
     assert_eq!(tools.len(), expected.len());
     for name in expected {
