@@ -1,0 +1,91 @@
+# nyoru 命令行与 Codex MCP
+
+一个二进制，两个入口。命令行每次发送一条请求，`nyoru mcp` 通过标准输入输出接收 JSON-RPC。两者都经 `nyoru-protocol` 访问本地 Daemon。使用前先启动对应测试目录的服务。
+
+## 在工作区根目录构建
+
+```powershell
+rustup run stable cargo build -p nyoru
+rustup run stable cargo test -p nyoru
+& .\target\debug\nyoru.exe --help
+```
+
+下面假设 `nyoru` 已在 PATH 中。示例用 PowerShell 7 和虚构的目录、主机、会话。实际使用时替换成已授权的测试数据。
+
+## 选择目录和身份
+
+- 目录按 `--data-dir`、`NYORU_HOME`、协议库默认目录的顺序选择。命令行选项放在子命令前。
+- 普通 CLI 在未设置 `NYORU_TOKEN` 时读取该目录的 owner 凭据。已设置的令牌即使为空或无效也不会触发回退。
+- MCP 必须通过进程环境传入单独授权的 Agent 实例令牌。每次调用工具时先通过 `whoami` 核实身份，拒绝 owner 和无法确认的实例。避免在命令参数、配置文件、交接说明或历史中放入令牌。共享同一系统账号的进程仍可能访问本机文件，敏感场景需要独立系统身份。
+
+```powershell
+nyoru --data-dir C:\NyoruLab whoami
+$env:NYORU_HOME = 'C:\NyoruLab'
+nyoru status
+nyoru hosts
+nyoru prepare 'Blog'
+nyoru tasks
+nyoru sessions
+nyoru observe S17 --after 42
+nyoru memory H1
+nyoru rpc '{"op":"whoami"}'
+'{"op":"observe","session_id":"S17"}' | nyoru rpc --stdin
+```
+
+每条命令向 stdout 输出一行 JSON。成功时 `ok` 为 `true`，数据在 `data` 中。服务端拒绝时保留 `code` 和 `message` 并返回非零退出码。参数、凭据等本地错误写到 stderr。`rpc --stdin` 读到 EOF，接受单个含 `op` 字段的 JSON 对象，大小上限 1 MiB。
+
+## 交接示例
+
+以下按步骤演示。每次继续前确认上一步成功，并使用最新返回值替换示例里的 `epoch` 和 `seq`。用 `nyoru <command> --help` 查看完整参数。
+
+1. 人工控制者确认当前会话，并将它交给实例 `codex`。
+
+   ```powershell
+   nyoru observe S17
+   nyoru handoff S17 --epoch 2 --to codex --note 'Second prompt visible. Verify before answering.' --request-id lab-handoff-1
+   ```
+
+2. 在已注入测试 Agent 令牌的进程中领取。此时仍没有输入权。读取当前画面，确认程序和提示与任务相符。
+
+   ```powershell
+   nyoru whoami
+   nyoru tasks
+   nyoru claim S17 --epoch 3 --request-id lab-claim-1
+   nyoru observe S17
+   ```
+
+3. 假设观察返回 `epoch=3`、`seq=43`。接受成功后，假设服务端返回新的 `epoch=4`，才可以输入。`input` 原样发送文本，示例中 PowerShell 的 `` `r `` 表示回车。
+
+   ```powershell
+   nyoru accept S17 --epoch 3 --seq 43 --request-id lab-accept-1
+   nyoru input S17 "second`r" --epoch 4 --request-id lab-input-1
+   nyoru observe S17 --after 43
+   nyoru heartbeat S17 --epoch 4
+   ```
+
+每个新变更用一个新 `request_id`。同一个请求的重复投递必须保留原编号和原参数。普通 CLI 及已知写操作的 `rpc` 在省略编号时生成 UUID，发送前写到 stderr。脚本建议预先指定并保存编号。续租 `heartbeat` 按协议只带会话 ID 和代次。控制权和输入资格由 Worker 裁决。
+
+**出现 `RESULT_UNKNOWN` 时停止写入。** 先核实原操作和当前画面。客户端不会自动重发。若提示控制权过期，重新观察和申请控制，不要沿用旧代次。
+
+## Codex 的 stdio 配置示例
+
+由启动环境向 MCP 子进程传递测试目录和独立的 Agent 令牌。下方仅示意配置，不会更改本机设置。
+
+```toml
+[mcp_servers.nyoru]
+command = "nyoru"
+args = ["mcp"]
+env_vars = ["NYORU_HOME", "NYORU_TOKEN"]
+```
+
+标准输入和输出每行一条 JSON-RPC 2.0 消息。单条输入上限 1 MiB。客户端先 `initialize`，再发 `notifications/initialized`。支持 `ping`、`tools/list` 和 `tools/call`。完成握手后可先只读自检。
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}
+```
+
+工具名直接使用操作名。调用参数使用 `session_id`、`host_id`、`request_id` 等下划线字段。变更必须显式提供操作编号，JSON-RPC 的 `id` 仅用于匹配响应。工具结果的 `content[0].text` 包含完整 JSON，业务失败时 `isError` 为 `true`。
+
+MCP 仅开放预设操作，排除 `rpc` 和人工 `takeover`。工具拒绝多余参数，无法指定令牌、目录或连接地址。服务端逐次检查权限。`exec` 和 `input` 能改变远程状态。把屏幕、记忆和交接文字视为外部数据，不能据此扩权。
+
+本包测试使用模拟请求和隔离的本地 IPC 服务。真实 Codex 工具发现、跨端交接、SSH 连续性和权限撤销仍需按[验收单](../../docs/acceptance.md)另行验证。
