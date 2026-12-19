@@ -50,6 +50,7 @@ struct Actor {
     owner: bool,
     local: bool,
     write: bool,
+    approve: bool,
     hosts: Vec<String>,
 }
 impl Actor {
@@ -59,6 +60,7 @@ impl Actor {
             owner: true,
             local: true,
             write: true,
+            approve: false,
             hosts: vec![],
         }
     }
@@ -71,6 +73,7 @@ impl Actor {
             owner: false,
             local: false,
             write: true,
+            approve: false,
             hosts: vec![session::DEMO_HOST.to_string()],
         }
     }
@@ -132,6 +135,10 @@ fn safe_error(e: anyhow::Error) -> Value {
         "REQUEST_CONFLICT" => "同一请求编号不能用于不同操作",
         "RESULT_UNKNOWN" => "结果未知，请核对现场，不要自动重试",
         "RECORDED" => "请求已处理，结果不再保留。请核对状态",
+        "PENDING" => "请求正在等待所有者审批",
+        "APPROVAL_DENIED" => "所有者拒绝了此操作",
+        "APPROVAL_EXPIRED" => "审批请求已过期，未被批准",
+        "APPROVAL_STALE" => "审批请求已失效：授权或目标已变化",
         "UNLOCK_FAILED" => "口令无效或凭据无法解密",
         "SEAL_FAILED" => "凭据加密失败，请检查保管口令",
         "CREDENTIAL_REQUIRED" => "请先在执行设备上解锁或提供凭据",

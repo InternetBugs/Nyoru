@@ -110,6 +110,12 @@ const EPOCH: Field = field(
     Kind::Counter,
     true,
 );
+const DECISION: Field = field(
+    "decision",
+    "Decision on the pending request: approve or deny",
+    Kind::Text,
+    false,
+);
 const SEQ: Field = field(
     "seq",
     "Output sequence from the latest observe after claim",
@@ -412,6 +418,18 @@ pub const OPERATIONS: &[Operation] = &[
         "Import the selected host entries into the host list. Duplicates are skipped",
         OwnerOnly,
         &[IMPORT_ENTRIES],
+    ),
+    op(
+        "approval_list",
+        "List the owner's pending approval requests queued by approve-mode agents",
+        OwnerOnly,
+        &[],
+    ),
+    op(
+        "approval_decide",
+        "Approve or deny one pending approval request by its request ID",
+        OwnerOnly,
+        &[DECISION],
     ),
 ];
 

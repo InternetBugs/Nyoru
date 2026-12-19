@@ -2,7 +2,7 @@
 //! Live terminal buffers, unsealed keys, and SSH output never enter SQLite.
 use crate::{Actor, Credentials, Host, as_id, invalid, text_field, unix};
 use anyhow::{Result, bail, ensure};
-use nyoru_protocol::new_secret;
+use nyoru_protocol::{new_secret, ok};
 use ring::hmac;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -14,6 +14,21 @@ pub struct Store {
     conn: Connection,
     journal_key: hmac::Key,
     owner: String,
+}
+
+/// 一条逐项审批快照。id 是 owner 面的复合编号 "agent/request"。
+pub struct Approval {
+    pub id: String,
+    pub agent: String,
+    pub request: String,
+    pub op: String,
+    pub host_id: Option<String>,
+    pub session_id: Option<String>,
+    pub fp: String,
+    pub snapshot: String,
+    pub expires: u64,
+    pub status: String,
+    pub result: Option<String>,
 }
 
 fn verifier(secret: &str) -> String {
@@ -33,7 +48,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE, layer TEXT NOT NULL DEFAULT 'host' CHECK(layer IN ('global','group','host','service')), scope TEXT, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS provenance(note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, session_id TEXT, reviewer TEXT, reviewed_at INTEGER);
         CREATE TABLE IF NOT EXISTS requests(actor TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL, time INTEGER NOT NULL, op TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(actor,id));
-        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, op TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL);")?;
+        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, op TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, agent TEXT NOT NULL, request TEXT NOT NULL, op TEXT NOT NULL, host_id TEXT, session_id TEXT, fp TEXT NOT NULL, snapshot TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, result TEXT);")?;
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -100,6 +116,7 @@ impl Store {
             owner: local_web,
             local: false,
             write: a.1 != "observe",
+            approve: a.1 == "approve",
             hosts: serde_json::from_str(&a.2)?,
         })
     }
@@ -119,7 +136,10 @@ impl Store {
                 "INVALID_ARGUMENT"
             );
             let mode = text_field(req, "mode", 12)?;
-            ensure!(matches!(mode, "observe" | "operate"), "INVALID_ARGUMENT");
+            ensure!(
+                matches!(mode, "observe" | "operate" | "approve"),
+                "INVALID_ARGUMENT"
+            );
             let entries = req["host_ids"].as_array().ok_or_else(invalid)?;
             ensure!(
                 !entries.is_empty() && entries.len() <= 256,
@@ -151,6 +171,199 @@ impl Store {
         ensure!(inserted == 1, "DUPLICATE_ID");
         Ok(json!({"id":id,"token":token,"expires":expires}))
     }
+    /// 审批快照绑定授权指纹：授权行任何变化（模式、范围、续期、撤销）都使其失配。
+    pub fn grant_fingerprint(&self, id: &str) -> Result<Option<String>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT mode,allowed,expires,revoked FROM agents WHERE id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u64>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(mode, allowed, expires, revoked)| {
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{id}|{mode}|{allowed}|{expires}|{revoked}").as_bytes())
+            )
+        }))
+    }
+
+    /// 从授权行重建代理身份，供批准后执行；撤销或过期即失效。
+    pub fn agent_actor(&self, id: &str) -> Result<Actor> {
+        let (mode, allowed) = self
+            .conn
+            .query_row(
+                "SELECT mode,allowed FROM agents WHERE id=?1 AND revoked=0 AND expires>?2",
+                params![id, unix()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("FORBIDDEN"))?;
+        Ok(Actor {
+            id: id.to_owned(),
+            owner: false,
+            local: false,
+            write: mode != "observe",
+            approve: mode == "approve",
+            hosts: serde_json::from_str(&allowed)?,
+        })
+    }
+
+    /// 逐项审批快照。result 是登记过的完整应答；approved 且 result 为空表示
+    /// 执行中或结果失联，重取得到 RESULT_UNKNOWN。id 是 owner 面的复合编号。
+    pub fn approval_create(
+        &self,
+        agent: &str,
+        request: &str,
+        op: &str,
+        req: &Value,
+        host_id: Option<&str>,
+        session_id: Option<&str>,
+        fp: &str,
+        expires: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO approvals(id,agent,request,op,host_id,session_id,fp,snapshot,created,expires,status) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'pending')",
+            params![
+                format!("{agent}/{request}"),
+                agent,
+                request,
+                op,
+                host_id,
+                session_id,
+                fp,
+                serde_json::to_string(req)?,
+                unix(),
+                expires
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 代理按原 request_id 幂等重取：待决重发 pending，已决重放登记结果。
+    pub fn approval_result(&self, agent: &str, request: &str) -> Result<Option<Value>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT status,expires,result FROM approvals WHERE agent=?1 AND request=?2",
+                params![agent, request],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((status, expires, result)) = row else {
+            return Ok(None);
+        };
+        if status == "pending" {
+            if expires <= unix() {
+                let reply = crate::safe_error(anyhow::anyhow!("APPROVAL_EXPIRED"));
+                self.conn.execute(
+                    "UPDATE approvals SET status='expired',result=?3 WHERE agent=?1 AND request=?2 AND status='pending'",
+                    params![agent, request, serde_json::to_string(&reply)?],
+                )?;
+                return Ok(Some(reply));
+            }
+            return Ok(Some(ok(json!({"pending":true,"request_id":request,"expires":expires}))));
+        }
+        Ok(Some(match result {
+            Some(raw) => serde_json::from_str(&raw)
+                .unwrap_or_else(|_| crate::safe_error(anyhow::anyhow!("SERVICE_ERROR"))),
+            None => crate::safe_error(anyhow::anyhow!("RESULT_UNKNOWN")),
+        }))
+    }
+
+    /// owner 面待审批清单，最新在前，附完整请求快照供核对。
+    pub fn approval_list(&self) -> Result<Value> {
+        let mut q = self.conn.prepare(
+            "SELECT id,agent,op,host_id,session_id,created,expires,snapshot \
+             FROM approvals WHERE status='pending' ORDER BY rowid DESC LIMIT 100",
+        )?;
+        let items = q
+            .query_map([], |r| {
+                Ok(json!({
+                    "request_id": r.get::<_, String>(0)?,
+                    "agent": r.get::<_, String>(1)?,
+                    "op": r.get::<_, String>(2)?,
+                    "host_id": r.get::<_, Option<String>>(3)?,
+                    "session_id": r.get::<_, Option<String>>(4)?,
+                    "created": r.get::<_, u64>(5)?,
+                    "expires": r.get::<_, u64>(6)?,
+                    "request": serde_json::from_str::<Value>(&r.get::<_, String>(7)?)
+                        .unwrap_or(Value::Null),
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Value::Array(items))
+    }
+
+    /// 按 owner 面的复合编号取审批项。
+    pub fn approval_fetch(&self, id: &str) -> Result<Option<Approval>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id,agent,request,op,host_id,session_id,fp,snapshot,expires,status,result \
+                 FROM approvals WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(Approval {
+                        id: r.get(0)?,
+                        agent: r.get(1)?,
+                        request: r.get(2)?,
+                        op: r.get(3)?,
+                        host_id: r.get(4)?,
+                        session_id: r.get(5)?,
+                        fp: r.get(6)?,
+                        snapshot: r.get(7)?,
+                        expires: r.get(8)?,
+                        status: r.get(9)?,
+                        result: r.get(10)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// 待决项原子落决：只有第一个决定胜出并执行，重复决定走重放。
+    pub fn approval_settle(&self, id: &str, status: &str, result: Option<&Value>) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE approvals SET status=?2,result=?3 WHERE id=?1 AND status='pending'",
+            params![id, status, result.map(serde_json::to_string).transpose()?],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// 决定后改写状态，供执行完成登记或 STALE 落账。
+    pub fn approval_mark(&self, id: &str, status: &str, result: Option<&Value>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE approvals SET status=?2,result=?3 WHERE id=?1",
+            params![id, status, result.map(serde_json::to_string).transpose()?],
+        )?;
+        Ok(())
+    }
+
+    /// 执行完成后登记结果，状态保持 approved。
+    pub fn approval_store_result(&self, id: &str, result: &Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE approvals SET result=?2 WHERE id=?1",
+            params![id, serde_json::to_string(result)?],
+        )?;
+        Ok(())
+    }
+
     pub fn agents(&self) -> Result<Value> {
         let mut q = self.conn.prepare(
             "SELECT id,label,mode,allowed,expires,revoked FROM agents ORDER BY rowid DESC",
@@ -166,7 +379,7 @@ impl Store {
         if id == "owner" {
             return Ok(());
         }
-        let exists=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM agents,json_each(agents.allowed) j WHERE agents.id=?1 AND j.value=?2 AND revoked=0 AND expires>?3 AND (mode='operate' OR (?4=0 AND mode='observe')))",params![id,host,unix(),write],|r|r.get::<_,bool>(0))?;
+        let exists=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM agents,json_each(agents.allowed) j WHERE agents.id=?1 AND j.value=?2 AND revoked=0 AND expires>?3 AND (mode IN ('operate','approve') OR (?4=0 AND mode='observe')))",params![id,host,unix(),write],|r|r.get::<_,bool>(0))?;
         ensure!(exists, "RECIPIENT_DENIED");
         Ok(())
     }

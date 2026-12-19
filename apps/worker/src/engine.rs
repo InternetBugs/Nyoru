@@ -4,7 +4,7 @@ use crate::{
     safe_error,
     session::Session,
     snippets::Snippets,
-    store::Store,
+    store::{Approval, Store},
     text_field,
 };
 use anyhow::{Result, bail, ensure};
@@ -34,6 +34,34 @@ pub struct Workspace {
 
 fn now(clock: Instant) -> u64 {
     clock.elapsed().as_millis() as u64
+}
+
+/// 逐项审批模式（approve 授权档）下入队的执行面写操作；读操作与会话
+/// 控制（takeover/claim/handoff 等）按现有规则直接执行。
+const APPROVAL_OPS: &[&str] = &["input", "exec", "remember", "file_write"];
+/// 待审批项默认有效期（秒）。
+const APPROVAL_TTL: u64 = 300;
+
+/// 网络操作后的复核凭据：直连请求重验令牌，审批执行重验授权指纹。
+enum Reauth<'a> {
+    Live { token: &'a str, web: bool },
+    Approval { agent: &'a str, fp: &'a str },
+}
+
+/// 复核工作区锁持有期间的授权状态，丢弃网络操作期间发生的变化。
+fn recheck(db: &Store, reauth: &Reauth<'_>, req: &Value) -> Result<()> {
+    match reauth {
+        Reauth::Live { token, web } => {
+            db.authenticate(token, *web, req)?;
+        }
+        Reauth::Approval { agent, fp } => {
+            ensure!(
+                db.grant_fingerprint(agent)?.as_deref() == Some(*fp),
+                "APPROVAL_STALE"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
@@ -120,7 +148,7 @@ impl Workspace {
         )
     }
     fn identity(&self, actor: &Actor) -> Value {
-        json!({"id":actor.id,"instance_id":actor.id,"owner":actor.owner,"role":if actor.owner{"owner"}else if actor.write{"operate"}else{"observe"},"local":actor.local,"demo":self.demo,"version":env!("CARGO_PKG_VERSION")})
+        json!({"id":actor.id,"instance_id":actor.id,"owner":actor.owner,"role":if actor.owner{"owner"}else if actor.approve{"approve"}else if actor.write{"operate"}else{"observe"},"local":actor.local,"demo":self.demo,"version":env!("CARGO_PKG_VERSION")})
     }
     async fn local(&mut self, actor: &Actor, req: &Value, op: &str, ms: u64) -> Result<Value> {
         self.update(ms);
@@ -358,6 +386,8 @@ fn effect(op: &str) -> bool {
             | "import_scan"
             | "snippet_list"
             | "resources"
+            | "approval_list"
+            | "approval_decide"
     )
 }
 
@@ -408,6 +438,10 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
     };
     if let Some(id) = id {
         if let Some(status) = w.catalog.store.reserve(&actor.id, id, req)? {
+            // 逐项审批的收据优先：待决重发 pending，已决重放登记结果。
+            if let Some(reply) = w.catalog.store.approval_result(&actor.id, id)? {
+                return Ok(reply);
+            }
             if let Some((_, _, value)) = w
                 .receipts
                 .iter()
@@ -433,9 +467,20 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
             }
             bail!(status);
         }
+        // 逐项审批模式：执行面写操作入队待审批，而不是直接执行。
+        if actor.approve && APPROVAL_OPS.contains(&op) {
+            return Ok(ok(w.enqueue(&actor, req, op, id)?));
+        }
     }
     // Drop the database mutex before DNS, SSH handshake, remote exec or key derivation.
-    let result = if peer
+    let result = if matches!(op, "approval_list" | "approval_decide") {
+        // 审批面只属于 owner，不经收据通道：决定幂等重放。
+        ensure!(actor.owner, "FORBIDDEN");
+        drop(w);
+        let value = approvals(state, &actor, req, op, clock).await;
+        w = state.lock().await;
+        value
+    } else if peer
         || matches!(
         op,
         "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
@@ -447,7 +492,18 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         let value = if peer {
             crate::peer::handle(state, &actor, req, op, clock).await
         } else {
-            outside(state, &actor, &e, op, clock).await
+            outside(
+                state,
+                &actor,
+                req,
+                op,
+                clock,
+                &Reauth::Live {
+                    token: &e.token,
+                    web: e.web,
+                },
+            )
+            .await
         };
         w = state.lock().await;
         w.in_flight -= 1;
@@ -468,11 +524,11 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
 async fn outside(
     state: &Shared,
     actor: &Actor,
-    e: &Envelope,
+    req: &Value,
     op: &str,
     clock: Instant,
+    reauth: &Reauth<'_>,
 ) -> Result<Value> {
-    let req = &e.request;
     ensure!(
         actor.local
             || matches!(
@@ -529,7 +585,7 @@ async fn outside(
             let (cols, rows) = crate::session::size(req)?;
             let (pty, title) = crate::local::open(shell, cols, rows).await?;
             let mut w = state.lock().await;
-            w.catalog.store.authenticate(&e.token, e.web, req)?;
+            recheck(&w.catalog.store, reauth, req)?;
             w.add(
                 Session::local(pty, &title, actor, cols, rows, now(clock)),
                 actor,
@@ -547,12 +603,7 @@ async fn outside(
                         anyhow::anyhow!("RESULT_UNKNOWN")
                     }
                 })?;
-                state
-                    .lock()
-                    .await
-                    .catalog
-                    .store
-                    .authenticate(&e.token, e.web, req)?;
+                recheck(&state.lock().await.catalog.store, reauth, req)?;
                 return Ok(
                     json!({"stdout":result.stdout,"stderr":result.stderr,"exit_code":result.exit_code}),
                 );
@@ -560,7 +611,7 @@ async fn outside(
             let (cols, rows) = (config.cols, config.rows);
             let shell = nyoru_ssh::connect(config).await.map_err(ssh_failure)?;
             let mut w = state.lock().await;
-            w.catalog.store.authenticate(&e.token, e.web, req)?;
+            recheck(&w.catalog.store, reauth, req)?;
             let host = w.catalog.store.host(id)?;
             w.add(
                 Session::live(shell, &host, actor, cols, rows, now(clock)),
@@ -577,12 +628,7 @@ async fn outside(
                 Err(e) if e.is::<nyoru_ssh::BeforeExec>() => return Err(ssh_failure(e)),
                 Err(_) => bail!("RESOURCES_FAILED"),
             };
-            state
-                .lock()
-                .await
-                .catalog
-                .store
-                .authenticate(&e.token, e.web, req)?;
+            recheck(&state.lock().await.catalog.store, reauth, req)?;
             Ok(parse_resources(&result.stdout))
         }
         "file_list" | "file_read" | "file_write" => {
@@ -621,12 +667,7 @@ async fn outside(
             };
             // The mutex was dropped for the whole network operation. Re-check the
             // actor before reporting, exactly like exec.
-            state
-                .lock()
-                .await
-                .catalog
-                .store
-                .authenticate(&e.token, e.web, req)?;
+            recheck(&state.lock().await.catalog.store, reauth, req)?;
             Ok(value)
         }
         _ => bail!("UNKNOWN_OPERATION"),
@@ -878,4 +919,229 @@ impl Workspace {
         }
         Ok(())
     }
+
+    /// 逐项审批模式下执行面写操作入队：快照绑定操作、参数、目标与授权指纹。
+    /// 资格预检与执行面同源，越权请求直接拒绝，不产生审批项。
+    fn enqueue(&mut self, actor: &Actor, req: &Value, op: &str, id: &str) -> Result<Value> {
+        let host = if req["host_id"].is_null() {
+            None
+        } else {
+            Some(as_id(&req["host_id"])?)
+        };
+        let session = if req["session_id"].is_null() {
+            None
+        } else {
+            Some(as_id(&req["session_id"])?)
+        };
+        match op {
+            "input" => {
+                let sid = session.ok_or_else(crate::invalid)?;
+                ensure!(
+                    self.sessions.iter().any(|s| s.id == sid && s.can_view(actor)),
+                    "FORBIDDEN"
+                );
+            }
+            "exec" | "file_write" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+                if op == "file_write" {
+                    let raw = text_field(req, "data", 1_500_000)?;
+                    ensure!(
+                        BASE64
+                            .decode(raw)
+                            .map_or(false, |bytes| bytes.len() <= 1024 * 1024),
+                        "INVALID_ARGUMENT"
+                    );
+                }
+            }
+            "remember" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+                if let Some(sid) = session {
+                    ensure!(
+                        self.sessions
+                            .iter()
+                            .any(|s| s.id == sid && s.host == hid && s.can_view(actor)),
+                        "FORBIDDEN"
+                    );
+                }
+            }
+            _ => bail!("FORBIDDEN"),
+        }
+        let fp = self
+            .catalog
+            .store
+            .grant_fingerprint(&actor.id)?
+            .ok_or_else(|| anyhow::anyhow!("FORBIDDEN"))?;
+        let expires = crate::unix() + APPROVAL_TTL;
+        self.catalog
+            .store
+            .approval_create(&actor.id, id, op, req, host, session, &fp, expires)?;
+        self.catalog
+            .store
+            .finish(&actor.id, id, &json!({"code": "PENDING"}))?;
+        Ok(json!({"pending": true, "request_id": id, "expires": expires}))
+    }
+}
+
+/// owner 审批面：列出待审批项，或对一项做出批准/拒绝决定。批准在执行前
+/// 重验授权指纹与目标，任何失配按 STALE 落账而不执行；拒绝直接落账。
+async fn approvals(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    op: &str,
+    clock: Instant,
+) -> Result<Value> {
+    let mut w = state.lock().await;
+    if op == "approval_list" {
+        return Ok(json!({"items": w.catalog.store.approval_list()?}));
+    }
+    // request_id 这里是 owner 面的复合编号 "agent/request"。
+    let id = req["request_id"].as_str().ok_or_else(crate::invalid)?;
+    ensure!(
+        !id.is_empty() && id.len() <= 200 && id.contains('/'),
+        "INVALID_ARGUMENT"
+    );
+    let decision = text_field(req, "decision", 8)?;
+    ensure!(matches!(decision, "approve" | "deny"), "INVALID_ARGUMENT");
+    let item = w
+        .catalog
+        .store
+        .approval_fetch(id)?
+        .ok_or_else(|| anyhow::anyhow!("NOT_FOUND"))?;
+    // 幂等：已决项直接重放首次决定，不重复执行。
+    if item.status != "pending" {
+        return decided(&item);
+    }
+    if item.expires <= crate::unix() {
+        let reply = safe_error(anyhow::anyhow!("APPROVAL_EXPIRED"));
+        ensure!(
+            w.catalog
+                .store
+                .approval_settle(&item.id, "expired", Some(&reply))?,
+            "NOT_FOUND"
+        );
+        w.catalog.store.finish(&item.agent, &item.request, &reply)?;
+        bail!("APPROVAL_EXPIRED");
+    }
+    if decision == "deny" {
+        let reply = safe_error(anyhow::anyhow!("APPROVAL_DENIED"));
+        ensure!(
+            w.catalog
+                .store
+                .approval_settle(&item.id, "denied", Some(&reply))?,
+            "NOT_FOUND"
+        );
+        w.catalog.store.finish(&item.agent, &item.request, &reply)?;
+        w.catalog.store.audit(&actor.id, "approval_deny", &item.id)?;
+        return Ok(json!({"request_id": &item.request, "denied": true}));
+    }
+    // 占位防并发重复执行：待决才能置为 approved，此后重取得到 RESULT_UNKNOWN。
+    ensure!(
+        w.catalog.store.approval_settle(&item.id, "approved", None)?,
+        "NOT_FOUND"
+    );
+    // 执行前重验：授权指纹、授权有效性、目标主机与会话。
+    let fp = w.catalog.store.grant_fingerprint(&item.agent)?;
+    if fp.as_deref() != Some(item.fp.as_str()) {
+        return Err(settle_stale(&mut w, &item));
+    }
+    let agent = match w.catalog.store.agent_actor(&item.agent) {
+        Ok(agent) => agent,
+        Err(_) => return Err(settle_stale(&mut w, &item)),
+    };
+    if let Some(host) = item.host_id.as_deref() {
+        if w.catalog.store.host(host).is_err() {
+            return Err(settle_stale(&mut w, &item));
+        }
+    }
+    if let Some(session) = item.session_id.as_deref() {
+        if !w.sessions.iter().any(|s| s.id == session && s.can_view(&agent)) {
+            return Err(settle_stale(&mut w, &item));
+        }
+    }
+    let inner: Value =
+        serde_json::from_str(&item.snapshot).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
+    let result = if matches!(item.op.as_str(), "exec" | "file_write") {
+        w.in_flight += 1;
+        drop(w);
+        let value = outside(
+            state,
+            &agent,
+            &inner,
+            &item.op,
+            clock,
+            &Reauth::Approval {
+                agent: &item.agent,
+                fp: &item.fp,
+            },
+        )
+        .await;
+        w = state.lock().await;
+        w.in_flight -= 1;
+        value
+    } else {
+        w.local(&agent, &inner, &item.op, now(clock)).await
+    };
+    let reply = match result {
+        Ok(v) => ok(v),
+        Err(e) => safe_error(e),
+    };
+    w.catalog
+        .store
+        .approval_store_result(&item.id, &reply)?;
+    w.catalog
+        .store
+        .finish(&item.agent, &item.request, &reply)?;
+    if reply["ok"] == true && !matches!(item.op.as_str(), "input" | "resize") {
+        let target = inner["session_id"]
+            .as_str()
+            .or(inner["host_id"].as_str())
+            .or(reply["data"]["id"].as_str())
+            .or(reply["data"]["session_id"].as_str())
+            .unwrap_or_default();
+        w.catalog.store.audit(&item.agent, &item.op, target)?;
+    }
+    w.catalog
+        .store
+        .audit(&actor.id, "approval_approve", &item.id)?;
+    let code = reply["code"].as_str().unwrap_or("SERVICE_ERROR").to_string();
+    if reply["ok"] == true {
+        Ok(reply["data"].clone())
+    } else {
+        bail!(code)
+    }
+}
+
+/// 已决项的幂等重放：与首次决定同形。
+fn decided(item: &Approval) -> Result<Value> {
+    match item.status.as_str() {
+        "denied" => Ok(json!({"request_id": &item.request, "denied": true})),
+        "approved" => {
+            let Some(raw) = item.result.as_ref() else {
+                bail!("RESULT_UNKNOWN")
+            };
+            let reply: Value =
+                serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
+            let code = reply["code"].as_str().unwrap_or("SERVICE_ERROR").to_string();
+            if reply["ok"] == true {
+                Ok(reply["data"].clone())
+            } else {
+                bail!(code)
+            }
+        }
+        "stale" => bail!("APPROVAL_STALE"),
+        _ => bail!("APPROVAL_EXPIRED"),
+    }
+}
+
+/// STALE 落账：授权或目标已变化，不执行原操作。
+fn settle_stale(w: &mut Workspace, item: &Approval) -> anyhow::Error {
+    let reply = safe_error(anyhow::anyhow!("APPROVAL_STALE"));
+    let _ = w.catalog.store.approval_mark(&item.id, "stale", Some(&reply));
+    let _ = w.catalog.store.finish(&item.agent, &item.request, &reply);
+    anyhow::anyhow!("APPROVAL_STALE")
 }
