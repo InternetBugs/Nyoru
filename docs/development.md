@@ -1,0 +1,20 @@
+# 本地开发
+
+从仓库根目录执行。使用 Rust stable、Node.js 22.12 以上和项目指定的 pnpm。首次运行 `pnpm install --frozen-lockfile`。桌面还需要对应平台的 Tauri 依赖。SSH 测试按[夹具说明](../tests/fixtures/README.md)准备 Python 环境。可用 `NYORU_TEST_PYTHON` 指定该环境的解释器。
+
+| 操作 | pnpm | Rust 入口 |
+|---|---|---|
+| 查看工具版本和测试环境 | `pnpm dev:doctor` | `cargo xtask doctor` |
+| 启动 Vite 开发页面 | `pnpm dev:web` | `cargo xtask web` |
+| 启动开发桌面 | `pnpm dev:desktop` | `cargo xtask desktop` |
+| 仅组装开发桌面 | `pnpm dev:desktop --build-only` | `cargo xtask desktop --build-only` |
+| 使用虚构主机演示 | `pnpm dev:demo` | `cargo xtask demo` |
+| 前台运行开发 Worker 和 Daemon | `pnpm dev:server` | `cargo xtask server` |
+| 检查 IPC 启动和身份后停止 | `pnpm dev:server --smoke` | `cargo xtask server --smoke` |
+| 仅检查指定范围 | `pnpm check b10` | `cargo xtask check b10` |
+
+桌面使用仓库下的 `.nyoru-dev/desktop`，演示使用其 `demo` 子目录。关闭窗口后桌面后台继续保持会话。独立运行的开发后台使用 `.nyoru-dev/server`，仅开本机 IPC。用 `target/debug/nyoru --data-dir .nyoru-dev/server status` 查询。前台开发命令退出时会停止它创建的两个进程，只用于临时会话。启动检查单独使用随机临时目录。日用、开发和演示目录不要混用。
+
+Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主动开启 Web 入口，使用返回的回环地址。不要把令牌放在地址里。
+
+增量检查可选 `web`、`api`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`。最后三个会先构建后台，再运行对应的隔离脚本。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。
