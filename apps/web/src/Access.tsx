@@ -1,10 +1,30 @@
-import {useEffect, useState} from 'react'
-import { Bot, Check, Globe, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import {alive, timeOf, who, type Activity, type Host, type Memory, type Session} from './api'
+import {useCallback, useEffect, useState} from 'react'
+import { Bot, Check, Globe, KeyRound, ListChecks, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import {alive, describe, Fault, timeOf, who, type Activity, type Host, type Memory, type Session} from './api'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
 
 type Issued={id:string;token:string;expires:number}
 type Web={url:string|null}
+type Pending={request_id:string;agent:string;op:string;host_id?:string|null;session_id?:string|null;created:number;expires:number;request:Record<string,unknown>}
+const approvalOpName=(op:string,t:Shared['t'])=>(({input:t('按键输入','Keystrokes'),exec:t('执行命令','Run command'),remember:t('写入笔记','Write note'),file_write:t('写入文件','Write file')}) as Record<string,string>)[op]||op
+function approvalSummary(x:Pending){
+  const r=x.request||{}
+  const field=(k:string)=>typeof r[k]==='string'?r[k] as string:''
+  if(x.op==='input')return field('data')
+  if(x.op==='exec')return field('command')
+  if(x.op==='remember')return field('text')
+  if(x.op==='file_write'){const bytes=Math.floor(field('data').length*3/4);return field('path')+(bytes?` · ≈${bytes} B`:'')}
+  try{return JSON.stringify(r).slice(0,140)}catch{return ''}
+}
+const approvalTarget=(x:Pending,hosts:Host[],t:Shared['t'])=>x.host_id?hosts.find(h=>h.id===x.host_id)?.name||x.host_id:x.session_id?'#'+x.session_id.slice(0,8):t('工作区','Workspace')
+function approvalFault(e:unknown,t:Shared['t']){
+  if(e instanceof Fault){
+    if(e.code==='APPROVAL_STALE')return t('这条请求已失效：授权或目标已变化，未执行。','This request went stale: its grant or target changed. Nothing was executed.')
+    if(e.code==='APPROVAL_EXPIRED')return t('这条请求已过期，未执行。','This request expired. Nothing was executed.')
+    if(e.code==='NOT_FOUND')return t('这条请求已被处理或清理。','This request was already handled or removed.')
+  }
+  return describe(e,t)
+}
 export function Access(p:Shared) {
   const {me,call,agents,hosts,refresh,close,t}=p
   const [tab,show]=useState<'agents'|'grant'|'web'>(me.demo?'web':'agents')
@@ -12,8 +32,30 @@ export function Access(p:Shared) {
   const [confirm,choose]=useState('')
   const [mode,selectMode]=useState('observe')
   const [web,site]=useState<Web>()
+  const [pending,setPending]=useState<Pending[]>([])
+  const [notice,setNotice]=useState('')
   const {run,error,busy}=useRun(t)
   useEffect(()=>{if(tab==='web')void run(async()=>site(await call<Web>('web_status')))},[tab])
+  const loadPending=useCallback(async()=>{setPending((await call<{items:Pending[]}>('approval_list')).items)},[call])
+  // 审批队列只在面板打开期间轮询，关闭（卸载）即停；错误静默，下个周期重试。
+  useEffect(()=>{
+    if(!me.owner||me.demo)return
+    let stop=false,timer=0
+    const loop=async()=>{
+      if(stop)return
+      try{await loadPending()}catch{/* the next tick retries */}
+      if(!stop)timer=window.setTimeout(loop,5000)
+    }
+    void loop()
+    return ()=>{stop=true;window.clearTimeout(timer)}
+  },[me.owner,me.demo,loadPending])
+  const approvable=me.owner&&!me.demo&&(pending.length>0||agents.some(a=>a.mode==='approve'))
+  async function decide(id:string,decision:'approve'|'deny'){
+    setNotice('')
+    try{await call('approval_decide',{request_id:id,decision})}
+    catch(e){setNotice(approvalFault(e,t))}
+    await loadPending().catch(()=>{})
+  }
   const list=agents.filter(a=>(a.mode==='browser')===(tab==='web'))
   async function issue(data:FormData) {
     const id=String(data.get('id')).trim()
@@ -30,6 +72,22 @@ export function Access(p:Shared) {
         {tab==='web'&&web?.url?<div className="row"><code>{web.url}</code><CopyText value={web.url} t={t}/></div>:<p className="tip"><Bot/>{t('Codex 可通过环境变量 NYORU_TOKEN 运行 nyoru mcp。HTTP 调用用 Bearer 认证。','Use NYORU_TOKEN with nyoru mcp for Codex. HTTP clients use Bearer authentication.')}</p>}
         <footer><button className="primary" onClick={()=>set(undefined)}>{t('我已保存','Done')}</button></footer>
       </>:<>
+        {approvable&&<div className="stack tight approvals">
+          <h3><ListChecks/>{t('待审批','Pending approvals')}<small className={pending.length?'amber':''}>{pending.length}</small></h3>
+          {!pending.length&&<p className="muted">{t('没有等待批准的操作。approve 档的 Agent 在执行写操作前会先请求批准。','Nothing waiting. Approve-mode agents request approval before each write.')}</p>}
+          {pending.map(x=>{const full=approvalSummary(x),brief=full.replace(/\s+/g,' ').trim().slice(0,96);return <div className="item" key={x.request_id}>
+            <div className="grow">
+              <b>{agents.find(a=>a.id===x.agent)?.label||x.agent} · {approvalOpName(x.op,t)}</b>
+              {brief&&<code className="preview" title={full}>{brief}</code>}
+              <small>{approvalTarget(x,hosts,t)} · {t('发起','raised')} {new Date(x.created*1000).toLocaleTimeString()} · {t('截止','expires')} {new Date(x.expires*1000).toLocaleTimeString()}</small>
+            </div>
+            <div className="row">
+              <button className="danger" disabled={busy} onClick={()=>run(()=>decide(x.request_id,'deny'))}>{t('拒绝','Deny')}</button>
+              <button className="primary" disabled={busy} onClick={()=>run(()=>decide(x.request_id,'approve'))}>{t('批准','Approve')}</button>
+            </div>
+          </div>})}
+          {notice&&<p className="error" role="alert">{notice}</p>}
+        </div>}
         {!me.demo&&<div className="segments"><button aria-pressed={tab!=='web'} onClick={()=>show('agents')}><Bot/>Agent</button><button aria-pressed={tab==='web'} onClick={()=>show('web')}><Globe/>Web</button></div>}
         {tab==='grant'?<form className="stack" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);void run(()=>issue(data))}}>
           <div className="fields"><label>{t('实例 ID','Instance ID')}<input autoFocus name="id" required pattern="[A-Za-z0-9_.\-]+" maxLength={96} placeholder="codex-local"/></label><label>{t('显示名','Display name')}<input name="label" maxLength={68} placeholder="Codex"/></label></div>

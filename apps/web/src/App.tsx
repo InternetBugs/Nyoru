@@ -125,6 +125,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   const [split,setSplit]=useState(false),[second,setSecond]=useState(''),[maximized,expand]=useState<'main'|'second'|null>(null)
   const [bindPane,bindTo]=useState<0|1>(0),[paneSearch,findPane]=useState(false)
   const [notify,setNotify]=useState<NotifyPrefs>(loadNotifyPrefs)
+  const [pendingCount,countPending]=useState(0)
   const [rail,setRail]=useState(()=>{const saved=Number(preference('rail',''));return saved>=200&&saved<=440?saved:0})
   const railDrag=useRef(false),hydrated=useRef(false)
   const initialized=useRef(false),generation=useRef(0),submitting=useRef(false),alive=useRef(true)
@@ -238,6 +239,19 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     }
     known.current=next
   },[sessions,ready,active,second,tabs,me,hosts,t,notify])
+  // 审批徽章（Q24/Q42）：Access 面板打开时由面板自己轮询，这里只在面板
+  // 关闭期间低频刷新待审批数；打开即停，避免重复请求。
+  useEffect(()=>{
+    if(!me.local||panel==='access')return
+    let stop=false,timer=0
+    const sync=async()=>{
+      if(stop)return
+      try{const {items}=await call<{items:unknown[]}>('approval_list');if(!stop)countPending(items.length)}catch{/* badge only; the next tick retries */}
+      if(!stop)timer=window.setTimeout(sync,5000)
+    }
+    void sync()
+    return ()=>{stop=true;window.clearTimeout(timer)}
+  },[me.local,panel,call])
   function toggleSide(){sidebar(!side);inspect(visible=>visible&&(!matchMedia('(max-width:780px)').matches||side))}
   function close(){show(undefined);choose(undefined);ask(undefined)}
   function openPanel(name:Modal,h?:Host){choose(h);show(name);if(matchMedia('(max-width:780px)').matches)sidebar(false)}
@@ -411,7 +425,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
           {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>}
         </section>
         <div className="rail-bottom">
-          {me.local&&<button className="nav" onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}</button>}
+          {me.local&&<button className="nav" onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}{pendingCount>0&&<small className="amber">{pendingCount}</small>}</button>}
           {normal&&<button className="nav" onClick={()=>openPanel('pair')}><Link2/>{t('设备配对','Pair devices')}</button>}
           {me.local&&<button className="nav" onClick={()=>openPanel('history')}><History/>{t('操作记录','Activity')}</button>}
           {!me.local&&<button className="nav" onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}

@@ -87,3 +87,11 @@
 .res-net{display:flex;gap:14px}
 .res-net span{display:flex;align-items:center;gap:4px}
 .res-net svg{width:13px;color:var(--mint)}
+/* Owner approval queue (Q24/Q42): pending writes from approve-mode agents. */
+.approvals h3{display:flex;align-items:center;gap:7px;margin:0}
+.approvals h3 svg{color:#edc08b;width:14px;height:14px}
+.approvals h3 small{margin-left:auto}
+.approvals .item{align-items:flex-start}
+.approvals .row{flex:none;flex-wrap:wrap;justify-content:flex-end}
+.approvals .row button{padding:6px 12px;font-size:12px}
+.approvals .preview{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
