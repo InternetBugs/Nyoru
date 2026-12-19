@@ -75,3 +75,13 @@ pub fn unlock(cipher: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(plain.len() <= MAX_PLAIN_BYTES, "凭据内容过大");
     Ok(plain)
 }
+/// True only for a passphrase-sealed binary age file. Verifies the container
+/// shape without the passphrase: a delegated stash device can confirm that
+/// what it holds is ciphertext, and nothing here ever yields plaintext.
+pub fn is_sealed(cipher: &[u8]) -> bool {
+    if cipher.is_empty() || cipher.len() > MAX_CIPHER_BYTES {
+        return false;
+    }
+    let prefix = &cipher[..cipher.len().min(HEADER_BUDGET)];
+    Decryptor::new_buffered(prefix).is_ok_and(|header| header.is_scrypt())
+}

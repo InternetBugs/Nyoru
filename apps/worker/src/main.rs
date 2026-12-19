@@ -31,7 +31,7 @@ struct Args {
     demo: bool,
 }
 
-#[derive(Serialize, Deserialize, ZeroizeOnDrop)]
+#[derive(Clone, Serialize, Deserialize, ZeroizeOnDrop)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Credentials {
     Password {
@@ -135,6 +135,8 @@ fn safe_error(e: anyhow::Error) -> Value {
         "PEER_UNPAIRED" => "请先与另一台设备配对",
         "PEER_CONFLICT" => "对端已有不同的数据，请核对后手动处理",
         "NOT_CLAIMED" => "请先领取任务",
+        "PEER_UNREACHABLE" => "无法联系协调节点，已暂停新的领取和严格独占操作",
+        "EXCLUSIVE_HELD" => "此主机的严格独占已由另一台设备持有",
         "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
         _ => "操作未完成，请核对当前状态",
     };

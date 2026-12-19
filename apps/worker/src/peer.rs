@@ -1,6 +1,6 @@
 //! Explicit, local-owner-only pairing. Network tasks hold weak workspace references.
 use crate::{
-    Actor, Credentials, Host, as_id,
+    Actor, Credentials, Host, as_id, catalog,
     engine::{self, Shared, Workspace},
     invalid, text_field,
 };
@@ -33,6 +33,15 @@ struct Link {
     rpc_addr: Option<SocketAddr>,
     last_sync: Value,
     imported_key: bool,
+    exclusive: Option<Exclusive>,
+}
+
+/// Holder of the strict host-level exclusive that the paired peer adjudicates
+/// as the designated coordinator. In-memory: it dies with the pairing.
+#[derive(PartialEq)]
+enum Exclusive {
+    Local,
+    Peer,
 }
 
 impl Drop for Link {
@@ -58,12 +67,18 @@ impl Peers {
         let Some(l) = &self.link else {
             return json!({"initialized":false,"paired":false});
         };
+        let exclusive = match l.exclusive {
+            Some(Exclusive::Local) => json!("local"),
+            Some(Exclusive::Peer) => json!("peer"),
+            None => Value::Null,
+        };
         json!({
             "initialized":true, "paired":l.host_id.is_some(),
             "invite":{"workspace":l.workspace,"sync":STANDARD.encode(l.sync.anchor()),
                       "rpc":STANDARD.encode(l.rpc.anchor())},
             "host_id":l.host_id,"credential":l.credential,
             "sync_addr":l.sync_addr,"rpc_addr":l.rpc_addr,"last_sync":l.last_sync,
+            "exclusive":exclusive,
         })
     }
 
@@ -102,6 +117,23 @@ impl Peers {
         link.host_id = Some(id.to_owned());
         link.credential = credential;
         Ok(self.info())
+    }
+
+    /// Coordinator decision for the paired host's strict exclusive. A grant
+    /// to the peer is idempotent; the local holder always refuses.
+    fn grant_exclusive(&mut self, host: &str) -> Value {
+        let Some(link) = self
+            .link
+            .as_mut()
+            .filter(|l| l.host_id.as_deref() == Some(host))
+        else {
+            return crate::safe_error(anyhow!("FORBIDDEN"));
+        };
+        if link.exclusive == Some(Exclusive::Local) {
+            return crate::safe_error(anyhow!("EXCLUSIVE_HELD"));
+        }
+        link.exclusive = Some(Exclusive::Peer);
+        nyoru_protocol::ok(json!({"host_id": host, "holder": "peer"}))
     }
 }
 
@@ -155,6 +187,7 @@ pub async fn handle(
                 rpc_addr: None,
                 last_sync: Value::Null,
                 imported_key: false,
+                exclusive: None,
             });
             Ok(w.peers.info())
         }
@@ -172,6 +205,7 @@ pub async fn handle(
             Ok(json!({"revoked":true}))
         }
         "peer_send" => send(state, req).await,
+        "peer_exclusive" => exclusive(state, req).await,
         "peer_listen" => listen(state, req, clock).await,
         "peer_rpc" => {
             let addr = address(req, "addr")?;
@@ -193,7 +227,16 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
         .filter(|v| *v > 0)
         .ok_or_else(invalid)?;
     let credential = wants_key(req)?;
-    let (node, update) = {
+    // A stash transfer re-seals the selected credential: the delegated
+    // device only ever receives ciphertext plus delivery metadata.
+    let passphrase = match req.get("vault_passphrase") {
+        Some(_) => {
+            ensure!(credential, "INVALID_ARGUMENT");
+            Some(Zeroizing::new(text_field(req, "vault_passphrase", 1024)?.to_owned()))
+        }
+        None => None,
+    };
+    let (node, host, key) = {
         let w = state.lock().await;
         let link = w.peers.paired()?;
         ensure!(
@@ -201,20 +244,97 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
             "FORBIDDEN"
         );
         let mut host = w.catalog.store.host(id)?;
-        host.protected = false; // Sealed vault entries are local to this device.
-        let mut update = Update::host(id, version, serde_json::to_vec(&host)?);
-        if credential {
-            let key = w
-                .catalog
-                .keys
-                .get(id)
-                .ok_or_else(|| anyhow!("CREDENTIAL_REQUIRED"))?;
-            update = update.with_credential(id, serde_json::to_vec(key)?);
+        // Direct selection keeps the existing behavior; sealed vault entries
+        // are local to this device and only travel re-sealed.
+        host.protected = false;
+        let key = if credential {
+            Some(
+                w.catalog
+                    .keys
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("CREDENTIAL_REQUIRED"))?,
+            )
+        } else {
+            None
+        };
+        (link.sync.clone(), host, key)
+    };
+    let sealed = passphrase.is_some();
+    let mut host = host;
+    let update = match passphrase {
+        Some(passphrase) => {
+            let key = key.ok_or_else(|| anyhow!("CREDENTIAL_REQUIRED"))?;
+            let (_, cipher) = catalog::seal(key, passphrase).await?;
+            host.protected = true;
+            Update::host(id, version, serde_json::to_vec(&host)?).with_credential(id, cipher)
         }
-        (link.sync.clone(), update)
+        None => {
+            let mut update = Update::host(id, version, serde_json::to_vec(&host)?);
+            if let Some(key) = key {
+                update = update.with_credential(id, serde_json::to_vec(&key)?);
+            }
+            update
+        }
     };
     node.send(addr, &update).await.map_err(mesh_error)?;
-    Ok(json!({"host_id":id,"version":version,"credential":credential}))
+    let mut result = json!({"host_id":id,"version":version,"credential":credential});
+    if sealed {
+        result["sealed"] = json!(true);
+    }
+    Ok(result)
+}
+
+// B10: the paired peer is the designated coordinator for the strict
+// host-level exclusive. Without its live confirmation the operation cannot
+// begin; the current holder is unaffected by coordinator availability.
+// Simultaneous cross-requests are serialized per coordinator only: the
+// prototype leaves the simultaneous-collision window unadjudicated.
+async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
+    let id = as_id(&req["host_id"])?;
+    let addr = address(req, "addr")?;
+    let request =
+        Zeroizing::new(serde_json::to_vec(&json!({"op":"exclusive_grant","host_id":id}))?);
+    let node = {
+        let w = state.lock().await;
+        let link = w.peers.paired()?;
+        ensure!(link.host_id.as_deref() == Some(id), "FORBIDDEN");
+        if link.exclusive == Some(Exclusive::Local) {
+            return Ok(json!({"host_id": id, "holder": "local"}));
+        }
+        link.rpc.clone()
+    };
+    let reply: Value = match node.rpc(addr, &request).await {
+        Ok(reply) => serde_json::from_slice(&Zeroizing::new(reply))
+            .map_err(|_| anyhow!("RESULT_UNKNOWN"))?,
+        // The grant may have reached the coordinator: never silently retry.
+        Err(MeshError::Unknown) => bail!("RESULT_UNKNOWN"),
+        // No coordinator confirmation: the strict exclusive cannot begin.
+        Err(_) => bail!("PEER_UNREACHABLE"),
+    };
+    if reply["ok"] != true {
+        let code = reply["code"].as_str().unwrap_or("FORBIDDEN");
+        ensure!(
+            code.len() <= 42 && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'),
+            "FORBIDDEN"
+        );
+        bail!(code.to_owned());
+    }
+    ensure!(
+        reply["data"]["host_id"] == *id && reply["data"]["holder"] == "peer",
+        "FORBIDDEN"
+    );
+    let mut w = state.lock().await;
+    let Some(link) = w
+        .peers
+        .link
+        .as_mut()
+        .filter(|l| l.host_id.as_deref() == Some(id) && Arc::ptr_eq(&l.rpc, &node))
+    else {
+        bail!("FORBIDDEN");
+    };
+    link.exclusive = Some(Exclusive::Local);
+    Ok(json!({"host_id": id, "holder": "local"}))
 }
 
 async fn listen(state: &Shared, req: &Value, clock: Instant) -> Result<Value> {
@@ -310,9 +430,35 @@ async fn receive(weak: WeakState, node: Arc<Node>, listener: Listener) {
 fn import(w: &mut Workspace, update: Update) -> Result<Value> {
     let id = &update.host_id;
     let mut host: Host = serde_json::from_slice(&update.metadata).map_err(|_| invalid())?;
-    ensure!(host.id == *id && !host.protected, "INVALID_ARGUMENT");
+    ensure!(host.id == *id, "INVALID_ARGUMENT");
     // Reuse the catalog's endpoint, fingerprint and length checks before insert.
     Host::from_request(&serde_json::to_value(&host)?)?;
+    ensure!(!w.catalog.keys.contains_key(id), "DUPLICATE_ID");
+    // A forgotten host may still be named in an older grant. Never silently
+    // attach an imported identity to those rights, even if the grant is expired.
+    let grants = w.catalog.store.agents()?;
+    ensure!(
+        !grants
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .any(|a| a["host_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|v| v == id))),
+        "DUPLICATE_ID"
+    );
+    if host.protected {
+        // Stash import: only ciphertext and delivery metadata, never a usable
+        // key. Nothing on this device can decrypt without the passphrase that
+        // travels out of band to the designated receiver.
+        let sealed = update.credential.ok_or_else(invalid)?;
+        ensure!(sealed.id == *id, "FORBIDDEN");
+        ensure!(nyoru_vault::is_sealed(&sealed.bytes), "INVALID_ARGUMENT");
+        w.catalog
+            .store
+            .insert(&host, Some(sealed.bytes.to_vec()))?;
+        return Ok(json!({"host_id":id,"version":update.version,"credential":true,"sealed":true}));
+    }
     let key = if let Some(c) = update.credential {
         ensure!(c.id == *id, "FORBIDDEN");
         let key: Credentials = serde_json::from_slice(&c.bytes).map_err(|_| invalid())?;
@@ -330,20 +476,6 @@ fn import(w: &mut Workspace, update: Update) -> Result<Value> {
     } else {
         None
     };
-    ensure!(!w.catalog.keys.contains_key(id), "DUPLICATE_ID");
-    // A forgotten host may still be named in an older grant. Never silently
-    // attach an imported identity to those rights, even if the grant is expired.
-    let grants = w.catalog.store.agents()?;
-    ensure!(
-        !grants
-            .as_array()
-            .ok_or_else(invalid)?
-            .iter()
-            .any(|a| a["host_ids"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| v == id))),
-        "DUPLICATE_ID"
-    );
     host.protected = false;
     w.catalog.store.insert(&host, None)?;
     let credential = key.is_some();
@@ -396,17 +528,42 @@ async fn serve(
                 let state = weak.upgrade().ok_or(MeshError::Revoked)?;
                 let request: Value = serde_json::from_slice(&Zeroizing::new(bytes))
                     .map_err(|_| MeshError::Invalid)?;
-                let allowed = {
-                    let w = state.lock().await;
-                    w.peers
-                        .paired()
-                        .is_ok_and(|l| Arc::ptr_eq(&l.rpc, &node) && allowed_request(l, &request))
-                        && check_agent(&w, &token).is_ok()
+                // B10: the strict-exclusive grant is a pairing-level decision
+                // adjudicated by the live coordinator under the workspace lock.
+                // It never runs as the listening Agent.
+                let grant = {
+                    let mut w = state.lock().await;
+                    let host = w
+                        .peers
+                        .link
+                        .as_ref()
+                        .filter(|l| Arc::ptr_eq(&l.rpc, &node))
+                        .and_then(|l| l.host_id.clone());
+                    match host {
+                        Some(host) if grant_request(&request, &host) => {
+                            Some(w.peers.grant_exclusive(&host))
+                        }
+                        _ => None,
+                    }
                 };
-                let reply = if allowed {
-                    engine::agent_request(&state, token.to_string(), request, clock).await
-                } else {
-                    crate::safe_error(anyhow!("FORBIDDEN"))
+                let reply = match grant {
+                    Some(reply) => reply,
+                    None => {
+                        let allowed = {
+                            let w = state.lock().await;
+                            w.peers
+                                .paired()
+                                .is_ok_and(|l| {
+                                    Arc::ptr_eq(&l.rpc, &node) && allowed_request(l, &request)
+                                })
+                                && check_agent(&w, &token).is_ok()
+                        };
+                        if allowed {
+                            engine::agent_request(&state, token.to_string(), request, clock).await
+                        } else {
+                            crate::safe_error(anyhow!("FORBIDDEN"))
+                        }
+                    }
                 };
                 serde_json::to_vec(&reply).map_err(|_| MeshError::Invalid)
             })
@@ -418,6 +575,13 @@ async fn serve(
             Ok(()) => {}
         }
     }
+}
+
+// Only the grant target travels: op plus the paired host, nothing else.
+fn grant_request(req: &Value, host: &str) -> bool {
+    req.as_object().is_some_and(|m| m.len() == 2)
+        && req["op"] == "exclusive_grant"
+        && req["host_id"].as_str() == Some(host)
 }
 
 fn allowed_request(link: &Link, req: &Value) -> bool {
