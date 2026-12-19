@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from contextlib import contextmanager, suppress
+import inspect
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,90 @@ HOST = "127.0.0.1"
 CWD = "/nyoru/fixture"
 
 
-class FixtureSession(asyncssh.SSHServerSession[str]):
+class TextChannel:
+    """Encode str writes onto the raw binary session channel."""
+
+    def __init__(self, chan: asyncssh.SSHServerChannel):
+        self.chan = chan
+
+    def write(self, data: str | bytes) -> None:
+        self.chan.write(data.encode() if isinstance(data, str) else data)
+
+    def write_stderr(self, data: str | bytes) -> None:
+        self.chan.write_stderr(data.encode() if isinstance(data, str) else data)
+
+    def __getattr__(self, name: str):
+        return getattr(self.chan, name)
+
+
+class QuietLogger:
+    """Satisfy the SFTP handler's logger calls without any output."""
+
+    def get_child(self, name: str) -> "QuietLogger":
+        return self
+
+    def __getattr__(self, name: str):
+        return lambda *args, **kwargs: None
+
+
+class SftpPacketReader:
+    """Feed raw channel bytes to the SFTP handler's readexactly protocol."""
+
+    def __init__(self):
+        self.logger = QuietLogger()
+        self._buffer = bytearray()
+        self._waiter = None
+        self._eof = False
+
+    def feed(self, data: bytes) -> None:
+        self._buffer += data
+        self._wake()
+
+    def close(self) -> None:
+        self._eof = True
+        self._wake()
+
+    def _wake(self) -> None:
+        if self._waiter is not None and not self._waiter.done():
+            self._waiter.set_result(None)
+
+    def get_extra_info(self, name: str, default=None):
+        return default
+
+    async def readexactly(self, count: int) -> bytes:
+        while len(self._buffer) < count:
+            if self._eof:
+                raise EOFError
+            self._waiter = asyncio.get_running_loop().create_future()
+            try:
+                await self._waiter
+            finally:
+                self._waiter = None
+        result = bytes(self._buffer[:count])
+        del self._buffer[:count]
+        return result
+
+
+class SftpChannelWriter:
+    """Write SFTP handler output straight to the raw session channel."""
+
+    def __init__(self, chan: asyncssh.SSHServerChannel):
+        self.channel = chan
+
+    def write(self, data: bytes) -> None:
+        self.channel.write(data)
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.channel.close()
+
+    def write_eof(self) -> None:
+        self.channel.write_eof()
+
+
+class FixtureSession(asyncssh.SSHServerSession[bytes]):
     def __init__(self, connection: str, args: argparse.Namespace):
         self.identity = (
             f"connection={connection} marker={secrets.token_hex(12)} "
@@ -33,9 +117,11 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
         self.finished = False
         self.fullscreen = False
         self.single = False
+        self.sftp = None
 
-    def connection_made(self, chan: asyncssh.SSHServerChannel[str]) -> None:
-        self.channel = chan
+    def connection_made(self, chan: asyncssh.SSHServerChannel) -> None:
+        self.raw = chan
+        self.channel = TextChannel(chan)
 
     def shell_requested(self) -> bool:
         return True
@@ -44,7 +130,19 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
         self.command = command
         return True
 
+    def subsystem_requested(self, name: str) -> bool:
+        if name != "sftp":
+            return False
+        self.sftp = SftpPacketReader()
+        writer = SftpChannelWriter(self.raw)
+        server = FixtureSFTP(self.raw, self.args)
+        handler = asyncssh.sftp.SFTPServerHandler(server, self.sftp, writer, 3)
+        asyncio.get_running_loop().create_task(handler.run())
+        return True
+
     def session_started(self) -> None:
+        if self.sftp is not None:
+            return
         if self.command is not None:
             self.finished = True
             if self.command == "pwd":
@@ -109,9 +207,12 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
         else:
             self.prompt(2)
 
-    def data_received(self, data: str, datatype: int | None) -> None:
+    def data_received(self, data: bytes, datatype: int | None) -> None:
+        if self.sftp is not None:
+            self.sftp.feed(data)
+            return
         # PTY Enter can be CR, LF or CRLF, even split across SSH packets.
-        for char in data:
+        for char in data.decode("utf-8", "replace"):
             if self.finished:
                 return
             if self.after_cr and char == "\n":
@@ -127,9 +228,32 @@ class FixtureSession(asyncssh.SSHServerSession[str]):
                 self.line += char
 
     def eof_received(self) -> bool:
+        if self.sftp is not None:
+            self.sftp.close()
+            return True
         if not self.finished:
             self.finish(False)
         return False
+
+
+class FixtureSFTP(asyncssh.SFTPServer):
+    """Real SFTP filesystem rooted in a disposable directory."""
+
+    def __init__(self, chan, args: argparse.Namespace):
+        super().__init__(chan, chroot=str(args.sftp_root))
+        self.args = args
+
+    def write(self, file_obj, offset: int, data: bytes):
+        if self.args.sftp_write_delay:
+            return self._delayed_write(file_obj, offset, data)
+        return super().write(file_obj, offset, data)
+
+    async def _delayed_write(self, file_obj, offset: int, data: bytes):
+        await asyncio.sleep(self.args.sftp_write_delay)
+        result = super().write(file_obj, offset, data)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
 
 class FixtureServer(asyncssh.SSHServer):
@@ -140,6 +264,7 @@ class FixtureServer(asyncssh.SSHServer):
         self.public_key = public_key
         self.connection = secrets.token_hex(8)
         self.args = args
+        self.ssh = None
 
     def password_auth_supported(self) -> bool:
         return True
@@ -155,8 +280,14 @@ class FixtureServer(asyncssh.SSHServer):
     def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
         return username == self.username and key == self.public_key
 
-    def session_requested(self) -> FixtureSession:
-        return FixtureSession(self.connection, self.args)
+    def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
+        self.ssh = conn
+
+    def session_requested(self):
+        # A binary channel so the SFTP subsystem can carry raw packets while
+        # the scripted PTY dialogue keeps writing text through the proxy.
+        chan = self.ssh.create_server_channel(None)
+        return chan, FixtureSession(self.connection, self.args)
 
 
 @contextmanager
@@ -179,11 +310,23 @@ def publish(path: Path, values: dict):
                 path.unlink()
 
 
+def seed_sftp_root() -> Path:
+    # The SFTP chroot lives inside the run's temporary directory.
+    root = Path(tempfile.mkdtemp(prefix="nyoru-sftp-"))
+    (root / "hello.txt").write_bytes(b"Hello from the fixture\n")
+    (root / "中文.txt").write_bytes("你好，Nyoru SFTP 测试。\n".encode())
+    nested = root / "sub"
+    nested.mkdir()
+    (nested / "nested.txt").write_bytes(b"nested file\n")
+    return root
+
+
 async def serve(args: argparse.Namespace) -> None:
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     client_key = asyncssh.generate_private_key("ssh-ed25519")
     username = "nyoru-" + secrets.token_hex(8)
     password = secrets.token_urlsafe(24)
+    args.sftp_root = seed_sftp_root()
 
     def server_factory() -> FixtureServer:
         return FixtureServer(username, password, client_key.convert_to_public(), args)
@@ -213,6 +356,7 @@ async def serve(args: argparse.Namespace) -> None:
             "host": HOST,
             "port": listener.get_port(),
             "username": username,
+            "sftp_root": str(args.sftp_root),
             "password": password,
             "host_fingerprint": host_key.get_fingerprint("sha256"),
             "client_fingerprint": client_key.get_fingerprint("sha256"),
@@ -230,6 +374,7 @@ if __name__ == "__main__":
     parser.add_argument("--alternate-screen", action="store_true")
     parser.add_argument("--chinese", action="store_true")
     parser.add_argument("--flood", type=int, default=0)
+    parser.add_argument("--sftp-write-delay", type=float, default=0.0)
     try:
         asyncio.run(serve(parser.parse_args()))
     except FileExistsError:

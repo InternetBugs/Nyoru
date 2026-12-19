@@ -12,6 +12,9 @@ use russh::{Channel, ChannelMsg, Disconnect, client};
 use tokio::time::timeout;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+mod sftp;
+pub use sftp::{BeforeSftp, FileEntry, file_list, file_read, file_write};
+
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(30);

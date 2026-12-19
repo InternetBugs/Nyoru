@@ -92,9 +92,9 @@ async def ssh_fixture(node, public_key):
             stats.logins += 1
 
         def session_requested(self):
-            session = super().session_requested()
+            chan, session = super().session_requested()
             stats.sessions.append(session)
-            return session
+            return chan, session
 
     def server():
         return Server(user, uuid4().hex, client, options)

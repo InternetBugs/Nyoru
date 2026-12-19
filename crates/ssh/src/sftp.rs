@@ -1,0 +1,399 @@
+//! Minimal SFTP version 3 client over one dedicated SSH connection per call,
+//! mirroring exec: connect, one operation, disconnect. No second SSH stack.
+
+use anyhow::{Result, anyhow, bail, ensure};
+use russh::ChannelMsg;
+use tokio::time::timeout;
+
+use crate::{Config, IO_TIMEOUT, SETUP_TIMEOUT, Session, open, wait_for_success};
+
+/// The operation was never submitted. Same discipline as BeforeExec.
+#[derive(Debug)]
+pub struct BeforeSftp;
+
+impl std::fmt::Display for BeforeSftp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SSH 连接未建立，文件操作未发送")
+    }
+}
+
+pub struct FileEntry {
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+const FXP_INIT: u8 = 1;
+const FXP_VERSION: u8 = 2;
+const FXP_OPEN: u8 = 3;
+const FXP_CLOSE: u8 = 4;
+const FXP_READ: u8 = 5;
+const FXP_WRITE: u8 = 6;
+const FXP_OPENDIR: u8 = 11;
+const FXP_READDIR: u8 = 12;
+const FXP_STAT: u8 = 17;
+const FXP_STATUS: u8 = 101;
+const FXP_HANDLE: u8 = 102;
+const FXP_DATA: u8 = 103;
+const FXP_NAME: u8 = 104;
+const FXP_ATTRS: u8 = 105;
+
+const FX_READ: u32 = 0x1;
+const FX_WRITE: u32 = 0x2;
+const FX_CREAT: u32 = 0x8;
+const FX_TRUNC: u32 = 0x10;
+
+const ATTR_SIZE: u32 = 0x1;
+const ATTR_UIDGID: u32 = 0x2;
+const ATTR_PERMISSIONS: u32 = 0x4;
+const ATTR_ACMODTIME: u32 = 0x8;
+const ATTR_EXTENDED: u32 = 0x8000;
+
+const FX_OK: u32 = 0;
+const FX_EOF: u32 = 1;
+const FX_NO_SUCH_FILE: u32 = 2;
+const FX_PERMISSION_DENIED: u32 = 3;
+
+const CHUNK: usize = 32 * 1024;
+const LIMIT: usize = 32 * 1024 * 1024;
+
+/// List one remote directory. Directory entries are untrusted data.
+pub async fn file_list(config: Config, path: &str) -> Result<Vec<FileEntry>> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    list(&mut sftp, path).await
+}
+
+/// Read one remote file in full, refusing anything above max_bytes.
+pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    read(&mut sftp, path, max_bytes).await
+}
+
+/// Create or replace one remote file. A reply means the server confirmed
+/// every chunk; anything else is an unknown outcome for the caller.
+pub async fn file_write(config: Config, path: &str, data: &[u8], overwrite: bool) -> Result<()> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    write(&mut sftp, path, data, overwrite).await
+}
+
+struct Sftp {
+    session: Session,
+    buf: Vec<u8>,
+    next_id: u32,
+}
+
+async fn connect(config: Config) -> Result<Sftp> {
+    timeout(SETUP_TIMEOUT, async {
+        let mut session = open(config).await?;
+        session
+            .channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|_| anyhow!("SSH SFTP 子系统请求失败"))?;
+        let mut early = Vec::new();
+        wait_for_success(&mut session.channel, &mut early).await?;
+        let mut sftp = Sftp {
+            session,
+            buf: early,
+            next_id: 0,
+        };
+        // The version reply carries no request id. Anything after it does.
+        let mut init = vec![FXP_INIT];
+        init.extend_from_slice(&3u32.to_be_bytes());
+        sftp.send(&init).await?;
+        let version = sftp.recv_packet().await?;
+        ensure!(version.first() == Some(&FXP_VERSION), "SSH SFTP 协商失败");
+        Ok(sftp)
+    })
+    .await
+    .map_err(|_| anyhow!("SSH SFTP 连接超时"))?
+}
+
+enum Reply {
+    Status(u32),
+    Handle(Vec<u8>),
+    Data(Vec<u8>),
+    Name(Vec<u8>),
+    Attrs(Vec<u8>),
+}
+
+fn status_error(code: u32) -> anyhow::Error {
+    match code {
+        FX_NO_SUCH_FILE => anyhow!("SFTP_NOT_FOUND"),
+        FX_PERMISSION_DENIED => anyhow!("SFTP_PERMISSION"),
+        _ => anyhow!("SFTP_FAILED"),
+    }
+}
+
+impl Sftp {
+    fn begin(&mut self, out: &mut Vec<u8>, kind: u8) {
+        out.push(kind);
+        out.extend_from_slice(&self.next_id.to_be_bytes());
+        self.next_id += 1;
+    }
+
+    async fn send(&mut self, body: &[u8]) -> Result<()> {
+        let mut frame = Vec::with_capacity(body.len() + 4);
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(body);
+        self.session
+            .channel
+            .data_bytes(frame)
+            .await
+            .map_err(|_| anyhow!("SSH SFTP 数据发送失败，结果未知"))
+    }
+
+    /// Wait for one complete SFTP packet. Split packets across SSH frames are
+    /// reassembled; oversized or stalled servers are refused.
+    async fn recv_packet(&mut self) -> Result<Vec<u8>> {
+        loop {
+            if self.buf.len() >= 4 {
+                let n = u32::from_be_bytes(self.buf[..4].try_into().unwrap()) as usize;
+                ensure!(n >= 1 && n <= LIMIT, "SSH SFTP 消息长度非法");
+                if self.buf.len() - 4 >= n {
+                    let body = self.buf[4..4 + n].to_vec();
+                    self.buf.drain(..4 + n);
+                    return Ok(body);
+                }
+            }
+            match timeout(IO_TIMEOUT, self.session.channel.wait()).await {
+                Err(_) => bail!("SSH SFTP 读取超时，结果未知"),
+                Ok(None) | Ok(Some(ChannelMsg::Close | ChannelMsg::Eof)) => {
+                    bail!("SSH SFTP 连接中断，结果未知")
+                }
+                Ok(Some(ChannelMsg::Data { data })) => {
+                    ensure!(self.buf.len() + data.len() <= LIMIT, "SSH SFTP 输出超限");
+                    self.buf.extend_from_slice(&data);
+                }
+                Ok(_) => (),
+            }
+        }
+    }
+
+    /// Send one request and wait for its reply. Requests are strictly serial.
+    async fn call(&mut self, out: Vec<u8>) -> Result<Reply> {
+        let id = u32::from_be_bytes(out[1..5].try_into().unwrap());
+        self.send(&out).await?;
+        let packet = self.recv_packet().await?;
+        let mut c = Cursor::new(&packet);
+        let kind = c.u8()?;
+        let reply_id = c.u32()?;
+        ensure!(reply_id == id, "SSH SFTP 应答序列错误");
+        let rest = c.rest().to_vec();
+        Ok(match kind {
+            FXP_STATUS => Reply::Status(u32::from_be_bytes(
+                rest.get(..4).ok_or_else(|| anyhow!("SSH SFTP 应答格式错误"))?
+                    .try_into()
+                    .unwrap(),
+            )),
+            FXP_HANDLE => Reply::Handle(Cursor::new(&rest).bytes()?.to_vec()),
+            FXP_DATA => Reply::Data(Cursor::new(&rest).bytes()?.to_vec()),
+            FXP_NAME => Reply::Name(rest),
+            FXP_ATTRS => Reply::Attrs(rest),
+            _ => bail!("SSH SFTP 应答类型未知"),
+        })
+    }
+
+    async fn status_ok(&mut self, out: Vec<u8>) -> Result<()> {
+        match self.call(out).await? {
+            Reply::Status(FX_OK) => Ok(()),
+            Reply::Status(code) => Err(status_error(code)),
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+
+    async fn handle(&mut self, out: Vec<u8>) -> Result<Vec<u8>> {
+        match self.call(out).await? {
+            Reply::Handle(handle) => Ok(handle),
+            Reply::Status(code) => Err(status_error(code)),
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+
+    async fn close_handle(&mut self, handle: &[u8]) -> Result<()> {
+        let mut out = Vec::new();
+        self.begin(&mut out, FXP_CLOSE);
+        put_bytes(&mut out, handle);
+        self.status_ok(out).await
+    }
+
+    async fn open_remote(&mut self, path: &str, pflags: u32) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.begin(&mut out, FXP_OPEN);
+        put_str(&mut out, path);
+        out.extend_from_slice(&pflags.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        self.handle(out).await
+    }
+
+    /// Some((size, permissions)) when the path exists. A missing path is not
+    /// an error; other refusals are definitive remote answers.
+    async fn stat(&mut self, path: &str) -> Result<Option<(u64, u32)>> {
+        let mut out = Vec::new();
+        self.begin(&mut out, FXP_STAT);
+        put_str(&mut out, path);
+        match self.call(out).await? {
+            Reply::Attrs(attrs) => {
+                let mut c = Cursor::new(&attrs);
+                let (size, permissions) = parse_attrs(&mut c)?;
+                Ok(Some((size.unwrap_or(0), permissions.unwrap_or(0))))
+            }
+            Reply::Status(FX_NO_SUCH_FILE) => Ok(None),
+            Reply::Status(code) => Err(status_error(code)),
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+    out.extend_from_slice(b);
+}
+
+struct Cursor<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn new(rest: &'a [u8]) -> Self {
+        Self { rest }
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        ensure!(self.rest.len() >= n, "SSH SFTP 应答格式错误");
+        let (head, tail) = self.rest.split_at(n);
+        self.rest = tail;
+        Ok(head)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn bytes(&mut self) -> Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+    fn string(&mut self) -> Result<String> {
+        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| anyhow!("SSH SFTP 名称不是 UTF-8"))
+    }
+    fn rest(&mut self) -> &'a [u8] {
+        self.rest
+    }
+}
+
+fn parse_attrs(c: &mut Cursor) -> Result<(Option<u64>, Option<u32>)> {
+    let flags = c.u32()?;
+    let mut size = None;
+    let mut permissions = None;
+    if flags & ATTR_SIZE != 0 {
+        size = Some(c.u64()?);
+    }
+    if flags & ATTR_UIDGID != 0 {
+        c.u32()?;
+        c.u32()?;
+    }
+    if flags & ATTR_PERMISSIONS != 0 {
+        permissions = Some(c.u32()?);
+    }
+    if flags & ATTR_ACMODTIME != 0 {
+        c.u32()?;
+        c.u32()?;
+    }
+    if flags & ATTR_EXTENDED != 0 {
+        for _ in 0..c.u32()? {
+            c.bytes()?;
+            c.bytes()?;
+        }
+    }
+    Ok((size, permissions))
+}
+
+async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
+    let mut out = Vec::new();
+    sftp.begin(&mut out, FXP_OPENDIR);
+    put_str(&mut out, path);
+    let handle = sftp.handle(out).await?;
+    let mut entries = Vec::new();
+    loop {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_READDIR);
+        put_bytes(&mut out, &handle);
+        match sftp.call(out).await? {
+            Reply::Status(FX_EOF) => break,
+            Reply::Status(code) => return Err(status_error(code)),
+            Reply::Name(body) => {
+                let mut c = Cursor::new(&body);
+                for _ in 0..c.u32()? {
+                    let name = c.string()?;
+                    let _longname = c.string()?;
+                    let (size, permissions) = parse_attrs(&mut c)?;
+                    entries.push(FileEntry {
+                        is_dir: permissions.is_some_and(|p| p & 0o170000 == 0o040000),
+                        size: size.unwrap_or(0),
+                        name,
+                    });
+                }
+            }
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+    sftp.close_handle(&handle).await?;
+    entries.retain(|e| e.name != "." && e.name != "..");
+    Ok(entries)
+}
+
+async fn read(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    let handle = sftp.open_remote(path, FX_READ).await?;
+    let mut data = Vec::new();
+    loop {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_READ);
+        put_bytes(&mut out, &handle);
+        out.extend_from_slice(&(data.len() as u64).to_be_bytes());
+        out.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+        match sftp.call(out).await? {
+            Reply::Status(FX_EOF) => break,
+            Reply::Status(code) => return Err(status_error(code)),
+            Reply::Data(chunk) if chunk.is_empty() => break,
+            Reply::Data(chunk) => {
+                data.extend_from_slice(&chunk);
+                ensure!(
+                    data.len() as u64 <= max_bytes,
+                    "SFTP_TOO_LARGE"
+                );
+            }
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+    // A failed close after a complete read never changes what was read.
+    let _ = sftp.close_handle(&handle).await;
+    Ok(data)
+}
+
+async fn write(sftp: &mut Sftp, path: &str, data: &[u8], overwrite: bool) -> Result<()> {
+    if sftp.stat(path).await?.is_some() {
+        ensure!(overwrite, "SFTP_FILE_EXISTS");
+    }
+    let handle = sftp
+        .open_remote(path, FX_WRITE | FX_CREAT | FX_TRUNC)
+        .await?;
+    for (index, chunk) in data.chunks(CHUNK).enumerate() {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_WRITE);
+        put_bytes(&mut out, &handle);
+        out.extend_from_slice(&((index * CHUNK) as u64).to_be_bytes());
+        put_bytes(&mut out, chunk);
+        sftp.status_ok(out).await?;
+    }
+    sftp.close_handle(&handle).await?;
+    Ok(())
+}

@@ -122,6 +122,11 @@ fn request(name: &str, args: &ArgMatches, stdin: impl Read) -> Result<Value> {
                     raw.parse::<u64>()
                         .with_context(|| format!("Invalid {}", field.name))?
                 ),
+                Kind::Bool => {
+                    let flag = raw.as_str();
+                    ensure!(flag == "true" || flag == "false", "Invalid {}", field.name);
+                    json!(flag == "true")
+                }
                 Kind::Id | Kind::Text => json!(raw),
             };
             ensure!(field.valid(&value), "Invalid {}", field.name);

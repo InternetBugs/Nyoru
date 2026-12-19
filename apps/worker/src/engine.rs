@@ -7,6 +7,7 @@ use crate::{
     text_field,
 };
 use anyhow::{Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use nyoru_protocol::{Envelope, ok};
 use serde_json::{Value, json};
 use std::{
@@ -231,6 +232,8 @@ fn effect(op: &str) -> bool {
             | "heartbeat"
             | "operation"
             | "peer_info"
+            | "file_list"
+            | "file_read"
     )
 }
 
@@ -308,7 +311,12 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         }
     }
     // Drop the database mutex before DNS, SSH handshake, remote exec or key derivation.
-    let result = if peer || matches!(op, "probe" | "open" | "exec" | "add_host" | "unlock") {
+    let result = if peer
+        || matches!(
+            op,
+            "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
+        )
+    {
         w.in_flight += 1;
         drop(w);
         let value = if peer {
@@ -340,7 +348,10 @@ async fn outside(
     clock: Instant,
 ) -> Result<Value> {
     let req = &e.request;
-    ensure!(actor.local || matches!(op, "open" | "exec"), "FORBIDDEN");
+    ensure!(
+        actor.local || matches!(op, "open" | "exec" | "file_list" | "file_read" | "file_write"),
+        "FORBIDDEN"
+    );
     ensure!(!state.lock().await.demo, "DEMO_ONLY");
     match op {
         "probe" => {
@@ -413,7 +424,64 @@ async fn outside(
                 actor,
             )
         }
+        "file_list" | "file_read" | "file_write" => {
+            let config = state.lock().await.catalog.config(actor, req)?;
+            let path = text_field(req, "path", 4096)?;
+            let value = match op {
+                "file_list" => {
+                    let entries = nyoru_ssh::file_list(config, path)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"entries": entries
+                        .iter()
+                        .map(|e| json!({"name":e.name, "size":e.size, "is_dir":e.is_dir}))
+                        .collect::<Vec<_>>()})
+                }
+                "file_read" => {
+                    let max = req["max_bytes"].as_u64().unwrap_or(1024 * 1024).min(16 * 1024 * 1024);
+                    let data = nyoru_ssh::file_read(config, path, max)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"data": BASE64.encode(&data), "size": data.len()})
+                }
+                _ => {
+                    let raw = text_field(req, "data", 1_500_000)?;
+                    let bytes = BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+                    ensure!(bytes.len() <= 1024 * 1024, "INVALID_ARGUMENT");
+                    let overwrite = req["overwrite"].as_bool().unwrap_or(false);
+                    nyoru_ssh::file_write(config, path, &bytes, overwrite)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"path": path, "size": bytes.len()})
+                }
+            };
+            // The mutex was dropped for the whole network operation. Re-check the
+            // actor before reporting, exactly like exec.
+            state
+                .lock()
+                .await
+                .catalog
+                .store
+                .authenticate(&e.token, e.web, req)?;
+            Ok(value)
+        }
         _ => bail!("UNKNOWN_OPERATION"),
+    }
+}
+
+/// Pre-submit failures keep the exec classification. A definitive remote
+/// answer keeps its SFTP code; anything else is unknown after a write.
+fn file_failure(op: &str, e: anyhow::Error) -> anyhow::Error {
+    if e.is::<nyoru_ssh::BeforeSftp>() {
+        return ssh_failure(e);
+    }
+    let s = e.to_string();
+    if s.len() <= 42 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        anyhow::anyhow!(s)
+    } else if op == "file_write" {
+        anyhow::anyhow!("RESULT_UNKNOWN")
+    } else {
+        anyhow::anyhow!("SSH_FAILED")
     }
 }
 
@@ -436,7 +504,7 @@ impl Workspace {
                 .unwrap_or_default();
             self.catalog.store.audit(&actor.id, op, target)?;
         }
-        if matches!(op, "input" | "resize" | "remember" | "open") {
+        if matches!(op, "input" | "resize" | "remember" | "open" | "file_write") {
             while self.receipts.len() >= 512 {
                 self.receipts.pop_front();
             }
