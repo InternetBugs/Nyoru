@@ -42,7 +42,11 @@ fn cli() -> Command {
                 .required(!field.optional)
                 .help(field.help);
             if field.flag {
-                arg = arg.long(field.name);
+                let flag = match field.name {
+                    "session_id" => "session-id",
+                    name => name,
+                };
+                arg = arg.long(flag);
             }
             cmd = cmd.arg(arg);
         }

@@ -28,11 +28,16 @@ nyoru tasks
 nyoru sessions
 nyoru observe S17 --after 42
 nyoru memory H1
+nyoru remember H1 'Check disk space before deploying' --session-id S17
 nyoru rpc '{"op":"whoami"}'
 '{"op":"observe","session_id":"S17"}' | nyoru rpc --stdin
 ```
 
 每条命令向 stdout 输出一行 JSON。成功时 `ok` 为 `true`，数据在 `data` 中。服务端拒绝时保留 `code` 和 `message` 并返回非零退出码。参数、凭据等本地错误写到 stderr。`rpc --stdin` 读到 EOF，接受单个含 `op` 字段的 JSON 对象，大小上限 1 MiB。
+
+`remember` 的 `--session-id` 可省略。给出时，Worker 检查该会话属于指定主机且调用者可见。MCP `remember` 使用可选的 `session_id` 字段，仍要求唯一的 `request_id`。
+
+本机负责人可以通过 `rpc` 调用 `web_start`、`web_stop`、`web_status` 或 `shutdown`。`shutdown` 需要显式附带唯一的 `request_id`。参数和返回值见 [Daemon 文档](../daemon/README.md)。这些操作不在 MCP 工具列表中。
 
 ## 交接示例
 

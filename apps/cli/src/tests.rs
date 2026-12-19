@@ -99,6 +99,10 @@ fn named_commands_map_to_wire_fields() {
             json!({"op":"remember","host_id":"H1","text":"reviewed"}),
         ),
         (
+            "remember H1 reviewed --session-id S1",
+            json!({"op":"remember","host_id":"H1","text":"reviewed","session_id":"S1"}),
+        ),
+        (
             "takeover S1 --epoch 1",
             json!({"op":"takeover","session_id":"S1","epoch":1}),
         ),
@@ -254,6 +258,15 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         let schema = &tool["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
+        if name == "remember" {
+            assert_eq!(schema["properties"]["session_id"]["type"], "string");
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("session_id"))
+            );
+        }
         for field in [
             "op", "token", "address", "data_dir", "port", "host", "username",
         ] {
@@ -280,6 +293,14 @@ async fn mcp_rejects_forbidden_or_malformed_calls_before_ipc() {
     let mut input = START.to_owned();
     let cases = [
         ("rpc", json!({"op":"hosts"})),
+        ("web_start", json!({})),
+        ("web_stop", json!({})),
+        ("web_status", json!({})),
+        ("shutdown", json!({})),
+        (
+            "remember",
+            json!({"host_id":"H1", "text":"x", "session_id":"", "request_id":"r1"}),
+        ),
         (
             "takeover",
             json!({"session_id":"S1","epoch":1,"request_id":"r1"}),
@@ -326,6 +347,8 @@ async fn mcp_forwards_each_request_once_and_keeps_daemon_errors() {
         json!({"op":"observe", "session_id":"S1"}),
         json!({"op":"accept", "session_id":"S1", "epoch":3, "seq":7, "request_id":"r2"}),
         json!({"op":"input", "session_id":"S1", "epoch":4, "data":"answer\r", "request_id":"r3"}),
+        json!({"op":"remember", "host_id":"H1", "text":"verified", "session_id":"S1", "request_id":"r4"}),
+        json!({"op":"remember", "host_id":"H1", "text":"unlinked", "request_id":"r5"}),
     ];
     for (id, mut args) in requests.iter().cloned().enumerate() {
         let name = args.as_object_mut().unwrap().remove("op").unwrap();
@@ -343,7 +366,7 @@ async fn mcp_forwards_each_request_once_and_keeps_daemon_errors() {
     })
     .await;
     assert_eq!(calls, requests);
-    assert_eq!(replies.len(), 5);
+    assert_eq!(replies.len(), requests.len() + 1);
     assert_eq!(replies[2]["result"]["isError"], false);
     assert_eq!(replies[3]["result"]["isError"], true);
     assert!(replies[3].to_string().contains("STALE_CONTROL"));

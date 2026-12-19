@@ -95,6 +95,12 @@ const SESSION: Field = field(
     Kind::Id,
     false,
 );
+const SOURCE_SESSION: Field = Field {
+    flag: true,
+    optional: true,
+    help: "Link this note to a visible session on the same host",
+    ..SESSION
+};
 const EPOCH: Field = field(
     "epoch",
     "Current control generation for this session",
@@ -273,9 +279,9 @@ pub const OPERATIONS: &[Operation] = &[
     ),
     op(
         "remember",
-        "Append a maintenance note to an authorized host for review",
+        "Append a maintenance note for review, optionally linking the source session",
         Write,
-        &[HOST, TEXT],
+        &[HOST, TEXT, SOURCE_SESSION],
     ),
 ];
 
