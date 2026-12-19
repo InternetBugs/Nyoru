@@ -19,6 +19,8 @@ type Props = {
   onHideSearch: () => void
   focusId: number
   enabled: boolean
+  /** true: pane owns the remote grid and may propose resizes; false: view-only local zoom. */
+  sync: boolean
 }
 
 type Action = { op: 'input', data: string } | { op: 'resize', cols: number, rows: number }
@@ -85,6 +87,7 @@ function mountTerminal(
   let readTimer: number | undefined
   let resizeTimer: number | undefined
   let proposed = ''
+  let zoomHold = 0
   let queue: Action[] = []
   let highestEpoch = props().session.epoch
 
@@ -193,9 +196,11 @@ function mountTerminal(
       term.options.fontSize = Math.max(12, Math.min(18, size))
       return
     }
+    if (!props().sync) return
     if (!writable()) return
     resizeTimer = window.setTimeout(() => {
       if (!writable() || !lease || !host.clientHeight || !host.clientWidth) return
+      if (Date.now() < zoomHold) return
       const dims = fit.proposeDimensions()
       if (!dims || !Number.isFinite(dims.cols + dims.rows)) return
       let cols = Math.min(400, Math.max(2, dims.cols))
@@ -323,6 +328,16 @@ function mountTerminal(
     if (writable()) paste(event.clipboardData?.getData('text/plain') ?? '')
   }
   host.addEventListener('paste', nativePaste, true)
+  // Ctrl+wheel zooms this pane locally; the remote grid size never changes (Q69).
+  const zoomed = (event: WheelEvent) => {
+    if (!event.ctrlKey) return
+    event.preventDefault()
+    const size = (term.options.fontSize ?? 14) + (event.deltaY < 0 ? 1 : -1)
+    if (size < 10 || size > 26) return
+    term.options.fontSize = size
+    zoomHold = Date.now() + 900
+  }
+  host.addEventListener('wheel', zoomed, { passive: false })
   term.attachCustomKeyEventHandler(event => {
     if (!event.ctrlKey || !event.shiftKey || event.key.toLowerCase() !== 'v') return true
     if (event.type !== 'keydown') return false
@@ -381,6 +396,7 @@ function mountTerminal(
       window.removeEventListener('online', reconnected)
       document.removeEventListener('visibilitychange', refresh)
       host.removeEventListener('paste', nativePaste, true)
+      host.removeEventListener('wheel', zoomed)
       term.dispose()
     },
   }

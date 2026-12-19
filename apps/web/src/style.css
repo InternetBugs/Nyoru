@@ -14,3 +14,20 @@
 @media (max-width:780px){.drawer-heading{display:flex;align-items:center;justify-content:space-between;margin:0 3px 10px 9px}.shell{--panel-radius:18px;padding:0 6px}.rail{position:absolute;left:0;top:0;bottom:0;z-index:13;width:min(280px,86vw)}.scrim{display:block;position:absolute;inset:0;background:#06081388;z-index:12;border:0;border-radius:0}.bar .brand{width:auto}.bar .device-name{display:none}.bar{height:47px}.welcome{padding:18px}.cover{min-height:240px}.cover p{font-size:13px}.session-top{padding:0 9px}.live-control{gap:6px;padding:8px 10px}.session-top .icon{width:26px}}
 @media (max-width:560px){.brand img{width:25px;height:25px}.brand{gap:7px;font-size:17px}.bar{gap:2px;padding:0 8px 0 12px}.bar .theme{width:30px}.bar .theme span{display:none}.guide,.live-control{margin:0 6px 6px}.guide{padding:18px 13px 13px;gap:8px 10px}.guide .steps{left:13px;top:9px;width:100px}.guide p{grid-column:1/-1;line-height:1.5}.step-title{align-items:flex-start;flex-direction:column;gap:3px}.guide .primary{grid-row:1;padding:6px 10px;min-height:32px;font-size:12px}.cover{min-height:0;border-radius:20px}.cover-copy{padding:23px 18px}.cover .actions{margin-top:16px;gap:8px}.cover .eyebrow{font-size:10px}.cover h1{margin-top:8px;font-size:23px}.welcome{padding:14px;gap:22px}.shortcut{padding:8px 6px;gap:10px;height:48px}.shortcut b{flex:none;max-width:62%}.shortcut small{font-size:11px}.fields{grid-template-columns:1fr}.stack{padding:15px;max-height:76dvh}.actions button{gap:6px}.status{gap:6px;padding:0 9px}.tab{max-width:160px}.session-top .icon svg{width:15px}.studio .term-pane{padding:10px}.session-top{height:40px;gap:5px}.demo-owner{font-size:11px}.session-top .quiet{padding-inline:3px}.session-top .tag{font-size:10px;padding:3px 6px}.status span+span{margin-left:3px}.status{overflow:hidden}.status span{overflow:hidden;text-overflow:ellipsis}.session-top>b{flex-shrink:4}.live-control .task-note{order:5;flex-basis:100%;white-space:normal;overflow:auto;max-height:64px}.tabline{padding-right:4px}.stack .item{flex-wrap:wrap}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* Split panes and the draggable rail separator (workspace layout, Q105). */
+.rail-resize{position:absolute;left:calc(var(--rail) + 6px);top:0;bottom:0;width:18px;margin-left:-9px;z-index:6;cursor:col-resize;touch-action:none;border-radius:99px}
+.rail-resize::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:46px;border-radius:99px;translate:-50% -50%;background:#32354c;transition:background .16s}
+.rail-resize:hover::after,.rail-resize:focus-visible::after{background:var(--lav)}
+.rail-resize:focus-visible{outline:2px solid #bbb3ff;outline-offset:-4px}
+.split{display:flex;gap:12px;flex:1;min-height:0;padding:12px}
+.split .split-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#171a2e;border:1px solid #2f324a;border-radius:var(--radius);overflow:hidden}
+.split .split-pane.off{display:none}
+.split .session-top{padding:0 11px 0 14px}
+.split .term-pane{padding:0 11px 11px 14px}
+.split .live-control,.split .guide{margin:0 8px 8px}
+.pane-head{display:flex;align-items:center;gap:8px;height:40px;flex:none;padding:0 11px 0 14px;color:#b8bed3;font-size:12px}
+.pane-head b{font:500 12px 'Cascadia Mono',Consolas,monospace;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pane-head .tag{font-size:10px;padding:3px 6px}
+.pane-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#8e94ae;font-size:12px}
+.pane-empty svg{color:#4a4f6d}
+@media (max-width:780px){.rail-resize{display:none}.split{flex-direction:column;padding:8px}}
