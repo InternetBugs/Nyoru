@@ -17,4 +17,4 @@
 
 Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主动开启 Web 入口，使用返回的回环地址。不要把令牌放在地址里。
 
-增量检查可选 `web`、`api`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`。最后三个会先构建后台，再运行对应的隔离脚本。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。
+增量检查可选 `web`、`api`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`、`restore`。最后四个会先构建后台，再运行对应的隔离脚本。`restore` 检查备份恢复后的 SSH 登录。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。

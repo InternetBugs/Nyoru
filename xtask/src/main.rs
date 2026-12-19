@@ -15,7 +15,7 @@ use tokio::{
 };
 
 const USAGE: &str = "cargo xtask doctor | web | desktop [--build-only] | demo | server [--smoke]
-              check <web|api|desktop|a02|b02|b10|Rust 包名>";
+              check <web|api|desktop|a02|b02|b10|restore|Rust 包名>";
 const DESKTOP: &str = "apps/desktop/Cargo.toml";
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -79,7 +79,7 @@ fn check(scope: &str) -> Result<()> {
             }
             run(Command::new("cargo").args(["test", "--locked", "--manifest-path", DESKTOP]))
         }
-        "a02" | "b02" | "b10" => {
+        "a02" | "b02" | "b10" | "restore" => {
             let python = fixture_python();
             ensure!(
                 python.is_file(),
@@ -89,6 +89,7 @@ fn check(scope: &str) -> Result<()> {
             let case = match scope {
                 "a02" => "agent_check",
                 "b02" => "lost_reply",
+                "restore" => "restore_ssh",
                 _ => "exclusive",
             };
             run(Command::new(python)
