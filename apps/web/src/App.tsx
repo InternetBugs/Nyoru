@@ -8,7 +8,7 @@ import {HostDialog} from './HostDialog'
 import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
 import {Resources} from './Resource'
-import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
+import {Confirm,CopyText,Dialog,IconButton,Spin,useRun,eventName,type ConfirmAction,type Shared} from './ui'
 import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
 
@@ -18,6 +18,21 @@ type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
 const lang=(zh:string)=> (a:string,b:string)=>zh==='zh'?a:b
+
+function GroupField({call,t,refresh,me,host}:Shared&{host:Host}) {
+  const group=(host as Host&{group?:string|null}).group
+  const [draft,edit]=useState(group||'')
+  const {run,busy,error}=useRun(t)
+  const save=async(clear?:boolean)=>{await call('set_host_group',{host_id:host.id,group:clear?undefined:draft.trim()||undefined});await refresh()}
+  return <div className="stack tight">
+    <div className="between"><b>{t('分组','Group')}</b>{group&&!me.owner&&<span className="tag">{group}</span>}</div>
+    {me.owner?<div className="fields"><input value={draft} maxLength={64} disabled={busy} placeholder={t('可选，同组主机可共享分组级记忆','Optional. Hosts in a group share group-level memory')} onChange={e=>edit(e.target.value)}/>
+      <button disabled={busy} onClick={()=>run(()=>save())}>{t('保存','Save')}</button>
+      {group&&<button disabled={busy} onClick={()=>run(async()=>{edit('');await save(true)})}>{t('清除','Clear')}</button>}</div>
+      :group&&<small>{t('同组主机可共享分组级记忆','Hosts in a group share group-level memory')}</small>}
+    {error}
+  </div>
+}
 function accountLabel(me:Identity,t:Text) {
   return me.local?t('本机所有者','Local owner'):me.owner?t('网页所有者','Web owner'):me.id
 }
@@ -480,6 +495,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {selected.host&&<p>{selected.username}@{selected.host} · {selected.port}<br/><code>{selected.fingerprint}</code></p>}
         <div className="row"><code>{selected.id}</code><CopyText value={selected.id} t={t}/></div>
         {selected.tags&&<p>{selected.tags}</p>}
+        <GroupField {...shared} host={selected}/>
         {canOpen&&<button className="primary" disabled={!selected.unlocked&&!normal} onClick={()=>openHost(selected)}><SquareTerminal/>{selected.unlocked?t('新建终端','New terminal'):t('解锁凭据','Unlock credentials')}</button>}
         <button onClick={()=>openPanel('notes',selected)}><BookOpen/>{t('主机记忆','Host memory')}</button>
         {selected.unlocked&&<button onClick={()=>openPanel('files',selected)}><FolderOpen/>{t('浏览文件','Browse files')}</button>}

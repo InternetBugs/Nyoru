@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react'
 import { Bot, Check, Globe, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import {alive, timeOf, who, type Activity, type Memory, type Session} from './api'
+import {alive, timeOf, who, type Activity, type Host, type Memory, type Session} from './api'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
 
 type Issued={id:string;token:string;expires:number}
@@ -57,20 +57,35 @@ export function Access(p:Shared) {
   </Dialog>
 }
 
+type Mem=Memory&{layer?:'global'|'group'|'host'|'service';scope?:string}
+const layerName=(l:Mem['layer'],t:Shared['t'])=>({global:t('全局','Global'),group:t('分组','Group'),host:t('主机','Host'),service:t('服务','Service')})[l||'host']
+
 export function Notes({call,close,t,me,hostId,sessionId,hosts}:Shared&{hostId:string;sessionId?:string}) {
-  const [notes,set]=useState<Memory[]>()
+  const [notes,set]=useState<Mem[]>()
   const [draft,edit]=useState('')
+  const [layer,pickLayer]=useState<NonNullable<Mem['layer']>>('host')
+  const [group,editGroup]=useState('')
+  const [service,editService]=useState('')
   const {run,busy,error}=useRun(t)
-  const load=async()=>set(await call<Memory[]>('memory',{host_id:hostId}))
+  const load=async()=>set(await call<Mem[]>('memory',{host_id:hostId}))
   useEffect(()=>{void run(load)},[hostId])
+  const groups=[...new Set(hosts.map(h=>(h as Host&{group?:string|null}).group).filter((g):g is string=>!!g))]
+  const incomplete=layer==='group'?!group.trim():layer==='service'&&!service.trim()
   return <Dialog t={t} close={close} title={t('主机记忆','Host memory')+' · '+hosts.find(h=>h.id===hostId)?.name}>
     <div className="stack"><p>{t('给之后维护这台主机的人和 Agent 留下说明。内容保存在本机，请勿填写密码或密钥。','Leave notes for future operators and agents. Stored locally. Never include secrets.')}</p>
-      {me.role!=='observe'&&<form className="stack tight" onSubmit={e=>{e.preventDefault();void run(async()=>{await call('remember',{host_id:hostId,text:draft.trim(),session_id:sessionId});edit('');await load()})}}>
+      {me.role!=='observe'&&<form className="stack tight" onSubmit={e=>{e.preventDefault();if(incomplete)return;void run(async()=>{await call('remember',{host_id:hostId,text:draft.trim(),session_id:sessionId,layer,group:layer==='group'?group.trim():undefined,service:layer==='service'?service.trim():undefined});edit('');editService('');await load()})}}>
         <textarea rows={3} value={draft} onChange={e=>edit(e.target.value)} placeholder={t('例如，部署前先检查磁盘余量…','For example, check free space before deploying…')} maxLength={1300}/>
-        <footer><button className="primary" disabled={!draft.trim()||busy}><Plus/>{me.owner?t('保存笔记','Save note'):t('提交审核','Submit for review')}</button></footer>
+        <div className="fields">
+          <label>{t('层级','Layer')}<select value={layer} onChange={e=>pickLayer(e.target.value as NonNullable<Mem['layer']>)}><option value="global">{t('全局','Global')}</option><option value="group">{t('分组','Group')}</option><option value="host">{t('主机','Host')}</option><option value="service">{t('服务','Service')}</option></select></label>
+          {layer==='group'&&<label>{t('所属分组','Group')}<input list="nyoru-groups" value={group} maxLength={64} placeholder={t('例如 prod','For example, prod')} onChange={e=>editGroup(e.target.value)}/></label>}
+          {layer==='service'&&<label>{t('服务名','Service')}<input value={service} maxLength={64} placeholder={t('例如 nginx','For example, nginx')} onChange={e=>editService(e.target.value)}/></label>}
+        </div>
+        <datalist id="nyoru-groups">{groups.map(g=><option key={g} value={g}/>)}</datalist>
+        <footer><button className="primary" disabled={!draft.trim()||busy||incomplete}><Plus/>{me.owner?t('保存笔记','Save note'):t('提交审核','Submit for review')}</button></footer>
       </form>}{error}
       {notes?.length===0&&<p>{t('暂无笔记','No notes yet')}</p>}
       <div className="items">{notes?.map(n=><div key={n.id} className="note"><p>{n.text}</p><small>{who(n.author,t)} · {new Date(n.created*1000).toLocaleString()} · v{n.version} {n.session_id&&' · #'+n.session_id.slice(0,8)}</small>
+        {n.layer&&<span className="tag" title={n.scope}>{layerName(n.layer,t)}{n.scope?' · '+n.scope:''}</span>}
         <div className="between"><span className={n.confirmed?'mint':'amber'}>{n.confirmed?t('已确认','Approved')+(n.reviewer?' · '+who(n.reviewer,t):''):t('待确认','Pending')}</span>
         {!n.confirmed&&me.owner&&<button disabled={busy} onClick={()=>run(async()=>{await call('approve_memory',{id:n.id});await load()})}><Check/>{t('确认并共享','Approve & share')}</button>}</div></div>)}</div>
     </div>
