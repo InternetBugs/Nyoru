@@ -1,0 +1,14 @@
+/target/
+**/node_modules/
+**/dist/
+/.nyoru*/
+*.local
+.env
+.env.*
+!.env.example
+*.db-shm
+*.db-wal
+**/__pycache__/
+*.tsbuildinfo
+**/.DS_Store
+/release/
