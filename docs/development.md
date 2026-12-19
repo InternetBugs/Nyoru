@@ -25,4 +25,6 @@ Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主�
 
 ## 增量验证
 
+[Linux 检查](../.github/workflows/linux.yml) 在相关 PR 上验证 Agent 契约、Web 构建和四个隔离用例。手动运行时可选 x86_64 或 ARM64 执行器，额外构建并检查服务端包。工作流只读仓库，不签名、不发布。实际可用架构由仓库的 Actions 执行器决定。
+
 增量检查可选 `web`、`api`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`、`restore`。最后四个会先构建后台，再运行对应的隔离脚本。`restore` 检查备份恢复后的 SSH 登录。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。

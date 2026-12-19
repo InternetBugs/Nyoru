@@ -1,0 +1,67 @@
+name: Linux checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/linux.yml'
+      - '.cargo/config.toml'
+      - 'apps/**'
+      - 'crates/**'
+      - 'deploy/linux/**'
+      - 'packages/sdk/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Native Linux runner for the server package
+        type: choice
+        options:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare tools and isolated SSH fixture
+        run: |
+          rustup default stable
+          pnpm install --frozen-lockfile
+          python -m venv target/ssh-fixture-venv
+          target/ssh-fixture-venv/bin/python -m pip install -r tests/fixtures/requirements.txt
+      - name: Verify the shared Agent contract
+        run: |
+          cargo test --locked -p nyoru --bin nyoru mcp_
+          pnpm check api
+          pnpm build:web
+      - name: Exercise local SSH handoff and recovery cases
+        run: |
+          pnpm check a02
+          pnpm check b02
+          pnpm check b10
+          pnpm check restore
+      - name: Build and verify a native server package without publishing
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/build-unix.sh --server-only --prebuilt-web
+          bash scripts/check-linux-package.sh release/Nyoru-*-linux-*-server.tar.gz
