@@ -32,6 +32,11 @@ export type ForwardRemove = { removed: boolean }
 // 资产到期提醒（路线图三）：凭据/续费等到期事项，仅 owner 可读写。
 export type Reminder = { id:string; host_id:string; title:string; note:string; due:number; created:number }
 export type ReminderList = { reminders: Reminder[] }
+// Q43 扩展（里程碑三）：带固定 op 边界的外部程序身份。owner 创建并发放
+// token，执行期由 Worker 按 allowed_ops 逐请求校验（owner/Agent 面不可达）。
+export type Extension = { id:string; name:string; allowed_ops:string[]; enabled:boolean; created:number }
+export type ExtensionList = { items: Extension[] }
+export type ExtensionAdd = { id:string; token:string }
 
 type Reply<T> = {ok:true; data:T} | {ok:false; code:string; message:string}
 type DesktopWindow = {minimize():Promise<void>;toggleMaximize():Promise<void>;close():Promise<void>;isMaximized():Promise<boolean>;onResized(handler:()=>void):Promise<()=>void>}
@@ -47,6 +52,7 @@ const reads: Record<string, true> = {
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
   peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
   reminder_list: true,
+  extension_list: true,
   recording_list: true, recording_read: true,
 }
 

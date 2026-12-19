@@ -55,7 +55,9 @@ impl Store {
         CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);")?;
+        CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);")?;
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -138,7 +140,8 @@ impl Store {
         } else {
             let id = as_id(&req["id"])?;
             ensure!(
-                id != "owner" && !id.starts_with("web-") && id != "demo",
+                id != "owner" && !id.starts_with("web-") && !id.starts_with("ext-")
+                    && id != "demo",
                 "INVALID_ARGUMENT"
             );
             let mode = text_field(req, "mode", 12)?;
@@ -396,6 +399,76 @@ impl Store {
                 == 1,
             "NOT_FOUND"
         );
+        Ok(())
+    }
+    // Q43 扩展：带固定 op 边界的外部程序身份。token 复用 agents 的 verifier
+    // 机制（mode=operate、无主机授权、长期有效），op 边界记录在 extensions 表。
+    pub fn extension_add(&self, name: &str, allowed_ops: &[String]) -> Result<Value> {
+        let id = format!("ext-{}", uuid::Uuid::new_v4().simple());
+        let token = new_secret();
+        let expires = unix() + 315_360_000;
+        self.conn.execute(
+            "INSERT INTO agents(id,label,mode,allowed,verifier,expires) VALUES(?1,?2,'operate','[]',?3,?4)",
+            params![id, name, verifier(&token), expires],
+        )?;
+        self.conn.execute(
+            "INSERT INTO extensions(id,name,allowed_ops,enabled,created) VALUES(?1,?2,?3,1,?4)",
+            params![id, name, serde_json::to_string(allowed_ops)?, unix()],
+        )?;
+        Ok(json!({"id":id,"token":token}))
+    }
+    pub fn extension_list(&self) -> Result<Value> {
+        let mut q = self.conn.prepare(
+            "SELECT id,name,allowed_ops,enabled,created FROM extensions ORDER BY rowid DESC",
+        )?;
+        let mut rows = q.query([])?;
+        let mut items = vec![];
+        while let Some(row) = rows.next()? {
+            items.push(json!({
+                "id":row.get::<_,String>(0)?,
+                "name":row.get::<_,String>(1)?,
+                "allowed_ops":serde_json::from_str::<Value>(&row.get::<_,String>(2)?)?,
+                "enabled":row.get::<_,bool>(3)?,
+                "created":row.get::<_,u64>(4)?,
+            }));
+        }
+        Ok(json!({"items":items}))
+    }
+    pub fn extension_set(&self, id: &str, enabled: bool) -> Result<()> {
+        ensure!(
+            self.conn
+                .execute("UPDATE extensions SET enabled=?2 WHERE id=?1", params![id, enabled])?
+                == 1,
+            "NOT_FOUND"
+        );
+        Ok(())
+    }
+    pub fn extension_remove(&self, id: &str) -> Result<()> {
+        ensure!(
+            self.conn.execute("DELETE FROM extensions WHERE id=?1", [id])? == 1,
+            "NOT_FOUND"
+        );
+        // 吊销同 id 的 agent 行：token 立即失效，authenticate 报 FORBIDDEN。
+        self.conn.execute("UPDATE agents SET revoked=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+    /// 扩展执行边界（dispatch 入口逐请求调用）：op 必须在该扩展声明的
+    /// allowed_ops 内，且扩展处于启用状态；行不存在按 FORBIDDEN 处理。
+    pub fn extension_gate(&self, id: &str, op: &str) -> Result<()> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT allowed_ops,enabled FROM extensions WHERE id=?1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        let Some((ops, enabled)) = row else {
+            bail!("FORBIDDEN")
+        };
+        ensure!(enabled, "EXTENSION_DISABLED");
+        let ops: Vec<String> = serde_json::from_str(&ops)?;
+        ensure!(ops.iter().any(|o| o == op), "FORBIDDEN");
         Ok(())
     }
     pub fn host(&self, id: &str) -> Result<Host> {

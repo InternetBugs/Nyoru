@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useState} from 'react'
-import { Bot, Check, Globe, KeyRound, ListChecks, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import {alive, describe, Fault, timeOf, who, type Activity, type Host, type Memory, type Session} from './api'
+import { Bot, Check, Globe, KeyRound, ListChecks, Plus, Puzzle, ShieldCheck, Trash2 } from 'lucide-react'
+import {alive, describe, Fault, timeOf, who, type Activity, type Extension, type ExtensionAdd, type ExtensionList, type Host, type Memory, type Session} from './api'
 import {RecoverySection} from './Recovery'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
 
@@ -57,7 +57,7 @@ export function Access(p:Shared) {
     catch(e){setNotice(approvalFault(e,t))}
     await loadPending().catch(()=>{})
   }
-  const list=agents.filter(a=>(a.mode==='browser')===(tab==='web'))
+  const list=agents.filter(a=>(a.mode==='browser')===(tab==='web')&&!a.id.startsWith('ext-'))
   async function issue(data:FormData) {
     const id=String(data.get('id')).trim()
     const result=await call<Issued>('grant',{id,label:String(data.get('label')).trim()||id,mode,host_ids:data.getAll('host'),ttl_seconds:Number(data.get('ttl'))})
@@ -109,6 +109,7 @@ export function Access(p:Shared) {
           <div className="items">{list.map(a=><div className="item" key={a.id}><div className="grow"><b>{a.label}</b><small>{a.id} · {a.mode} · {alive(a)?new Date(a.expires*1000).toLocaleString():a.revoked?t('已撤销','Revoked'):t('已过期','Expired')}</small>
             {a.mode!=='browser'&&<small>{a.host_ids.map(id=>hosts.find(h=>h.id===id)?.name||'—').join(' / ')}</small>}</div>
             {alive(a)&&(confirm===a.id?<button className="danger" disabled={busy} onClick={()=>run(async()=>{await call('revoke',{id:a.id});choose('');await refresh()})}>{t('确认撤销','Revoke')}</button>:<IconButton icon={Trash2} label={t('撤销','Revoke')} onClick={()=>choose(a.id)}/>)}</div>)}</div>
+          {tab==='agents'&&!me.demo&&me.owner&&<Extensions call={call} t={t} refresh={refresh}/>}
           {tab==='agents'&&!me.demo&&<RecoverySection call={call} t={t} me={me}/>}
         </>}
       </>}
@@ -117,6 +118,52 @@ export function Access(p:Shared) {
   </Dialog>
 }
 
+// Q43 扩展：带固定 op 边界的外部程序身份。owner 签发只显示一次的 token，
+// 执行期由 Worker 按 allowed_ops 与启用状态逐请求校验。
+const extensionGroups=(t:Shared['t'])=>[
+  {label:t('状态与只读','Status & reads'),ops:['whoami','status','prepare','hosts','sessions','tasks','session','operation','events','memory','remember']},
+  {label:t('终端与会话','Terminal & sessions'),ops:['open','exec','input','resize','takeover','claim','observe','accept','heartbeat','close','handoff','share','unshare','private','branch','local_open','resources']},
+  {label:t('远程文件','Remote files'),ops:['file_list','file_read','file_write','file_mkdir','file_rename','file_delete','file_upload','file_download']},
+  {label:t('主机与连接','Hosts & connections'),ops:['probe','add_host','unlock','lock','set_host_group','set_host_jump','forget_host','import_scan','import_commit']},
+]
+function Extensions({call,t,refresh}:Pick<Shared,'call'|'t'|'refresh'>){
+  const {run,error,busy}=useRun(t)
+  const [items,see]=useState<Extension[]>()
+  const [form,showForm]=useState(false)
+  const [confirm,choose]=useState('')
+  const [issued,setIssued]=useState<ExtensionAdd>()
+  const load=()=>call<ExtensionList>('extension_list')
+  useEffect(()=>{void run(async()=>see((await load()).items))},[])
+  return <div className="stack tight extensions">
+    <div className="between"><h3><Puzzle/>{t('扩展','Extensions')}</h3>
+      {issued||form?null:<button className="primary" disabled={busy} onClick={()=>showForm(true)}><Plus/>{t('新建扩展','New extension')}</button>}</div>
+    {issued?<>
+      <p>{t('令牌只在这里显示一次。程序用它以扩展身份调用勾选范围内的 op。','Shown only once. The program uses it to call ops inside its boundary.')}</p>
+      <div className="well"><div className="row"><code>{issued.token}</code><CopyText value={issued.token} t={t}/></div></div>
+      <footer><button className="primary" onClick={()=>{setIssued(undefined);void run(async()=>see((await load()).items))}}>{t('我已保存','Done')}</button></footer>
+    </>:form?
+      <form className="stack tight" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);void run(async()=>{
+        const created=await call<ExtensionAdd>('extension_add',{name:String(data.get('name')).trim(),allowed_ops:data.getAll('ops').map(String)})
+        setIssued(created);showForm(false);await refresh()
+      })}}>
+        <div className="fields"><label>{t('名称','Name')}<input name="name" required maxLength={80} autoFocus placeholder="export-sync"/></label></div>
+        <label>{t('允许的 op（多选）','Allowed ops (multi-select)')}<select className="ext-ops" name="ops" multiple required size={10}>{extensionGroups(t).map(g=><optgroup key={g.label} label={g.label}>{g.ops.map(o=><option key={o} value={o}>{o}</option>)}</optgroup>)}</select></label>
+        <p className="tip"><ShieldCheck/>{t('扩展只能调用勾选的 op，不继承任何主机授权；停用后立即拒绝，删除后令牌失效。','Extensions may only call the selected ops and inherit no host grants. Disable refuses at once; delete revokes the token.')}</p>
+        <footer><button type="button" onClick={()=>showForm(false)}>{t('返回','Back')}</button><button disabled={busy} className="primary">{t('创建扩展','Create')}</button></footer>
+      </form>
+    :<>
+      {!items?.length&&<p className="muted">{t('还没有扩展。扩展是有固定 op 边界的外部程序身份。','No extensions yet. An extension is an external program identity with a fixed op boundary.')}</p>}
+      {items?.map(x=><div className="item" key={x.id}>
+        <div className="grow"><b>{x.name}</b><small>{x.allowed_ops.join(' · ')}</small><small>{x.id} · {new Date(x.created*1000).toLocaleString()}</small></div>
+        <div className="row">
+          <button disabled={busy} className={x.enabled?'mint':''} onClick={()=>run(async()=>{await call('extension_enable',{id:x.id,enabled:!x.enabled});see((await load()).items);await refresh()})}>{x.enabled?t('停用','Disable'):t('启用','Enable')}</button>
+          {confirm===x.id?<button className="danger" disabled={busy} onClick={()=>run(async()=>{await call('extension_remove',{id:x.id});choose('');see((await load()).items);await refresh()})}>{t('确认删除','Delete')}</button>:<IconButton icon={Trash2} label={t('删除','Delete')} onClick={()=>choose(x.id)}/>}
+        </div>
+      </div>)}
+    </>}
+    {error}
+  </div>
+}
 type Mem=Memory&{layer?:'global'|'group'|'host'|'service';scope?:string}
 const layerName=(l:Mem['layer'],t:Shared['t'])=>({global:t('全局','Global'),group:t('分组','Group'),host:t('主机','Host'),service:t('服务','Service')})[l||'host']
 

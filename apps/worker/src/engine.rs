@@ -68,6 +68,42 @@ const APPROVAL_OPS: &[&str] = &[
 ];
 /// 待审批项默认有效期（秒）。
 const APPROVAL_TTL: u64 = 300;
+/// 全量已知 op 清单（Q43 扩展边界）：extension_add 校验 allowed_ops 时用，
+/// 与本文件及 peer.rs 的分发面一一对应；未知 op 拒绝 INVALID_ARGUMENT。
+const KNOWN_OPS: &[&str] = &[
+    // 状态与只读
+    "whoami", "status", "prepare", "hosts", "sessions", "tasks", "session",
+    "operation", "events", "memory", "remember",
+    // 终端与会话
+    "open", "exec", "input", "resize", "takeover", "claim", "observe",
+    "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
+    "branch", "local_open", "resources",
+    // 远程文件
+    "file_list", "file_read", "file_write", "file_mkdir", "file_rename",
+    "file_delete", "file_upload", "file_download",
+    // 主机与连接
+    "probe", "add_host", "unlock", "lock", "set_host_group", "set_host_jump",
+    "forget_host", "import_scan", "import_commit",
+    // 身份与授权
+    "agents", "grant", "web_login", "revoke", "approve_memory",
+    // 恢复、片段、演示、录像、转发、提醒、审批
+    "recovery_list", "recovery_set", "recovery_intake", "recovery_confirm",
+    "recovery_accept", "recovery_grant", "recovery_claim",
+    "snippet_list", "snippet_save", "snippet_delete",
+    "demo", "dismiss", "shutdown",
+    "recording_list", "recording_read", "recording_delete", "recording_start",
+    "forward_add", "forward_list", "forward_remove",
+    "reverse_add", "reverse_list", "reverse_remove",
+    "reminder_list", "reminder_save", "reminder_delete",
+    "approval_list", "approval_decide",
+    // 设备协同
+    "peer_info", "peer_init", "peer_pair", "peer_revoke", "peer_send",
+    "peer_exclusive", "peer_listen", "peer_rpc",
+    // 扩展管理面
+    "extension_add", "extension_list", "extension_enable", "extension_remove",
+    // 独立加密备份（Q64）：本机 owner 专属面
+    "backup_export", "backup_restore", "backup_config_get", "backup_config_set",
+];
 
 /// 网络操作后的复核凭据：直连请求重验令牌，审批执行重验授权指纹。
 enum Reauth<'a> {
@@ -636,6 +672,34 @@ impl Workspace {
                 ensure!(db.reminder_delete(id)?, "NOT_FOUND");
                 Ok(json!({"deleted":true}))
             }
+            // 扩展管理面（Q43）：owner-only。扩展是带固定 op 边界的外部程序
+            // 身份，token 复用 agents 的 verifier 机制；执行期边界在 dispatch
+            // 入口处按 extensions 表逐请求校验。
+            "extension_list" if actor.owner => db.extension_list(),
+            "extension_add" if actor.owner => {
+                let name = text_field(req, "name", 80)?;
+                let entries = req["allowed_ops"].as_array().ok_or_else(invalid)?;
+                ensure!(!entries.is_empty() && entries.len() <= 64, "INVALID_ARGUMENT");
+                let mut ops: Vec<String> = Vec::new();
+                for v in entries {
+                    let op = as_id(v)?;
+                    ensure!(KNOWN_OPS.contains(&op), "INVALID_ARGUMENT");
+                    ensure!(!ops.iter().any(|o| o == op), "INVALID_ARGUMENT");
+                    ops.push(op.to_owned());
+                }
+                db.extension_add(name, &ops)
+            }
+            "extension_enable" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                let enabled = req["enabled"].as_bool().ok_or_else(invalid)?;
+                db.extension_set(id, enabled)?;
+                Ok(json!({"id":id,"enabled":enabled}))
+            }
+            "extension_remove" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                db.extension_remove(id)?;
+                Ok(json!({"id":id,"removed":true}))
+            }
             _ => bail!("FORBIDDEN"),
         }
     }
@@ -684,6 +748,7 @@ fn effect(op: &str) -> bool {
             | "recovery_list"
             | "forward_list"
             | "reminder_list"
+            | "extension_list"
             | "recording_list"
             | "recording_read"
             | "recording_delete"
@@ -718,6 +783,11 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
     let op = as_id(&req["op"])?;
     let mut w = state.lock().await;
     let actor = w.catalog.store.authenticate(&e.token, e.web, req)?;
+    // 扩展身份（Q43）：authenticate 后按 id 前缀识别，op 必须落在该扩展
+    // 声明的 allowed_ops 边界内且扩展已启用。
+    if !actor.owner && !actor.local && actor.id.starts_with("ext-") {
+        w.catalog.store.extension_gate(&actor.id, op)?;
+    }
     ensure!(!w.stopping, "WORKSPACE_BUSY");
     ensure!(!from_peer || (!actor.owner && !actor.local), "FORBIDDEN");
     let peer = op.starts_with("peer_");

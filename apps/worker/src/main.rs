@@ -134,6 +134,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "PRIVATE_RECORDING" => "私密会话不可录制。",
         "RECORD_FAILED" => "无法创建录像存储，会话本身不受影响。",
         "RECIPIENT_DENIED" => "接收者缺少此主机或身份的授权",
+        "EXTENSION_DISABLED" => "该扩展已被停用，启用后才能调用",
         "REQUEST_CONFLICT" => "同一请求编号不能用于不同操作",
         "RESULT_UNKNOWN" => "结果未知，请核对现场，不要自动重试",
         "RECORDED" => "请求已处理，结果不再保留。请核对状态",
