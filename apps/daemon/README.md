@@ -23,13 +23,36 @@ nyorud --data-dir C:\NyoruLab --demo --web 127.0.0.1:0 --web-ready C:\NyoruLab\w
 ```
 
 - 目录依次取 `--data-dir`、`NYORU_HOME`、协议库的 `default_home()`。Worker 负责创建本地凭据。启动时 Daemon 用本机身份调用一次 `whoami`，检查 `data.demo` 是否与 `--demo` 一致。该标志不会切换目录或更改 Worker 模式。
-- 默认只监听本地 IPC。显式提供 `--web` 才启动 HTTP，地址必须为数字回环地址。端口 `0` 由操作系统分配。使用浏览器时请打开返回的完整 URL，包括端口。
+- 默认只监听本地 IPC。启动时可以用 `--web` 开启 HTTP，运行中也可以由本机负责人开启。地址必须为数字回环地址。端口 `0` 由操作系统分配。使用浏览器时请打开返回的完整 URL，包括端口。
 - `--web-ready` 只创建新文件，内容仅为实际 URL。父目录应已存在。每次启动选择新文件名或由启动者读取后清理旧文件。不提供该选项时，HTTP 服务向 stderr 输出 URL。两种方式都不写入令牌。
 - `build.rs` 在编译时嵌入 `apps/web/dist` 中的首页、脚本、样式、字体和图片。忽略链接、隐藏文件、源代码映射和非网页文件。缺少首页时在 `OUT_DIR` 生成提示页，API 仍可用。前端更新后重新构建 `nyorud` 即可，包括 `--release` 构建。运行时只查嵌入的资源表。
 
 ## 身份与浏览器访问
 
 本机 IPC 接受协议默认的空 `worker_token` 和 `web=false`，拒绝客户端覆盖。Daemon 自行构造转发信封并填写 Worker 凭据。浏览器和 HTTP Agent 均使用 `Authorization: Bearer <token>`，转发标记固定为 `web=true`。HTTP 拒绝本机 owner、Worker 凭据、`grant` 和 `web_login`。
+
+### 运行中开关 HTTP 和关闭后台
+
+只有携带 owner 凭据的本机 IPC 客户端可以调用这四个操作。HTTP 和 MCP 都不会转发它们。
+
+| 操作 | 成功时的 `data` | 行为 |
+|---|---|---|
+| `web_start` | `{"url":"http://127.0.0.1:…"}` | 有监听器时返回现有 URL，包括用 `--web` 启动的监听器。否则在 `127.0.0.1:0` 绑定新监听器。 |
+| `web_status` | `{"url": "…"}` 或 `{"url":null}` | 查询当前监听器。 |
+| `web_stop` | `null`，带 `viewer` 时为 `{"url":null}` | 关闭监听器和已有 HTTP 连接。再次调用仍成功。桌面视图可统一读取 `data.url`。 |
+| `shutdown` | `{"stopping":true}` | 携带唯一的 `request_id`。由 Worker 判断能否退出，Daemon 回传确认后退出。收到 `WORKSPACE_BUSY` 时服务保持运行。 |
+
+三个 `web_*` 操作只在 Daemon 执行。关闭 HTTP 后，本机 IPC 和 Worker 会话继续运行。已提交给 Worker 的操作仍可能完成。浏览器令牌按原有到期和撤销规则处理。`--web-ready` 是启动时的记录，运行中请用 `web_status` 确认当前 URL。
+
+```powershell
+nyoru --data-dir C:\NyoruLab rpc '{"op":"web_start"}'
+nyoru --data-dir C:\NyoruLab rpc '{"op":"web_status"}'
+nyoru --data-dir C:\NyoruLab rpc '{"op":"web_stop"}'
+$stop = @{op='shutdown'; request_id=[guid]::NewGuid().ToString()}
+$stop | ConvertTo-Json -Compress | nyoru --data-dir C:\NyoruLab rpc --stdin
+```
+
+### 浏览器登录
 
 本机负责人可以通过 CLI 申请短期浏览器身份。下面的 PowerShell 示例只把响应保存在内存中。使用没有设置 `NYORU_TOKEN` 的独立测试终端。
 

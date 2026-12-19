@@ -7,7 +7,6 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result};
 use clap::Parser;
 use nyoru_protocol::{Listener, Service, create_private, default_home};
-use tokio::net::TcpListener;
 
 #[derive(Parser)]
 #[command(version, about = "Nyoru local daemon. Start nyoru-worker first.")]
@@ -48,26 +47,20 @@ async fn main() -> Result<()> {
     let relay = Arc::new(relay::Relay::connect(home.clone(), args.demo).await?);
     let listener =
         Listener::bind(&home, Service::Daemon).context("Cannot bind local daemon IPC")?;
-    let ipc = relay::serve(listener, relay.clone());
-    let Some(address) = args.web else {
-        return ipc.await;
-    };
-
-    let socket = TcpListener::bind(address)
-        .await
-        .context("Cannot bind loopback HTTP")?;
-    let local = socket.local_addr()?;
-    let router = web::router(relay, local, args.trusted_origin);
-    let url = format!("http://{local}");
-    if let Some(path) = args.web_ready {
-        create_private(&path, url.as_bytes()).context("Cannot create a new --web-ready file")?;
-    } else {
-        eprintln!("{url}");
+    let gateway = web::Gateway::new(args.trusted_origin);
+    if let Some(address) = args.web {
+        let url = gateway
+            .start(relay.clone(), address)
+            .await
+            .context("Cannot bind loopback HTTP")?;
+        if let Some(path) = args.web_ready {
+            create_private(&path, url.as_bytes())
+                .context("Cannot create a new --web-ready file")?;
+        } else {
+            eprintln!("{url}");
+        }
     }
-    tokio::select! {
-        result = ipc => result,
-        result = axum::serve(socket, router) => result.context("Loopback HTTP stopped"),
-    }
+    relay::serve(listener, relay, gateway).await
 }
 
 #[cfg(test)]

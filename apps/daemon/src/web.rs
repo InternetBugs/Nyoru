@@ -1,5 +1,5 @@
 //! Loopback HTTP gateway. No cookies, cross-origin API or runtime file root.
-use std::{net::SocketAddr, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json, Router,
@@ -15,10 +15,104 @@ use axum::{
 use nyoru_protocol::{error, ok};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, watch},
+    task::JoinHandle,
+    time::timeout,
+};
 
 use crate::relay::Relay;
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
+/// One switch for both the startup listener and the desktop's runtime controls.
+pub struct Gateway {
+    proxy: Option<String>,
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    url: String,
+    stop: watch::Sender<()>,
+    server: JoinHandle<io::Result<()>>,
+}
+
+impl Gateway {
+    pub fn new(proxy: Option<String>) -> Self {
+        Self {
+            proxy,
+            running: Mutex::new(None),
+        }
+    }
+
+    pub async fn start(&self, relay: Arc<Relay>, address: SocketAddr) -> io::Result<String> {
+        let mut running = self.running.lock().await;
+        if let Some(current) = running.as_ref().filter(|x| !x.server.is_finished()) {
+            return Ok(current.url.clone());
+        }
+        let socket = TcpListener::bind(address).await?;
+        let local = socket.local_addr()?;
+        let url = format!("http://{local}");
+        let (stop, mut shutdown) = watch::channel(());
+        let gate = shutdown.clone();
+        // The per-request gate also closes old keep-alive connections with a
+        // partial body. A fresh listener always gets a separate stop signal.
+        let app = router(relay, local, self.proxy.clone()).layer(middleware::from_fn(
+            move |req: Request, next: Next| {
+                let mut gate = gate.clone();
+                async move {
+                    tokio::select! {
+                        biased;
+                        _ = gate.changed() => fail(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "RESULT_UNKNOWN",
+                            "HTTP access stopped. Check state before continuing. Do not retry writes.",
+                        ),
+                        response = next.run(req) => response,
+                    }
+                }
+            },
+        ));
+        let server = tokio::spawn(async move {
+            axum::serve(socket, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown.changed().await;
+                })
+                .await
+        });
+        *running = Some(Running {
+            url: url.clone(),
+            stop,
+            server,
+        });
+        Ok(url)
+    }
+
+    pub async fn status(&self) -> Option<String> {
+        self.running
+            .lock()
+            .await
+            .as_ref()
+            .filter(|x| !x.server.is_finished())
+            .map(|x| x.url.clone())
+    }
+
+    pub async fn stop(&self) {
+        let mut running = self.running.lock().await;
+        if let Some(Running {
+            stop, mut server, ..
+        }) = running.take()
+        {
+            drop(stop);
+            // A slow reader must not block the owner's ability to turn off HTTP.
+            if timeout(Duration::from_secs(2), &mut server).await.is_err() {
+                server.abort();
+                let _ = server.await;
+            }
+        }
+    }
+}
 
 const MAX_BODY: usize = 1024 * 1024;
 const CSP: &str = concat!(

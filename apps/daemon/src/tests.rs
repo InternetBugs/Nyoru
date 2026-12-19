@@ -7,7 +7,13 @@ use axum::{
 use nyoru_protocol::{Envelope, call, exchange, new_secret, ok, receive, secret_file, send};
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -41,6 +47,13 @@ impl Lab {
                         ok(json!({"notes":[format!("internal {}", envelope.worker_token)]}))
                     }
                     "web_login" => ok(json!({"token":new_secret()})),
+                    "shutdown" if envelope.request["request_id"] == "busy" => {
+                        nyoru_protocol::error("WORKSPACE_BUSY", "Live session")
+                    }
+                    "shutdown" if envelope.request["request_id"] == "pending" => {
+                        ok(json!({"stopping":false}))
+                    }
+                    "shutdown" => ok(json!({"stopping":true})),
                     "input" => {
                         tx.send(envelope).unwrap();
                         continue;
@@ -73,6 +86,31 @@ impl Lab {
 
     async fn http(&mut self) -> Router {
         web::router(self.relay().await, HOST.parse().unwrap(), None)
+    }
+
+    async fn daemon(&mut self, web: bool) -> (JoinHandle<Result<()>>, Option<String>) {
+        let listener = Listener::bind(&self.home, Service::Daemon).unwrap();
+        let relay = self.relay().await;
+        let gateway = web::Gateway::new(None);
+        let url = if web {
+            Some(
+                gateway
+                    .start(relay.clone(), "127.0.0.1:0".parse().unwrap())
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        (tokio::spawn(relay::serve(listener, relay, gateway)), url)
+    }
+
+    async fn owner_call(&self, op: &str) -> Value {
+        let body = json!({"op":op});
+        timeout(Duration::from_secs(5), call(&self.home, &self.owner, body))
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     fn request(&self, method: &str, path: &str, body: &str) -> Request<Body> {
@@ -159,8 +197,7 @@ async fn wrong_worker_mode_stops_startup() {
 #[tokio::test]
 async fn ipc_sets_internal_identity_and_never_resends_after_disconnect() {
     let mut lab = Lab::new();
-    let listener = Listener::bind(&lab.home, Service::Daemon).unwrap();
-    let daemon = tokio::spawn(relay::serve(listener, lab.relay().await));
+    let (daemon, _) = lab.daemon(false).await;
     for (web, worker_token) in [(true, String::new()), (false, new_secret())] {
         let envelope = Envelope {
             token: lab.owner.clone(),
@@ -188,6 +225,111 @@ async fn ipc_sets_internal_identity_and_never_resends_after_disconnect() {
     lab.no_forward().await;
     daemon.abort();
     let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn only_local_owner_can_control_the_gateway_and_shutdown() {
+    let mut lab = Lab::new();
+    let (daemon, _) = lab.daemon(false).await;
+    let app = lab.http().await;
+    for op in ["web_start", "web_status", "web_stop", "shutdown"] {
+        let body = json!({"op":op,"request_id":"one"});
+        let reply = call(&lab.home, &lab.agent, body.clone()).await.unwrap();
+        assert_eq!(reply["code"], "FORBIDDEN");
+        let req = lab.request("POST", "/v1/rpc", &body.to_string());
+        request(&app, req, Status::FORBIDDEN).await;
+    }
+    let remote = json!({"op":"web_start", "address":"0.0.0.0:0"});
+    let reply = call(&lab.home, &lab.owner, remote).await.unwrap();
+    assert_eq!(reply["code"], "INVALID_ARGUMENT");
+    assert_eq!(lab.owner_call("web_status").await, ok(json!({"url":null})));
+    for op in ["web_start", "web_status", "web_stop"] {
+        let desktop = json!({"op":op, "viewer":"desktop", "request_id":Uuid::new_v4().to_string()});
+        let reply = call(&lab.home, &lab.owner, desktop).await.unwrap();
+        if op == "web_stop" {
+            assert_eq!(reply, ok(json!({"url":null})));
+        } else {
+            assert!(reply["data"]["url"].is_string());
+        }
+    }
+    lab.no_forward().await;
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn owner_can_toggle_http_without_a_worker_round_trip() {
+    let mut lab = Lab::new();
+    let (daemon, _) = lab.daemon(false).await;
+    let off = ok(Value::Null);
+    let status_off = ok(json!({"url":null}));
+    assert_eq!(lab.owner_call("web_status").await, status_off);
+    let (one, two) = tokio::join!(lab.owner_call("web_start"), lab.owner_call("web_start"));
+    assert_eq!(one, two);
+    assert_eq!(one, lab.owner_call("web_status").await);
+    let url = one["data"]["url"].as_str().unwrap();
+    let address = url
+        .strip_prefix("http://")
+        .unwrap()
+        .parse::<SocketAddr>()
+        .unwrap();
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(address.port(), 0);
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    // Leave an HTTP request half-written. Stopping must also disable this socket.
+    let message = format!(
+        "POST /v1/rpc HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{{",
+        lab.agent
+    );
+    stream.write_all(message.as_bytes()).await.unwrap();
+    assert_eq!(lab.owner_call("web_stop").await, off);
+    assert_eq!(lab.owner_call("web_stop").await, off);
+    assert_eq!(lab.owner_call("web_status").await, status_off);
+    let mut bytes = Vec::new();
+    let _ = timeout(Duration::from_secs(3), stream.read_to_end(&mut bytes))
+        .await
+        .unwrap();
+    assert!(!bytes.starts_with(b"HTTP/1.1 200"));
+    let restarted = lab.owner_call("web_start").await;
+    assert!(restarted["data"]["url"].is_string());
+    assert_eq!(lab.owner_call("web_stop").await, off);
+    lab.no_forward().await;
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn initial_web_listener_is_managed_and_shutdown_requires_worker_confirmation() {
+    let mut lab = Lab::new();
+    let (daemon, initial) = lab.daemon(true).await;
+    let running = ok(json!({"url":initial}));
+    let off = ok(Value::Null);
+    assert_eq!(lab.owner_call("web_status").await, running);
+    assert_eq!(lab.owner_call("web_start").await, running);
+    assert_eq!(lab.owner_call("web_stop").await, off);
+    let restarted = lab.owner_call("web_start").await;
+    assert!(restarted["data"]["url"].is_string());
+    for id in ["busy", "pending", "stop"] {
+        let body = json!({"op":"shutdown", "request_id":id});
+        let reply = call(&lab.home, &lab.owner, body.clone()).await.unwrap();
+        let message = lab.received.recv().await.unwrap();
+        assert!(message.token == lab.owner && !message.web && message.worker_token == lab.worker);
+        assert_eq!(message.request, body);
+        match id {
+            "busy" => assert_eq!(reply["code"], "WORKSPACE_BUSY"),
+            "pending" => assert_eq!(reply, ok(json!({"stopping":false}))),
+            _ => assert_eq!(reply, ok(json!({"stopping":true}))),
+        }
+        if id != "stop" {
+            assert_eq!(lab.owner_call("web_status").await, restarted);
+        }
+    }
+    timeout(Duration::from_secs(5), daemon)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    lab.no_forward().await;
 }
 
 #[tokio::test]

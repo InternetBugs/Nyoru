@@ -1,12 +1,17 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use nyoru_protocol::{
-    Envelope, Listener, Service, error, exchange, owner_token, receive, secret_file, send,
+    Envelope, Listener, Service, error, exchange, ok, owner_token, receive, secret_file, send,
 };
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::timeout,
+};
+
+use crate::web::Gateway;
 
 const MAX_IPC: usize = 2 * 1024 * 1024 - 1024;
 
@@ -85,16 +90,59 @@ impl Relay {
         }
     }
 
-    pub async fn local(&self, envelope: Envelope) -> Value {
+    async fn local(self: &Arc<Self>, envelope: Envelope, gateway: &Gateway) -> Value {
         // The protocol sends empty/false defaults. Neither flag is client-controlled.
         if envelope.web || !envelope.worker_token.is_empty() {
             return error("FORBIDDEN", "Reserved IPC fields");
         }
-        self.forward(&envelope.token, envelope.request, false).await
+        let request = envelope.request;
+        let op = request["op"].as_str().unwrap_or_default();
+        if matches!(op, "web_start" | "web_stop" | "web_status") {
+            if !self.is_owner(&envelope.token) {
+                return error("FORBIDDEN", "Only the local owner may control HTTP access");
+            }
+            if request.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "op" | "viewer" | "request_id"))
+            }) {
+                return error("INVALID_ARGUMENT", "Unexpected HTTP control parameter");
+            }
+            let url = match op {
+                "web_start" => match gateway
+                    .start(self.clone(), (Ipv4Addr::LOCALHOST, 0).into())
+                    .await
+                {
+                    Ok(url) => Some(url),
+                    Err(_) => return error("WEB_UNAVAILABLE", "Cannot start loopback HTTP"),
+                },
+                "web_stop" => {
+                    gateway.stop().await;
+                    // The desktop's viewer-scoped switch consumes the same URL
+                    // object for all three operations. A plain stop returns null.
+                    if request.get("viewer").is_none() {
+                        return ok(Value::Null);
+                    }
+                    None
+                }
+                _ => gateway.status().await,
+            };
+            return ok(json!({"url":url}));
+        }
+        self.forward(&envelope.token, request, false).await
+    }
+
+    fn is_owner(&self, token: &str) -> bool {
+        bool::from(self.owner.as_bytes().ct_eq(token.as_bytes()))
     }
 
     pub async fn browser(&self, token: &str, request: Value) -> Value {
-        if self.local_secret(token) {
+        if self.local_secret(token)
+            || matches!(
+                request["op"].as_str(),
+                Some("web_start" | "web_stop" | "web_status")
+            )
+        {
             return error("FORBIDDEN", "This action requires the local client");
         }
         self.forward(token, request, true).await
@@ -104,10 +152,12 @@ impl Relay {
         if token.trim().is_empty() || token.len() > 512 {
             return error("UNAUTHORIZED", "Missing or invalid credential");
         }
-        if matches!(request["op"].as_str(), Some("web_login" | "grant"))
-            && (web || !bool::from(self.owner.as_bytes().ct_eq(token.as_bytes())))
+        if matches!(
+            request["op"].as_str(),
+            Some("web_login" | "grant" | "shutdown")
+        ) && (web || !self.is_owner(token))
         {
-            return error("FORBIDDEN", "Only the local owner may issue credentials");
+            return error("FORBIDDEN", "This action requires the local owner");
         }
         if !request["op"].as_str().is_some_and(|op| !op.is_empty())
             || ["web", "worker_token", "token"]
@@ -138,21 +188,46 @@ impl Relay {
     }
 }
 
-pub async fn serve(mut listener: Listener, relay: Arc<Relay>) -> Result<()> {
+pub async fn serve(mut listener: Listener, relay: Arc<Relay>, gateway: Gateway) -> Result<()> {
     let slots = Arc::new(Semaphore::new(64));
+    let gateway = Arc::new(gateway);
+    let stop = Arc::new(Notify::new());
     loop {
-        let permit = slots.clone().acquire_owned().await?;
-        let mut channel = listener.accept().await?;
+        let (mut channel, permit) = tokio::select! {
+            biased;
+            _ = stop.notified() => {
+                gateway.stop().await;
+                return Ok(());
+            }
+            next = async {
+                let permit = slots.clone().acquire_owned().await?;
+                Ok::<_, anyhow::Error>((listener.accept().await?, permit))
+            } => next?,
+        };
         let relay = relay.clone();
+        let gateway = gateway.clone();
+        let stop = stop.clone();
         tokio::spawn(async move {
             let _slot = permit;
-            let Ok(Ok(envelope)) =
-                timeout(Duration::from_secs(8), receive(&mut channel, MAX_IPC)).await
+            let Ok(Ok(envelope)) = timeout(
+                Duration::from_secs(8),
+                receive::<Envelope>(&mut channel, MAX_IPC),
+            )
+            .await
             else {
                 return;
             };
-            let reply = relay.local(envelope).await;
-            let _ = timeout(Duration::from_secs(12), send(&mut channel, &reply)).await;
+            let shutdown = envelope.request["op"] == "shutdown";
+            let reply = relay.local(envelope, &gateway).await;
+            let sent = matches!(
+                timeout(Duration::from_secs(12), send(&mut channel, &reply)).await,
+                Ok(Ok(()))
+            );
+            // Let the caller receive the Worker's final decision before exiting.
+            // If it disconnected, keep the Daemon alive for a later status check.
+            if sent && shutdown && reply["ok"] == true && reply["data"]["stopping"] == true {
+                stop.notify_one();
+            }
         });
     }
 }
