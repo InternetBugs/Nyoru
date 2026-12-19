@@ -1,5 +1,4 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
@@ -10,9 +9,10 @@ import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
+import {Snippets} from './Snippets'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'local'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'local'|'snippets'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -301,6 +301,12 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     if(!hosts.length&&normal)openPanel('host')
     else openPanel('pick')
   }
+  // Q103 片段插入：经 input 通道预填文本，不带换行，回车前不会执行。
+  async function prefill(text:string){
+    if(!s||s.status!=='live'||!s.can_write)throw new Error(t('请先接管一个活动会话。','Take control of a live session first.'))
+    if(/[\r\n]/.test(text))throw new Error(t('片段包含换行，插入后可能立即执行。','This snippet spans multiple lines and would run immediately.'))
+    await call('input',{session_id:s.session_id,epoch:s.epoch,data:text})
+  }
   function showControl(op:'private'|'close'|'dismiss',item:Session){
     const title=op==='private'?t('设为私密','Make private'):op==='dismiss'?t('清理会话','Clear session'):t('断开 SSH','Disconnect SSH')
     ask({title,ok:title,danger:true,body:op==='private'?t('将立即接管并移除所有 Agent。这个终端之后无法再次分享。','Take control and remove all agents. This session cannot be shared again.'):op==='dismiss'?t('本机将清除此终端画面。','Remove this terminal snapshot.'):t('这会结束远端连接。想让任务继续运行，请仅关闭标签。','This ends the connection. Close the tab to leave work running.'),
@@ -375,6 +381,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <button className="nav" onClick={()=>openPanel('files')} disabled={!hosts.some(h=>h.unlocked)}><FolderOpen/>{t('文件','Files')}</button>
         <button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small></button>
         {normal&&<button className="nav" onClick={()=>openPanel('local')}><Monitor/>{t('本地终端','Local terminal')}</button>}
+        {normal&&<button className="nav" onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}</button>}
         <section className="tree">
           <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&!me.demo&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
           {treeSessions.map(x=><button key={x.session_id} className={'nav tree-entry '+(active===x.session_id?'active':'')} onClick={()=>pick(x)} title={x.session_id}>
@@ -449,6 +456,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <button className="between" onClick={()=>openLocal('default')}><SquareTerminal/>{t('默认 Shell','Default shell')}<ChevronRight/></button>
         <p>{t('在本机打开一个终端会话，仅本人可用。','Open a terminal on this device. Only you can use it.')}</p>
       </div></Dialog>}
+      {panel==='snippets'&&normal&&<Snippets {...shared} session={s} onInsert={prefill}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
       {panel==='files'&&<Files {...shared} host={selected}/>}
       {(panel==='share'||panel==='handoff')&&s&&<Share {...shared} s={s} handoff={panel==='handoff'}/>}

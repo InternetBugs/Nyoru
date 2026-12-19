@@ -61,6 +61,12 @@
 .import-table tr.exists td{color:#8e94ae}
 .import-table td small{display:block;color:#d9b25f;font-size:11px}
 .import-table input{accent-color:var(--lav)}
+.snippets .item{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1c1e30;border:1px solid #34364d;border-radius:var(--small-radius)}
+.snippets .item>div:first-child{min-width:0;flex:1;display:grid;gap:2px}
+.snippets .item b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.snippets .item small{color:#8e94ae;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'Cascadia Mono',Consolas,monospace}
+.snippets .item .icon{width:28px;height:28px}
+.snippets .item .danger{padding:5px 11px;font-size:12px}
 .winctl{display:flex;align-items:center;gap:2px;flex:none;margin-left:4px}
 .winctl .icon{width:34px;height:26px;border-radius:7px}
 .winctl .icon:hover{background:#ffffff1a;color:#f2f3ff}
