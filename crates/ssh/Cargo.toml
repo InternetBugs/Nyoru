@@ -1,0 +1,18 @@
+[package]
+name = "nyoru-ssh"
+version = "0.1.0"
+authors = ["Nyoru contributors"]
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "key-encryption",
+] }
+tokio = { version = "1", features = ["rt", "time"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+rand = "0.10"
+tokio = { version = "1", features = ["macros", "net", "test-util"] }
