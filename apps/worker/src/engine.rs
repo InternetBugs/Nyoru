@@ -17,7 +17,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -230,6 +230,56 @@ fn ids_of(proofs: &Value) -> Vec<&str> {
 /// 一次性采样命令：1 秒窗口读 /proc 与 df，输出固定 key=value 行。结尾注释
 /// 是 fixture 识别采样请求的标记。net_rx_kb/net_tx_kb 为窗口内的 KB/s。
 const RESOURCES_COMMAND: &str = r#"r1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n1=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); sleep 1; r2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4; exit}' /proc/stat); n2=$(awk 'NR>2{rx+=$2;tx+=$10}END{print rx,tx}' /proc/net/dev); awk -v r1="$r1" -v r2="$r2" -v n1="$n1" -v n2="$n2" -v mt=$(awk '/^MemTotal/{print $2}' /proc/meminfo) -v ma=$(awk '/^MemAvailable/{print $2}' /proc/meminfo) -v du=$(df -kP / | awk 'END{print $3}') -v dt=$(df -kP / | awk 'END{print $2}') 'BEGIN{split(r1,a," ");split(r2,b," ");split(n1,c," ");split(n2,d," ");t=b[1]-a[1];cpu=t>0?100*(b[2]-a[2])/t:0;printf "cpu_percent=%.1f mem_used_mb=%.0f mem_total_mb=%.0f disk_used_gb=%.2f disk_total_gb=%.2f net_rx_kb=%.1f net_tx_kb=%.1f\n",cpu,(mt-ma)/1024,mt/1024,du/1048576,dt/1048576,(d[1]-c[1])/1024,(d[2]-c[2])/1024}' # nyoru-resources"#;
+
+// Q34 可选辅助程序：目标机装有 nyoru CLI 时用同一条 exec 通道探测
+// `nyoru helper --once`，成功则附加 extended（进程/磁盘明细）；未装、
+// 超时或输出不合契约都静默省略，不影响基础采样。
+const HELPER_COMMAND: &str = "nyoru helper --once";
+const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 解析 helper 的单行 JSON，校验契约后返回 extended 字段；任何缺失或不合
+/// 类型的字段都让整个 extended 省略，而不是带半截数据返回。
+fn parse_extended(stdout: &str) -> Option<Value> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('{') && l.contains("\"helper\""))?;
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["type"].as_str()? != "helper" {
+        return None;
+    }
+    let procs = value["procs"]
+        .as_array()?
+        .iter()
+        .map(|p| {
+            Some(json!({
+                "pid": p["pid"].as_u64()?,
+                "name": p["name"].as_str()?.chars().take(64).collect::<String>(),
+                "cpu_percent": p["cpu_percent"].as_f64()?,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let disks = value["disks"]
+        .as_array()?
+        .iter()
+        .map(|d| {
+            Some(json!({
+                "mount": d["mount"].as_str()?.chars().take(128).collect::<String>(),
+                "total": d["total"].as_f64()?,
+                "free": d["free"].as_f64()?,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut procs = procs;
+    procs.sort_by(|a, b| {
+        b["cpu_percent"]
+            .as_f64()
+            .partial_cmp(&a["cpu_percent"].as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    procs.truncate(10);
+    Some(json!({"procs": procs, "disks": disks}))
+}
 
 /// 从采样输出里挑出固定字段；缺失或不可解析的字段保持 null，不报错。
 fn parse_resources(stdout: &str) -> Value {
@@ -707,8 +757,47 @@ impl Workspace {
                 ensure!(db.reminder_delete(id)?, "NOT_FOUND");
                 Ok(json!({"deleted":true}))
             }
+            // ── Q64 备份配置：owner+local 专属。浏览器 owner 面 local=false，
+            // 在这里结构性拒绝；last_* 运行结果由 nyorud 定时器经 record 记入。
+            "backup_config_get" if actor.owner && actor.local => db.backup_config(),
+            "backup_config_set" if actor.owner && actor.local => {
+                let enabled = match req.get("enabled") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    _ => bail!("INVALID_ARGUMENT"),
+                };
+                let dir = match req.get("dir") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        ensure!(s.len() <= 4096, "INVALID_ARGUMENT");
+                        Some(s.as_str())
+                    }
+                    _ => bail!("INVALID_ARGUMENT"),
+                };
+                let interval = match req.get("interval_hours") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_u64().ok_or_else(invalid)?),
+                };
+                let keep = match req.get("keep") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_u64().ok_or_else(invalid)?),
+                };
+                let record = match req.get("record") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
                         let result = as_id(&v["result"])?;
+                        let path = match v["path"].as_str() {
+                            None | Some("") => None,
+                            Some(p) => {
+                                ensure!(p.len() <= 4096, "INVALID_ARGUMENT");
+                                Some(p)
+                            }
+                        };
                         Some((result, path))
+                    }
+                };
+                db.backup_config_set(enabled, dir, interval, keep, record)
+            }
             // 扩展管理面（Q43）：owner-only。扩展是带固定 op 边界的外部程序
             // 身份，token 复用 agents 的 verifier 机制；执行期边界在 dispatch
             // 入口处按 extensions 表逐请求校验。
@@ -802,6 +891,7 @@ fn effect(op: &str) -> bool {
             | "recording_read"
             | "recording_delete"
             | "recording_start"
+            | "backup_config_get"
     )
 }
 
@@ -1175,7 +1265,24 @@ async fn outside(
                 Err(_) => bail!("RESOURCES_FAILED"),
             };
             recheck(&state.lock().await.catalog.store, reauth, req)?;
-            Ok(parse_resources(&result.stdout))
+            let mut data = parse_resources(&result.stdout);
+            // Q34：辅助程序探测是尽力而为——连接、超时或解析失败都只是
+            // 不加 extended，绝不让基础采样失败。
+            if let Ok(chain) = state.lock().await.catalog.chain(actor, req) {
+                if let Ok(Ok(helper)) = tokio::time::timeout(
+                    HELPER_TIMEOUT,
+                    nyoru_ssh::exec_chain(chain, HELPER_COMMAND),
+                )
+                .await
+                {
+                    if helper.exit_code == Some(0) {
+                        if let Some(extended) = parse_extended(&helper.stdout) {
+                            data["extended"] = extended;
+                        }
+                    }
+                }
+            }
+            Ok(data)
         }
         "file_list" | "file_read" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
         | "file_upload" | "file_download" => {
@@ -1377,10 +1484,220 @@ async fn outside(
             });
             Ok(json!({"id":fid,"remote_port":bound,"local_port":local_port}))
         }
+        // ── Q64 独立加密备份：仅本机 owner（CLI/桌面）。web/agent 面在
+        // 入口与 opening 校验双重结构性拒绝。备份口令加密备份文件本身，
+        // 与保管口令互相独立。
+        "backup_export" => {
+            ensure!(actor.owner && actor.local, "FORBIDDEN");
+            let passphrase = text_field(req, "passphrase", 1024)?;
+            ensure!(passphrase.chars().count() >= 8, "INVALID_ARGUMENT");
+            let dir = text_field(req, "dir", 4096)?;
+            let keep = match req.get("keep") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let n = v.as_u64().ok_or_else(invalid)?;
+                    ensure!((1..=1000).contains(&n), "INVALID_ARGUMENT");
+                    Some(n as usize)
+                }
+            };
+            let vault = req["vault_passphrase"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| Zeroizing::new(s.to_owned()));
+            // 收集（持锁）：内存已解锁凭据优先；未解锁的密封主机留待锁外
+            // 用保管口令临时解出，写完即弃，不做常驻。
+            let (mut picked, sealed_hosts, keep) = {
+                let w = state.lock().await;
+                let keep = keep.unwrap_or(
+                    w.catalog.store.backup_config()?["keep"].as_u64().unwrap_or(30) as usize,
+                );
+                let all = w.catalog.store.list_hosts()?;
+                let mut picked: Vec<(Host, Option<crate::Credentials>)> = Vec::new();
+                let mut sealed_hosts: Vec<(Host, Vec<u8>)> = Vec::new();
+                match req.get("ids") {
+                    None | Some(Value::Null) => {
+                        for h in all {
+                            if let Some(cred) = w.catalog.keys.get(&h.id) {
+                                picked.push((h, Some(cred.clone())));
+                            } else if h.protected && vault.is_some() {
                                 let sealed = w.catalog.store.sealed(&h.id)?;
                                 sealed_hosts.push((h, sealed));
+                            }
+                            // 无凭据可取的主机不出现在备份里。
+                        }
+                    }
+                    Some(Value::Array(ids)) => {
+                        ensure!(!ids.is_empty() && ids.len() <= 1000, "INVALID_ARGUMENT");
+                        for v in ids {
+                            let id = as_id(v)?;
+                            let h = all
+                                .iter()
+                                .find(|h| h.id == id)
+                                .ok_or_else(|| anyhow::anyhow!("NOT_FOUND"))?;
+                            if let Some(cred) = w.catalog.keys.get(id) {
+                                picked.push((h.clone(), Some(cred.clone())));
+                            } else if h.protected && vault.is_some() {
+                                sealed_hosts.push((h.clone(), w.catalog.store.sealed(id)?));
+                            } else {
+                                bail!("CREDENTIAL_REQUIRED");
+                            }
+                        }
+                    }
+                    _ => bail!("INVALID_ARGUMENT"),
+                }
+                (picked, sealed_hosts, keep)
+            };
+            for (h, bytes) in sealed_hosts {
+                let cred = catalog::unlock(bytes, vault.clone().unwrap()).await?;
+                picked.push((h, Some(cred)));
+            }
+            let picked: Vec<(Host, crate::Credentials)> = picked
+                .into_iter()
+                .filter_map(|(h, c)| c.map(|c| (h, c)))
+                .collect();
+            let entries: Vec<Value> = picked
+                .iter()
+                .map(|(h, cred)| {
+                    Ok(json!({
+                        "id": h.id, "name": h.name, "host": h.host, "port": h.port,
+                        "username": h.username, "fingerprint": h.fingerprint,
+                        "secret": serde_json::to_value(cred)?,
+                        "tags": h.tags, "group": h.group, "jump": h.jump,
+                    }))
+                })
+                .collect::<Result<_>>()?;
+            let payload = Zeroizing::new(
+                serde_json::to_vec(&json!({
+                    "format": "nyoru-backup", "version": 1, "created": wall(), "entries": entries,
+                }))?,
+            );
+            ensure!(payload.len() <= 4 * 1024 * 1024, "LIMIT_REACHED");
+            let bytes = backup_seal(&payload, passphrase)?;
+            std::fs::create_dir_all(dir)
+                .map_err(|_| anyhow::anyhow!("BACKUP_WRITE_FAILED"))?;
+            let path =
+                Path::new(dir).join(format!("nyoru-backup-{}.nyoru-backup", utc_stamp(wall())));
+            std::fs::write(&path, &bytes)
+                .map_err(|_| anyhow::anyhow!("BACKUP_WRITE_FAILED"))?;
+            // 目录滚动：按文件名（UTC 戳即时序）保留最近 keep 个备份。
+            backup_retain(dir, keep);
+            Ok(json!({"path": path.to_string_lossy(), "count": picked.len()}))
+        }
+        // ── Q64 恢复：解密备份并重新入库。条目保留原 id（跳板链按 id
+        // 引用）；同名/同 id 条目按 DUPLICATE_ID 拒绝并继续其余；解密失败
+        // 统一 BACKUP_DECRYPT。提供保管口令时重新密封，与 add_host 同语义。
+        "backup_restore" => {
+            ensure!(actor.owner && actor.local, "FORBIDDEN");
+            let path = text_field(req, "path", 4096)?;
+            let passphrase = text_field(req, "passphrase", 1024)?;
+            ensure!(passphrase.chars().count() >= 8, "INVALID_ARGUMENT");
+            let file = std::fs::read(path).map_err(|_| anyhow::anyhow!("NOT_FOUND"))?;
+            ensure!(file.len() <= 8 * 1024 * 1024, "BACKUP_DECRYPT");
+            let payload = backup_open(&file, passphrase)?;
+            let payload: Value = serde_json::from_slice(&payload)
+                .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+            let list = payload["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+            ensure!(list.len() <= 1000, "INVALID_ARGUMENT");
+            let wanted: Option<HashSet<String>> = match req.get("ids") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(ids)) => Some(
+                    ids.iter()
+                        .map(|v| Ok(as_id(v)?.to_owned()))
+                        .collect::<Result<_>>()?,
+                ),
+                _ => bail!("INVALID_ARGUMENT"),
+            };
+            let vault = req["vault_passphrase"]
+                .as_str()
+                .filter(|s| !s.is_empty());
+            if let Some(pass) = vault {
+                ensure!(pass.chars().count() >= 8, "INVALID_ARGUMENT");
+            }
+            // 自描述文件：任何缺字段/坏值都按文件损坏处理。
+            let items: Vec<(Host, crate::Credentials)> = list
+                .iter()
+                .map(backup_entry)
+                .collect::<Result<_>>()?;
+            let mut rejected: Vec<Value> = Vec::new();
+            let accepted: Vec<(Host, crate::Credentials)> = {
+                let w = state.lock().await;
+                let hosts = w.catalog.store.list_hosts()?;
+                let existing_ids: HashSet<String> =
+                    hosts.iter().map(|h| h.id.clone()).collect();
+                let existing_names: HashSet<String> =
+                    hosts.iter().map(|h| h.name.clone()).collect();
                 let batch_ids: HashSet<String> =
                     items.iter().map(|(h, _)| h.id.clone()).collect();
+                let mut seen_ids = HashSet::new();
+                let mut seen_names = HashSet::new();
+                let mut accepted = Vec::new();
+                for (h, cred) in items {
+                    if wanted.as_ref().is_some_and(|w| !w.contains(&h.id)) {
+                        continue;
+                    }
+                    if existing_ids.contains(&h.id) || !seen_ids.insert(h.id.clone()) {
+                        rejected.push(json!({"id":h.id,"error":"DUPLICATE_ID"}));
+                        continue;
+                    }
+                    if existing_names.contains(&h.name) || !seen_names.insert(h.name.clone()) {
+                        rejected.push(json!({"id":h.id,"error":"DUPLICATE_ID"}));
+                        continue;
+                    }
+                    if !h
+                        .jump
+                        .iter()
+                        .all(|m| existing_ids.contains(m) || batch_ids.contains(m.as_str()))
+                    {
+                        rejected.push(json!({"id":h.id,"error":"INVALID_ARGUMENT"}));
+                        continue;
+                    }
+                    accepted.push((h, cred));
+                }
+                accepted
+            };
+            // 重新密封（有保管口令时）逐条在锁外完成。
+            let mut restored: Vec<(Host, Option<Vec<u8>>, crate::Credentials)> = Vec::new();
+            if let Some(pass) = vault {
+                for (h, cred) in accepted {
+                    let (c, blob) =
+                        catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
+                    restored.push((h, Some(blob), c));
+                }
+            } else {
+                for (h, cred) in accepted {
+                    restored.push((h, None, cred));
+                }
+            }
+            let mut ids: Vec<String> = Vec::new();
+            let mut jumps: Vec<String> = Vec::new();
+            {
+                let mut w = state.lock().await;
+                for (mut host, blob, cred) in restored {
+                    host.protected = blob.is_some();
+                    if w.catalog.store.insert(&host, blob).is_err() {
+                        // id 预检只放过新 id，这里只剩 forgotten 冲突。
+                        rejected.push(json!({"id":host.id,"error":"PEER_CONFLICT"}));
+                        continue;
+                    }
+                    w.catalog.keys.insert(host.id.clone(), cred);
+                    if !host.jump.is_empty() {
+                        jumps.push(host.id.clone());
+                    }
+                    ids.push(host.id.clone());
+                }
+                // 全批入位后统一校验跳板链：跨批环在失败时拆链保留条目。
+                for id in &jumps {
+                    let h = w.catalog.store.host(id)?;
+                    if validate_jump(&w.catalog.store, id, &h.jump).is_err() {
+                        w.catalog.store.set_jump(id, &[])?;
+                    }
+                }
+            }
+            Ok(json!({"restored": ids, "rejected": rejected}))
+        }
         _ => bail!("UNKNOWN_OPERATION"),
     }
 }
@@ -2204,4 +2521,186 @@ impl Workspace {
             _ => bail!("UNKNOWN_OPERATION"),
         }
     }
+}
+
+// ══ Q64 独立加密备份：.nyoru-backup 文件格式与目录滚动 ══
+// 布局：b"NYORUBKP"(8B) + 版本(1B) + salt(16B) + nonce(12B) + AES-256-GCM
+// 密文(负载 JSON+tag)。密钥 PBKDF2-HMAC-SHA256(口令, salt, 10 万轮, 32B)。
+// 负载自带 format/version 字段，向后兼容按版本号判断。
+const BACKUP_MAGIC: &[u8; 8] = b"NYORUBKP";
+const BACKUP_VERSION: u8 = 1;
+const BACKUP_ROUNDS: u32 = 100_000;
+
+fn wall() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 公历日期（Howard Hinnant 算法）：Unix 天数 → (年, 月, 日)。
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+}
+
+/// UTC 时间戳，文件名即排序键：nyoru-backup-YYYYMMDDTHHMMSSZ.nyoru-backup。
+fn utc_stamp(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let secs = unix % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    )
+}
+
+fn backup_key(passphrase: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(BACKUP_ROUNDS).expect("nonzero"),
+        salt,
+        passphrase.as_bytes(),
+        &mut *key,
+    );
+    key
+}
+
+fn backup_seal(payload: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    let rng = ring::rand::SystemRandom::new();
+    let salt: [u8; 16] =
+        ring::rand::generate::<[u8; 16]>(&rng)
+            .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
+            .expose();
+    let nonce: [u8; 12] =
+        ring::rand::generate::<[u8; 12]>(&rng)
+            .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
+            .expose();
+    let key = backup_key(passphrase, &salt);
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key[..])
+        .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
+    let sealing = ring::aead::LessSafeKey::new(unbound);
+    let mut buf = payload.to_vec();
+    sealing
+        .seal_in_place_append_tag(
+            ring::aead::Nonce::assume_unique_for_key(nonce),
+            ring::aead::Aad::empty(),
+            &mut buf,
+        )
+        .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
+    let mut out = Vec::with_capacity(8 + 1 + 16 + 12 + buf.len());
+    out.extend_from_slice(BACKUP_MAGIC);
+    out.push(BACKUP_VERSION);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&buf);
+    Ok(out)
+}
+
+/// 魔数/版本不符、口令不对或密文损坏统一 BACKUP_DECRYPT，不区分细节。
+fn backup_open(file: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    ensure!(file.len() > 8 + 1 + 16 + 12, "BACKUP_DECRYPT");
+    ensure!(
+        file.starts_with(BACKUP_MAGIC) && file[8] == BACKUP_VERSION,
+        "BACKUP_DECRYPT"
+    );
+    let salt = &file[9..25];
+    let nonce: [u8; 12] = file[25..37]
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+    let key = backup_key(passphrase, salt);
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key[..])
+        .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+    let opening = ring::aead::LessSafeKey::new(unbound);
+    let mut buf = file[37..].to_vec();
+    let plain = opening
+        .open_in_place(
+            ring::aead::Nonce::assume_unique_for_key(nonce),
+            ring::aead::Aad::empty(),
+            &mut buf,
+        )
+        .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+    Ok(plain.to_vec())
+}
+
+/// 目录滚动：只清理本产品命名（nyoru-backup-*.nyoru-backup）的文件，
+/// 按文件名序保留最近 keep 个；删除失败留待下次备份再试。
+fn backup_retain(dir: &str, keep: usize) {
+    let Ok(names) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<String> = names
+        .flatten()
+        .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("nyoru-backup-") && n.ends_with(".nyoru-backup"))
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort();
+    for name in &files[..files.len() - keep] {
+        let _ = std::fs::remove_file(Path::new(dir).join(name));
+    }
+}
+
+/// 备份条目 → (Host, 凭据)。字段口径与 add_host/import 一致，坏行即坏文件。
+fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
+    let bad = || anyhow::anyhow!("BACKUP_DECRYPT");
+    let id = as_id(&e["id"]).map_err(|_| bad())?;
+    let cred: crate::Credentials =
+        serde_json::from_value(e["secret"].clone()).map_err(|_| bad())?;
+    let name = e["name"].as_str().ok_or_else(bad)?;
+    ensure!(!name.is_empty() && name.len() <= 96, "BACKUP_DECRYPT");
+    let host = e["host"].as_str().ok_or_else(bad)?;
+    ensure!(!host.is_empty() && host.len() <= 253, "BACKUP_DECRYPT");
+    let username = e["username"].as_str().ok_or_else(bad)?;
+    ensure!(!username.is_empty() && username.len() <= 128, "BACKUP_DECRYPT");
+    let port = e["port"]
+        .as_u64()
+        .filter(|p| (1..=65535).contains(p))
+        .ok_or_else(bad)? as u16;
+    let fingerprint = e["fingerprint"].as_str().unwrap_or_default();
+    ensure!(fingerprint.is_empty() || (fingerprint.starts_with("SHA256:") && fingerprint.len() == 50), "BACKUP_DECRYPT");
+    let tags = e["tags"].as_str().unwrap_or_default();
+    ensure!(tags.len() <= 256, "BACKUP_DECRYPT");
+    let group = match e["group"].as_str() {
+        None | Some("") => None,
+        Some(g) => {
+            ensure!(g.len() <= 96, "BACKUP_DECRYPT");
+            Some(g.to_owned())
+        }
+    };
+    let jump: Vec<String> = match e["jump"].as_array() {
+        None => vec![],
+        Some(list) => {
+            ensure!(list.len() <= 16, "BACKUP_DECRYPT");
+            list.iter()
+                .map(|v| Ok(as_id(v).map_err(|_| bad())?.to_owned()))
+                .collect::<Result<_>>()?
+        }
+    };
+    Ok((
+        Host {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            host: host.to_owned(),
+            port,
+            username: username.to_owned(),
+            fingerprint: fingerprint.to_owned(),
+            tags: tags.to_owned(),
+            protected: false,
+            group,
+            jump,
+        },
+        cred,
+    ))
 }

@@ -105,6 +105,31 @@ function ReminderField({call,t,host,hosts}:Shared&{host:Host;hosts:Host[]}) {
     {error}
   </div>
 }
+// ── 独立加密备份（Q64）：备份 op 只对本机 owner 面开放，浏览器 owner
+// 在 worker 侧结构性拒绝，所以非 local 面只显示 CLI 指引。
+type BackupConfig={enabled:boolean;dir:string;interval_hours:number;keep:number;last_run:number|null;last_result:string|null;last_path:string|null}
+function BackupField({call,t,me}:Shared) {
+  const {run,busy,error}=useRun(t)
+  const [cfg,setCfg]=useState<BackupConfig|null>(null)
+  const [dir,editDir]=useState(''),[hours,editHours]=useState('24')
+  const load=async()=>{const c=await call<BackupConfig>('backup_config_get');setCfg(c);editDir(c.dir);editHours(String(c.interval_hours))}
+  useEffect(()=>{if(me.local)void load().catch(()=>{})},[])
+  const save=()=>run(async()=>{setCfg(await call<BackupConfig>('backup_config_set',{dir:dir.trim(),interval_hours:Number(hours)||undefined}))})
+  const toggle=()=>run(async()=>{setCfg(await call<BackupConfig>('backup_config_set',{enabled:!(cfg?.enabled??false)}))})
+  return <div className="stack tight">
+    <div className="between"><b>{t('备份','Backup')}</b>{me.local&&<button aria-pressed={cfg?.enabled??false} disabled={busy||!cfg} onClick={toggle}>{cfg?.enabled?t('定时已开启','Scheduled on'):t('定时已关闭','Scheduled off')}</button>}</div>
+    {!me.local?<small>{t('备份配置请用本机 CLI：nyoru rpc backup_config_set …','Configure backups from the local CLI: nyoru rpc backup_config_set …')}</small>
+    :<>{cfg&&<>
+      <label>{t('备份目录','Backup directory')}<input value={dir} maxLength={4096} disabled={busy} spellCheck={false} onChange={e=>editDir(e.target.value)}/></label>
+      <div className="fields">
+        <label>{t('间隔（小时）','Interval (hours)')}<input type="number" min={1} max={8760} value={hours} disabled={busy} onChange={e=>editHours(e.target.value)}/></label>
+        <button disabled={busy} onClick={save}>{t('保存','Save')}</button>
+      </div>
+      <small>{cfg.last_result?t('上次结果','Last run')+': '+cfg.last_result+(cfg.last_run?' · '+timeOf(cfg.last_run):'')+(cfg.last_path?' · '+cfg.last_path:''):t('定时备份尚未运行。','No scheduled backup has run yet.')}</small>
+      <small>{t('定时备份由本机后台执行，需最近在本机解锁过一次凭据；备份口令即保管口令。','Scheduled backups run on this device and need a recent local unlock; the backup passphrase is the vault passphrase.')}</small>
+    </>}{error}</>}
+  </div>
+}
 function accountLabel(me:Identity,t:Text) {
   return me.local?t('本机所有者','Local owner'):me.owner?t('网页所有者','Web owner'):me.id
 }
@@ -643,6 +668,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <div className="between"><span>{t('配色','Color theme')}</span><button onClick={theme}>{pro?t('专业主题','Professional'):t('夜猫主题','Night cat')}</button></div>
         <div className="between"><span>{t('桌面通知','Desktop notifications')}</span><button aria-pressed={notify.desktop} onClick={()=>{const next={...notify,desktop:!notify.desktop};if(next.desktop)void askNotifyPermission().then(()=>{setNotify(next);saveNotifyPrefs(next)});else{setNotify(next);saveNotifyPrefs(next)}}}><Bell/>{notify.desktop?t('已开启','On'):t('已关闭','Off')}</button></div>
         <label>{t('Webhook 地址（可选）','Webhook URL (optional)')}<input type="url" placeholder="https://" spellCheck={false} value={notify.webhook} onChange={e=>{const next={...notify,webhook:e.target.value};setNotify(next);saveNotifyPrefs(next)}}/><small>{t('任务事件会以 JSON（类型、主机、会话 ID、时间）POST 到此地址，失败时不重试。','Task events are POSTed here as JSON: type, host, session ID and time. Failures are never retried.')}</small></label>
+        {me.owner&&<BackupField {...shared}/>}
         {me.local?<><button onClick={()=>openPanel('access')}><Globe/>{t('管理 Web 入口与授权','Manage web access')}</button>
         <p>{t('关闭窗口后，后台仍会持有 SSH 连接和已解锁的凭据。','After you close the window, the Worker keeps SSH sessions and unlocked credentials.')}</p>
         <button className="danger" onClick={()=>ask({title:t('退出后台','Stop background services'),body:t('需要先断开所有 SSH 终端。退出后会清空内存凭据，配对失效。','Disconnect active SSH sessions first. Stopping clears in-memory credentials and pairing.'),ok:t('退出后台','Stop services'),danger:true,action:async()=>{for(const x of sessions)if(x.status==='live')endedByUs.current.add(x.session_id);await call('shutdown');stopped()}})}><Power/>{t('退出后台','Stop services')}</button></>:<button onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}

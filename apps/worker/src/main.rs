@@ -176,6 +176,8 @@ fn safe_error(e: anyhow::Error) -> Value {
         "RECOVERY_QUORUM" => "联合确认人数不足，尚不能授予管理权",
         "RECOVERY_DUPLICATE" => "该设备已确认过，不重复计入",
         "RECOVERY_GRANTED" => "该接入已完成授权，不能重复授予",
+        "BACKUP_DECRYPT" => "备份口令不对或备份文件已损坏",
+        "BACKUP_WRITE_FAILED" => "备份文件写入失败，请检查目录是否可用",
         "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
         _ => "操作未完成，请核对当前状态",
     };

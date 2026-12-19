@@ -37,6 +37,15 @@ export type ReverseAdd = { id:string; remote_port:number; local_port:number }
 // 资产到期提醒（路线图三）：凭据/续费等到期事项，仅 owner 可读写。
 export type Reminder = { id:string; host_id:string; title:string; note:string; due:number; created:number }
 export type ReminderList = { reminders: Reminder[] }
+// Q34 可选辅助程序：目标机装有 nyoru CLI 时 resources 响应附带 extended。
+// 未装辅助程序时省略；UI 显示灰色提示而不是报错。
+export type HelperProc = { pid:number; name:string; cpu_percent:number }
+export type HelperDisk = { mount:string; total:number; free:number }
+export type ResourceSample = {
+  cpu_percent:number|null; mem_used_mb:number|null; mem_total_mb:number|null;
+  disk_used_gb:number|null; disk_total_gb:number|null; net_rx_kb:number|null; net_tx_kb:number|null;
+  extended?: { procs: HelperProc[]; disks: HelperDisk[] }
+}
 // Q43 扩展（里程碑三）：带固定 op 边界的外部程序身份。owner 创建并发放
 // token，执行期由 Worker 按 allowed_ops 逐请求校验（owner/Agent 面不可达）。
 export type Extension = { id:string; name:string; allowed_ops:string[]; enabled:boolean; created:number }

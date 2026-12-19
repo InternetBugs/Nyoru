@@ -984,6 +984,87 @@ impl Store {
         }
         Ok(Value::Array(out))
     }
+    /// Q64 独立加密备份配置（单行）。last_* 只记录定时备份的最近一次
+    /// 结果：last_run 为完成时刻的 Unix 秒，locked/ok/错误码由 nyorud 记入。
+    pub fn backup_config(&self) -> Result<Value> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT enabled,dir,interval_hours,keep,last_run,last_result,last_path FROM backup_config WHERE id=1",
+                [],
+                |r| {
+                    Ok(json!({
+                        "enabled": r.get::<_, bool>(0)?,
+                        "dir": r.get::<_, String>(1)?,
+                        "interval_hours": r.get::<_, u64>(2)?,
+                        "keep": r.get::<_, u64>(3)?,
+                        "last_run": r.get::<_, Option<u64>>(4)?,
+                        "last_result": r.get::<_, Option<String>>(5)?,
+                        "last_path": r.get::<_, Option<String>>(6)?,
+                    }))
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or(json!({
+            "enabled": false, "dir": "", "interval_hours": 24, "keep": 30,
+            "last_run": null, "last_result": null, "last_path": null,
+        })))
+    }
+    /// 更新备份配置的可编辑字段；record 只由定时器写入运行结果。
+    pub fn backup_config_set(
+        &self,
+        enabled: Option<bool>,
+        dir: Option<&str>,
+        interval_hours: Option<u64>,
+        keep: Option<u64>,
+        record: Option<(&str, Option<&str>)>,
+    ) -> Result<Value> {
+        if let Some(hours) = interval_hours {
+            ensure!((1..=8760).contains(&hours), "INVALID_ARGUMENT");
+        }
+        if let Some(keep) = keep {
+            ensure!((1..=1000).contains(&keep), "INVALID_ARGUMENT");
+        }
+        // 未提供的字段必须保持原值：None 与显式 false/空串要区分，否则
+        // 定时器的 record-only 写入会把整行重置回默认值。
+        let updated = self.conn.execute(
+            "UPDATE backup_config SET
+                enabled=CASE WHEN ?5 THEN ?1 ELSE enabled END,
+                dir=CASE WHEN ?6 THEN ?2 ELSE dir END,
+                interval_hours=CASE WHEN ?7 THEN ?3 ELSE interval_hours END,
+                keep=CASE WHEN ?8 THEN ?4 ELSE keep END
+             WHERE id=1",
+            params![
+                enabled.unwrap_or(false),
+                dir.unwrap_or(""),
+                interval_hours.unwrap_or(24),
+                keep.unwrap_or(30),
+                enabled.is_some(),
+                dir.is_some(),
+                interval_hours.is_some(),
+                keep.is_some()
+            ],
+        )?;
+        if updated == 0 {
+            self.conn.execute(
+                "INSERT INTO backup_config(id,enabled,dir,interval_hours,keep)
+                 VALUES(1,?1,?2,?3,?4)",
+                params![
+                    enabled.unwrap_or(false),
+                    dir.unwrap_or(""),
+                    interval_hours.unwrap_or(24),
+                    keep.unwrap_or(30)
+                ],
+            )?;
+        }
+        if let Some((result, path)) = record {
+            self.conn.execute(
+                "UPDATE backup_config SET last_run=?1,last_result=?2,last_path=COALESCE(?3,last_path) WHERE id=1",
+                params![unix(), result, path],
+            )?;
+        }
+        self.backup_config()
+    }
     /// 认领管理身份（同一接入重复 claim 幂等）。
     pub fn recovery_claim(&self, workspace: &str, intake: &str, device: &str, granted_by: &str) -> Result<()> {
         self.conn.execute(

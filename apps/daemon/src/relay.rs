@@ -7,7 +7,7 @@ use nyoru_protocol::{
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{Notify, Semaphore},
+    sync::{Mutex, Notify, Semaphore},
     time::timeout,
 };
 
@@ -19,6 +19,9 @@ pub struct Relay {
     home: PathBuf,
     worker: String,
     owner: String,
+    /// Q64 定时备份要用的保管口令（最近一次 owner 解锁时旁听获得），
+    /// 只存在内存，daemon 不落盘。
+    vault: Mutex<Option<String>>,
     #[cfg(windows)]
     endpoint: String,
 }
@@ -29,6 +32,7 @@ impl Relay {
             worker: secret_file(&home, "worker.token", false)
                 .context("Start nyoru-worker first")?,
             owner: owner_token(&home).context("Missing Worker owner credential")?,
+            vault: Mutex::new(None),
             #[cfg(windows)]
             endpoint: secret_file(&home, "endpoint.key", false)?,
             home,
@@ -135,6 +139,16 @@ impl Relay {
     fn is_owner(&self, token: &str) -> bool {
         bool::from(self.owner.as_bytes().ct_eq(token.as_bytes()))
     }
+    /// 定时器专用内部通道：以 owner 面（非 web）转发一次 RPC；写操作
+    /// 的 request_id 由调用方生成。
+    pub async fn call(&self, request: Value) -> Value {
+        self.forward(&self.owner, request, false).await
+    }
+
+    /// 内存中最近一次解锁用到的保管口令；daemon 未见证过解锁时为 None。
+    pub async fn vault(&self) -> Option<String> {
+        self.vault.lock().await.clone()
+    }
 
     pub async fn browser(&self, token: &str, request: Value) -> Value {
         if self.local_secret(token)
@@ -168,6 +182,15 @@ impl Relay {
                 "INVALID_ARGUMENT",
                 "Expected an RPC object without transport fields",
             );
+        }
+        // Q64：owner 在本地面提交的保管口令只旁听入内存，供定时备份
+        // 使用；web 面与代理面不采集。
+        if !web && self.is_owner(token) {
+            if let Some(pass) = request["vault_passphrase"].as_str() {
+                if !pass.is_empty() && pass.len() <= 1024 {
+                    *self.vault.lock().await = Some(pass.to_owned());
+                }
+            }
         }
         let body = Envelope {
             token: token.to_owned(),
