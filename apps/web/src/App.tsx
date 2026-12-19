@@ -1,14 +1,15 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,BookOpen,Cat,ChevronRight,CircleHelp,Columns2,Compass,Ellipsis,Eye,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
+import {Files} from './Files'
 import {HostDialog} from './HostDialog'
 import {Pairing} from './Pairing'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -305,6 +306,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <div className="drawer-heading"><b>{t('工作区','Workspace')}</b><IconButton icon={X} label={t('收起侧栏','Hide sidebar')} onClick={toggleSide}/></div>
         <label className="filter"><Search/><input placeholder={t('查找主机或会话','Find host or session')} ref={input} value={query} onChange={e=>filter(e.target.value)}/>{query?<IconButton icon={X} label={t('清空','Clear')} onClick={()=>filter('')}/>:<kbd>Ctrl K</kbd>}</label>
         <button className={'nav '+(!s?'active':'')} onClick={()=>pick()}><Home/>{t('开始','Home')}</button>
+        <button className="nav" onClick={()=>openPanel('files')} disabled={!hosts.some(h=>h.unlocked)}><FolderOpen/>{t('文件','Files')}</button>
         <button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small></button>
         <section className="tree">
           <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&!me.demo&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
@@ -374,6 +376,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
       {panel==='host'&&normal&&<HostDialog {...shared} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
+      {panel==='files'&&<Files {...shared} host={selected}/>}
       {(panel==='share'||panel==='handoff')&&s&&<Share {...shared} s={s} handoff={panel==='handoff'}/>}
       {panel==='pick'&&<Dialog t={t} close={close} title={t('新建终端','New terminal')}><div className="stack">
         {hosts.map(h=><button key={h.id} className="between" onClick={()=>openHost(h)}>{h.unlocked?<Server/>:<Lock/>}{h.name}<ChevronRight/></button>)}
@@ -394,6 +397,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {selected.tags&&<p>{selected.tags}</p>}
         {canOpen&&<button className="primary" disabled={!selected.unlocked&&!normal} onClick={()=>openHost(selected)}><SquareTerminal/>{selected.unlocked?t('新建终端','New terminal'):t('解锁凭据','Unlock credentials')}</button>}
         <button onClick={()=>openPanel('notes',selected)}><BookOpen/>{t('主机记忆','Host memory')}</button>
+        {selected.unlocked&&<button onClick={()=>openPanel('files',selected)}><FolderOpen/>{t('浏览文件','Browse files')}</button>}
         {normal&&selected.unlocked&&<button onClick={()=>run(async()=>{close();await call('lock',{host_id:selected.id});await refresh()})}><Lock/>{t('锁定凭据，保留已有连接','Lock credentials, keep existing sessions')}</button>}
         {normal&&<button className="danger" onClick={()=>ask({title:t('移除主机','Forget host'),body:t('删除本机的主机资料、凭据和维护笔记。此主机 ID 将不再接受同步。','Delete this profile, credentials and notes on this device. Future syncs for this ID will be blocked.'),ok:t('移除','Remove'),danger:true,action:async()=>{await call('forget_host',{host_id:selected.id});await refresh()}})}>{t('移除主机','Forget host')}</button>}
       </div></Dialog>}
