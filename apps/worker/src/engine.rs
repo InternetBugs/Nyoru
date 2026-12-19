@@ -268,7 +268,13 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         ensure!(actor.local && !from_peer, "FORBIDDEN");
         ensure!(!w.demo, "DEMO_ONLY");
     }
-    let id = if effect(op) {
+    // The target Worker authorizes and executes the inner request. Polling a
+    // remote terminal must not journal every read on the viewing device.
+    let remote_read = op == "peer_rpc"
+        && req["request"]["op"]
+            .as_str()
+            .is_some_and(|inner| !effect(inner));
+    let id = if effect(op) && !remote_read {
         Some(as_id(&req["request_id"])?)
     } else {
         None
@@ -281,6 +287,21 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
                 .rev()
                 .find(|(who, key, _)| who == &actor.id && key == id)
             {
+                if value["ok"] == true {
+                    if let Some(sid) = value["data"]["session_id"]
+                        .as_str()
+                        .or(req["session_id"].as_str())
+                    {
+                        ensure!(
+                            w.sessions.iter().any(|s| s.id == sid && s.can_view(&actor)),
+                            "FORBIDDEN"
+                        );
+                    }
+                    if let Some(host) = req["host_id"].as_str() {
+                        ensure!(actor.can_host(host), "FORBIDDEN");
+                        w.catalog.store.host(host)?;
+                    }
+                }
                 return Ok(value.clone());
             }
             bail!(status);

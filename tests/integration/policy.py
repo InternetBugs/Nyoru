@@ -101,7 +101,10 @@ async def sharing(run, host, codex):
     check(ctx["hosts"][0]["can_open"] is False, "observe grant advertised write access")
     await rpc(viewer, "open", host_id=host, deny="FORBIDDEN")
     await rpc(viewer, "exec", host_id=host, command="pwd", deny="FORBIDDEN")
-    opened = await rpc(run.muse, "open", host_id=host)
+    initial_request = str(uuid4())
+    opened = await rpc(run.muse, "open", host_id=host, request_id=initial_request)
+    check(await rpc(run.muse, "open", host_id=host, request_id=initial_request) == opened,
+          "authorized duplicate open did not return the same receipt")
     sid, epoch = opened["session_id"], opened["epoch"]
     state = await e2e.observe(owner, sid, "PROMPT 1")
     identity = e2e.dialogue(state, 1)
@@ -138,6 +141,7 @@ async def sharing(run, host, codex):
     e2e.dialogue(after, 2, identity)
     for send in (viewer, run.muse, codex):
         await hidden(send, sid, before["seq"])
+    await rpc(run.muse, "open", host_id=host, request_id=initial_request, deny="FORBIDDEN")
     await rpc(codex, "accept", session_id=sid, epoch=offer["epoch"], seq=before["seq"],
               deny="FORBIDDEN")
     await rpc(owner, "share", **ref, to="viewer", deny="FORBIDDEN")

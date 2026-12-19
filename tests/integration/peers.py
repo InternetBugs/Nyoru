@@ -134,11 +134,20 @@ async def exercise(w, l, target, other):
     async def remote(body):
         return await local(w, "peer_rpc", addr=addr, request=body)
 
+    previous_events = await local(w, "events")
     who = await rpc(remote, "whoami")
     check(who["id"] == "peer-agent" and not who["owner"] and not who["local"],
           "RPC did not use the restricted execution-node Agent")
     hosts = await rpc(remote, "hosts")
     check([h["id"] for h in hosts] == [target], "RPC escaped the selected host")
+    check(await local(w, "events") == previous_events, "peer reads flooded the activity log")
+    draft = await rpc(remote, "remember", host_id=target, text="Disposable peer maintenance note")
+    await rpc(remote, "memory", host_id=other, denied=FORBIDDEN)
+    check((await rpc(remote, "memory", host_id=target))[0]["id"] == draft["id"],
+          "peer could not read its own maintenance draft")
+    await rpc(remote, "approve_memory", id=draft["id"], denied=FORBIDDEN)
+    await local(l, "approve_memory", id=draft["id"])
+    check((await rpc(remote, "memory", host_id=target))[0]["confirmed"], "approval was not visible")
     await rpc(remote, "open", host_id=other, denied=FORBIDDEN)
     await rpc(remote, "peer_info", denied=FORBIDDEN)
     await rpc(remote, "grant", denied=FORBIDDEN)

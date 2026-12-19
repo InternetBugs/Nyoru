@@ -451,6 +451,8 @@ fn allowed_request(link: &Link, req: &Value) -> bool {
             | "operation"
             | "open"
             | "session"
+            | "memory"
+            | "remember"
             | "observe"
             | "input"
             | "resize"
