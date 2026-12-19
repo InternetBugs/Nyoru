@@ -1,6 +1,6 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
 import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
-import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
+import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Reminder,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
 import {Files} from './Files'
@@ -54,6 +54,37 @@ function ForwardField({call,t,host}:Shared&{host:Host}) {
       <button disabled={busy||!target.trim()} onClick={add}><Plus/>{t('添加本地转发','Add local forward')}</button>
     </div>
     <small>{t('在本机 127.0.0.1 上监听随机端口。远程（-R）转发未实现。','Listens on a random 127.0.0.1 port. Remote (-R) forwarding is not implemented.')}</small>
+    {error}
+  </div>
+}
+// ── 资产到期提醒（路线图三）：owner 在主机详情面板登记/查看/删除
+// 到期事项；due ≤ 7 天（含已过期）的条目高亮。每日一次的桌面/webhook
+// 通知见 Workspace 内的 reminder 通知 effect。
+function ReminderField({call,t,host,hosts}:Shared&{host:Host;hosts:Host[]}) {
+  const [items,setItems]=useState<Reminder[]>([])
+  const [title,editTitle]=useState(''),[date,editDate]=useState(''),[pick,editPick]=useState(host.id)
+  const {run,busy,error}=useRun(t)
+  const reload=()=>call<{reminders:Reminder[]}>('reminder_list').then(r=>setItems(r.reminders))
+  useEffect(()=>{void reload().catch(()=>{})},[])
+  const day=(due:number)=>new Date(due*1000).toLocaleDateString()
+  const add=()=>run(async()=>{
+    await call('reminder_save',{host_id:pick,title:title.trim(),due:Math.floor(new Date(date).getTime()/1000)})
+    editTitle('');await reload()
+  })
+  const soon=(due:number)=>due<=Math.floor(Date.now()/1000)+7*86400
+  return <div className="stack tight">
+    <b>{t('到期提醒','Expiry reminders')}</b>
+    {items.length?<ul className="rmd-list">{items.map(r=><li key={r.id} className="between">
+      <span className={soon(r.due)?'due-soon':''}>{r.title}<small>{hosts.find(h=>h.id===r.host_id)?.name??r.host_id} · {day(r.due)}</small></span>
+      <IconButton label={t('删除提醒','Remove reminder')} icon={X} disabled={busy} onClick={()=>run(async()=>{await call('reminder_delete',{id:r.id});await reload()})}/>
+    </li>)}</ul>
+    :<small>{t('暂无到期事项。','No reminders yet.')}</small>}
+    <div className="fields">
+      <label>{t('标题','Title')}<input value={title} disabled={busy} maxLength={200} placeholder={t('如：续费域名','e.g. renew domain')} onChange={e=>editTitle(e.target.value)}/></label>
+      <label>{t('主机','Host')}<select value={pick} disabled={busy} onChange={e=>editPick(e.target.value)}>{hosts.map(h=><option key={h.id} value={h.id}>{h.name}</option>)}</select></label>
+      <label>{t('到期日期','Due date')}<input type="date" value={date} disabled={busy} onChange={e=>editDate(e.target.value)}/></label>
+      <button disabled={busy||!title.trim()||!date} onClick={add}><Plus/>{t('添加提醒','Add reminder')}</button>
+    </div>
     {error}
   </div>
 }
@@ -253,6 +284,26 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     if(hydrated.current)save('layout.'+me.id,JSON.stringify({tabs,active,split,second,maximized}))
   },[me.id,tabs,active,split,second,maximized])
   useEffect(()=>{if(rail)save('rail',String(rail))},[rail])
+  // ── 到期提醒（里程碑三，Q42 最少信息）：owner 每天最多一次桌面/webhook
+  // 通知，body 只含最近到期事项的标题与到期日；localStorage 记当日已发。
+  useEffect(()=>{
+    if(!me.owner)return
+    let stop=false
+    void call<{reminders:Reminder[]}>('reminder_list')
+      .then(({reminders})=>{
+        if(stop||!reminders.length)return
+        const windowEnd=Math.floor(Date.now()/1000)+7*86400
+        const soonest=[...reminders].filter(r=>r.due<=windowEnd).sort((a,b)=>a.due-b.due)[0]
+        if(!soonest)return
+        const today=new Date().toISOString().slice(0,10)
+        if(preference('reminder.day','')===today)return
+        save('reminder.day',today)
+        sendNotify(notify,'reminder',{host:'',sessionId:'',title:soonest.title,
+          body:soonest.title+' · '+new Date(soonest.due*1000).toLocaleDateString()})
+      })
+      .catch(()=>{/* 提醒可选：失败静默，不影响会话轮询 */})
+    return()=>{stop=true}
+  },[me.owner,call,notify])
   // Desktop/webhook notifications (Q42). Transitions are read from the polled
   // session list only; sessions this window ends itself never trigger one.
   const endedByUs=useRef(new Set<string>())
@@ -560,6 +611,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {selected.tags&&<p>{selected.tags}</p>}
         <GroupField {...shared} host={selected}/>
         {normal&&me.owner&&<ForwardField {...shared} host={selected}/>}
+        {normal&&me.owner&&<ReminderField {...shared} host={selected} hosts={hosts}/>}
         {canOpen&&<button className="primary" disabled={!selected.unlocked&&!normal} onClick={()=>openHost(selected)}><SquareTerminal/>{selected.unlocked?t('新建终端','New terminal'):t('解锁凭据','Unlock credentials')}</button>}
         <button onClick={()=>openPanel('notes',selected)}><BookOpen/>{t('主机记忆','Host memory')}</button>
         {selected.unlocked&&<button onClick={()=>openPanel('files',selected)}><FolderOpen/>{t('浏览文件','Browse files')}</button>}

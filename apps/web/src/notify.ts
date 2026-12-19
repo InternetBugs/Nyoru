@@ -1,7 +1,7 @@
 // Task notifications (product.md Q42): a desktop notification plus an optional
 // webhook, derived only from the session snapshots the workspace already polls.
 export type NotifyPrefs={desktop:boolean;webhook:string}
-export type NotifyKind='task_done'|'handoff'|'ended'
+export type NotifyKind='task_done'|'handoff'|'ended'|'reminder'
 const KEY='nyoru.notify'
 export function loadNotifyPrefs():NotifyPrefs{
   let desktop=true,webhook=''

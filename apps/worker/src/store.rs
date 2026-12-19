@@ -54,7 +54,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS recovery_requests(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, asker TEXT NOT NULL, created INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, proof TEXT, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
-        CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);")?;
+        CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);")?;
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -576,6 +577,53 @@ impl Store {
     }
     pub fn forward_delete(&self, id: &str) -> Result<bool> {
         Ok(self.conn.execute("DELETE FROM forwards WHERE id=?1", [id])? == 1)
+    }
+    /// 到期提醒（里程碑三）：凭据/续费等到期事项。同主机同 due 同
+    /// title 重复保存幂等返回原 id；删除随 forget_host 由外键级联完成。
+    pub fn reminder_save(
+        &self,
+        host_id: &str,
+        title: &str,
+        note: Option<&str>,
+        due: u64,
+    ) -> Result<String> {
+        if let Some(id) = self.conn.query_row(
+            "SELECT id FROM reminders WHERE host_id=?1 AND title=?2 AND due=?3",
+            params![host_id, title, due],
+            |r| r.get::<_, String>(0),
+        ).optional()? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.conn.execute(
+            "INSERT INTO reminders VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, host_id, title, note, due, unix()],
+        )?;
+        Ok(id)
+    }
+    /// 全部提醒按到期时间升序；note 空缺时返回空串（最小信息面）。
+    pub fn reminder_list(&self) -> Result<Value> {
+        let mut q = self.conn.prepare(
+            "SELECT id,host_id,title,note,due,created FROM reminders ORDER BY due,created",
+        )?;
+        let rows = q.query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "host_id": r.get::<_, String>(1)?,
+                "title": r.get::<_, String>(2)?,
+                "note": r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                "due": r.get::<_, u64>(4)?,
+                "created": r.get::<_, u64>(5)?,
+            }))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(Value::Array(out))
+    }
+    pub fn reminder_delete(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM reminders WHERE id=?1", [id])? == 1)
     }
     pub fn approve(&self, id: &str, reviewer: &str) -> Result<Value> {
         let tx = self.conn.unchecked_transaction()?;

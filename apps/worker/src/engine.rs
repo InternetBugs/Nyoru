@@ -1,5 +1,5 @@
 use crate::{
-    Actor, as_id,
+    Actor, as_id, invalid,
     catalog::{self, Catalog, Host},
     safe_error,
     session::Session,
@@ -613,6 +613,29 @@ impl Workspace {
                 ensure!(removed, "NOT_FOUND");
                 Ok(json!({"removed":true}))
             }
+            // 到期提醒（里程碑三）：owner 专属的凭据/续费等到期事项。
+            // reminder_save/reminder_delete 是写操作，走 request_id 收据；
+            // reminder_list 是 owner-only 读操作，observe 面直接 FORBIDDEN。
+            "reminder_list" if actor.owner => Ok(json!({"reminders": db.reminder_list()?})),
+            "reminder_save" if actor.owner => {
+                let host_id = as_id(&req["host_id"])?;
+                db.host(host_id)?;
+                let title = text_field(req, "title", 200)?;
+                let note = match req["note"].as_str() {
+                    None | Some("") => None,
+                    Some(s) => {
+                        ensure!(s.len() <= 2000, "INVALID_ARGUMENT");
+                        Some(s)
+                    }
+                };
+                let due = req["due"].as_u64().ok_or_else(invalid)?;
+                Ok(json!({"id": db.reminder_save(host_id, title, note, due)?}))
+            }
+            "reminder_delete" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                ensure!(db.reminder_delete(id)?, "NOT_FOUND");
+                Ok(json!({"deleted":true}))
+            }
             _ => bail!("FORBIDDEN"),
         }
     }
@@ -660,6 +683,7 @@ fn effect(op: &str) -> bool {
             | "approval_decide"
             | "recovery_list"
             | "forward_list"
+            | "reminder_list"
             | "recording_list"
             | "recording_read"
             | "recording_delete"

@@ -29,6 +29,9 @@ export type Forward = { id:string; listen_port:number; target_host:string; targe
 export type ForwardList = { forwards: Forward[] }
 export type ForwardAdd = { id:string; listen_port:number }
 export type ForwardRemove = { removed: boolean }
+// 资产到期提醒（路线图三）：凭据/续费等到期事项，仅 owner 可读写。
+export type Reminder = { id:string; host_id:string; title:string; note:string; due:number; created:number }
+export type ReminderList = { reminders: Reminder[] }
 
 type Reply<T> = {ok:true; data:T} | {ok:false; code:string; message:string}
 type DesktopWindow = {minimize():Promise<void>;toggleMaximize():Promise<void>;close():Promise<void>;isMaximized():Promise<boolean>;onResized(handler:()=>void):Promise<()=>void>}
@@ -43,6 +46,7 @@ const reads: Record<string, true> = {
   whoami: true, status: true, prepare: true, hosts: true, probe: true, observe: true, memory: true,
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
   peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
+  reminder_list: true,
   recording_list: true, recording_read: true,
 }
 
