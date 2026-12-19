@@ -66,3 +66,33 @@
 - 真实丢包与迟到注入下的 B02（当前以已确认请求的重复提交模拟）。
 - 跨异构真实网络的直连与中继、iroh 选型、系统密钥库与联合恢复（见路线图"需要实测再定的选型"）。
 - B10 双向同时交叉申请的裁决（实现中已注释声明）。
+## 首个日用版本执行记录（2026-12-20）
+
+- 构建版本：仓库 `main` 分支 2026-12-20 构建（`f580973`），`cargo` debug 二进制跑集成测试，打包验证用 `release/Nyoru-0.1.0-windows-x64-13` 便携包。
+- 平台：Windows 11（10.0.26300）与 Debian (WSL2)，127.0.0.1 临时回环端口与隔离临时目录，仅合成凭据与虚构主机。
+- 复现：仓库根目录 `target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/<用例>.py`，退出码 0 为通过；`node tests/desktop/workspace.mjs release/Nyoru-0.1.0-windows-x64-13` 覆盖打包版界面。
+
+| 用例 | 判定 | 证据（脚本 · 检查行） |
+|---|---|---|
+| 导入→修改→复查（不依赖 AI） | 通过 | daily.py · OpenSSH config 导入、指纹核实解锁（unlock 补写指纹）、file_write 后 file_read 与落盘字节一致 |
+| Agent 检查任务 | 通过 | daily.py · MCP 面 hosts/tasks 可查、claim 后画面一致、范围内写入成功、范围外 FORBIDDEN |
+| 中途断网 | 通过 | daily.py · CLI 返回 RESULT_UNKNOWN、HTTP 连接失败均明确报错，重启后读恢复；非静默成功 |
+| 同一文件并发编辑 | 通过 | daily.py · 旧版本号写入拒 SFTP_CONFLICT 且磁盘未被覆盖，取新版本重写成功 |
+| 权限过期 | 通过 | daily.py · 过期后读写 FORBIDDEN、重复授权 DUPLICATE_ID、新授权恢复 |
+| 四层记忆 | 通过 | memory_layers.py · 全局/分组/主机/服务可见性与来源、set_host_group、迁移后旧行保持 host 层 |
+| 逐项审批 | 通过 | approval.py · approve 档写 op 入队、批准幂等重放、撤销 STALE、过期 EXPIRED、observe/operate 回归 |
+| 分支会话 | 通过 | branch.py · 同主机另开 SSH、PID/连接不同、列数继承、父闭子存、血缘可查 |
+| 联合恢复 | 通过 | recovery.py · 设备指纹绑定、未配置可用、单独发起不可得、双设备确认后认领、撤销不计入、旧备份不重开 |
+| 资源概览 | 通过 | resources.py · 采样解析与坏字段容错；打包桌面实测真实主机 CPU/内存/磁盘/网络读数 |
+| 片段 | 通过 | snippets.py · 参数、待检查预填（不带 \r）、多行拒插 |
+| 轻量 SFTP 与远程编辑 | 通过 | sftp.py · 列目录/读写；daily.py 场景 4 版本冲突 |
+| 本地终端 | 通过 | local.py · PowerShell 与 WSL 本机会话、与 SSH 会话同规则 |
+| 导入 | 通过 | import.py · 扫描预览、冲突拒绝；daily.py 场景 1 落库解锁 |
+| 多标签/分屏/布局恢复 | 通过 | workspace.mjs（打包版）· 四段：窗口与七步交接、主机解锁与后台、手机与桌面共享 SSH、390/900/1160/1440 布局与登出停服 |
+| 通知（Q42 最少信息） | 通过（webhook） | 打包版实测：真实会话交接回 owner 后 20 秒内 POST {type:'handoff',host,session_id,time} 到本地 listener，不含其他字段；CSP connect-src 已放行 http/https。桌面系统通知权限授予在 WebView2 内未实测 |
+
+### 日用版仍无法证明的项
+
+- 真实丢包注入（B02 同款限制）与跨真实异构网络的直连、中继、iroh 选型。
+- 联合恢复仅在 127.0.0.1 多 runtime 演练；系统密钥库与真实多机网络下的恢复未验证。
+- 凭据备份解密路径（按路线图"需要实测再定的选型"仍为待验证，未实现）。
