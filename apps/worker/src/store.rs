@@ -28,6 +28,7 @@ impl Store {
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS env(id INTEGER PRIMARY KEY CHECK(id=1),demo INTEGER);
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, profile TEXT NOT NULL, sealed BLOB);
+        CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, allowed TEXT NOT NULL, verifier TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS provenance(note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, session_id TEXT, reviewer TEXT, reviewed_at INTEGER);
@@ -177,6 +178,13 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
     pub fn insert(&self, host: &Host, sealed: Option<Vec<u8>>) -> Result<()> {
+        // A subsequent snapshot, even a newer one, cannot restore a deleted identity.
+        let forgotten: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM forgotten WHERE id=?1)",
+            [&host.id],
+            |row| row.get(0),
+        )?;
+        ensure!(!forgotten, "PEER_CONFLICT");
         ensure!(
             self.conn.execute(
                 "INSERT OR IGNORE INTO hosts VALUES(?1,?2,?3)",
@@ -197,10 +205,13 @@ impl Store {
             .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))
     }
     pub fn delete(&self, id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         ensure!(
-            self.conn.execute("DELETE FROM hosts WHERE id=?1", [id])? == 1,
+            tx.execute("DELETE FROM hosts WHERE id=?1", [id])? == 1,
             "NOT_FOUND"
         );
+        tx.execute("INSERT INTO forgotten VALUES(?1,?2)", params![id, unix()])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn notes(&self, id: &str, actor: &Actor) -> Result<Value> {
