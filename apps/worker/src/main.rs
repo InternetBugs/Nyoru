@@ -102,6 +102,15 @@ fn text_field<'a>(v: &'a Value, name: &str, max: usize) -> Result<&'a str> {
 }
 fn safe_error(e: anyhow::Error) -> Value {
     let s = e.to_string();
+    // 解析错误携带行号或原因，只透出这段前缀后的说明。
+    if let Some(detail) = s.strip_prefix("IMPORT_PARSE_FAILED") {
+        let message = if detail.trim().is_empty() {
+            "导入内容解析失败，请检查来源格式"
+        } else {
+            &format!("导入内容解析失败：{}", detail.trim())
+        };
+        return error("IMPORT_PARSE_FAILED", message);
+    }
     let code = if s.len() <= 42 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
         s.as_str()
     } else {

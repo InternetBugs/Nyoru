@@ -197,6 +197,24 @@ const TEXT: Field = field(
     Kind::Text,
     false,
 );
+const IMPORT_SOURCE: Field = field(
+    "source",
+    "Import format: openssh, csv or json",
+    Kind::Text,
+    false,
+);
+const IMPORT_CONTENT: Field = field(
+    "content",
+    "Raw OpenSSH config, CSV or JSON text to preview. Nothing is saved",
+    Kind::Text,
+    false,
+);
+const IMPORT_ENTRIES: Field = field(
+    "entries",
+    "JSON array of scan entries, e.g. a CSV line per host via rpc --stdin",
+    Kind::Text,
+    false,
+);
 pub const REQUEST_ID: Field = field(
     "request_id",
     "Unique ID per change. Reuse only for the identical request. Never retry an unknown outcome",
@@ -342,6 +360,18 @@ pub const OPERATIONS: &[Operation] = &[
         "Create or replace one remote file in a single request. This changes remote state",
         Write,
         &[HOST, PATH, FILE_DATA, OVERWRITE, EXPECTED_VERSION],
+    ),
+    op(
+        "import_scan",
+        "Parse an OpenSSH config, CSV or JSON into a host preview without saving anything",
+        OwnerOnly,
+        &[IMPORT_SOURCE, IMPORT_CONTENT],
+    ),
+    op(
+        "import_commit",
+        "Import the selected host entries into the host list. Duplicates are skipped",
+        OwnerOnly,
+        &[IMPORT_ENTRIES],
     ),
 ];
 
