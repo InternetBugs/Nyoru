@@ -21,6 +21,17 @@ HOST = "127.0.0.1"
 CWD = "/nyoru/fixture"
 # 每个 shell 会话一个 keeper 子进程；进程退出时统一回收，避免孤儿滞留。
 KEEPERS: list[subprocess.Popen] = []
+# Q34 辅助程序假数据：与 tests/integration/helper.py 的断言保持一致。
+HELPER_SAMPLE = (
+    '{"type":"helper","cpu_percent":11.5,'
+    '"mem":{"total":16384,"used":4096},'
+    '"disks":[{"mount":"/","total":50.0,"free":25.0},'
+    '{"mount":"/data","total":200.0,"free":150.5}],'
+    '"procs":[{"pid":3,"name":"sleeper","cpu_percent":0.5},'
+    '{"pid":1,"name":"init","cpu_percent":5.5},'
+    '{"pid":2,"name":"worker","cpu_percent":2.5}]}')
+
+
 
 
 def reap_keepers() -> None:
@@ -178,6 +189,16 @@ class FixtureSession(asyncssh.SSHServerSession[bytes]):
                         "disk_used_gb=42.5 disk_total_gb=100.0 "
                         "net_rx_kb=12.5 net_tx_kb=3.25\n")
                 self.channel.exit(0)
+            elif "nyoru helper --once" in self.command:
+                # Q34 可选辅助程序探测：回固定假数据，让 extended 端到端可测。
+                # 故意把进程顺序打乱，engine 必须按占用降序返回。garbage
+                # fixture 模拟目标机未装辅助程序：探测失败，extended 省略。
+                if getattr(self.args, "garbage_resources", False):
+                    self.channel.write_stderr("nyoru: not installed\n")
+                    self.channel.exit(127)
+                else:
+                    self.channel.write(HELPER_SAMPLE + "\n")
+                    self.channel.exit(0)
             else:
                 self.channel.write_stderr("unsupported command\n")
                 self.channel.exit(127)

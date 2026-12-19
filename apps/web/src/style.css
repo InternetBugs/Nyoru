@@ -160,6 +160,13 @@
 .rmd-list li>span{display:grid;gap:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rmd-list .due-soon{color:#f0b45b}
 .rmd-list .between{gap:10px;flex:none}
+/* Q34 helper extended: process top10 table and optional-hint */
+.res-helper h4{margin:2px 0 6px;font-size:12px;color:#a1a7be;font-weight:600}
+.res-procs{width:100%;border-collapse:collapse;font:12px 'Cascadia Mono',Consolas,monospace}
+.res-procs th{color:#a1a7be;font-weight:600;text-align:left;padding:3px 8px 3px 0}
+.res-procs td{padding:3px 8px 3px 0;border-top:1px solid #262a41;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.res-procs td:first-child{color:#a1a7be}
+.res-nohelper{margin:2px 0 0;color:#6b7185;font-size:12px}
 /* Q43 extensions: op-bounded external identities in the Access dialog. */
 .extensions .item small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .extensions .ext-ops{height:auto;font:12px 'Cascadia Mono',Consolas,monospace}

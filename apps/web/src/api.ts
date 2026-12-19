@@ -69,6 +69,7 @@ const reads: Record<string, true> = {
   reminder_list: true,
   extension_list: true,
   recording_list: true, recording_read: true,
+  backup_config_get: true,
 }
 
 export function peerClient(local:Rpc,addr:string):Rpc {

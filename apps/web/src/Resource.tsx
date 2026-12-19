@@ -1,19 +1,12 @@
 import {useCallback,useEffect,useState} from 'react'
 import {ArrowDown,ArrowUp,RotateCcw} from 'lucide-react'
-import {Fault,describe,type Host} from './api'
+import {Fault,describe,type Host,type ResourceSample} from './api'
 import {Dialog,Spin,type Shared} from './ui'
 
 // Q102 资源概览：采样只在用户点「刷新」或切换主机时各做一次，不轮询。
 // 后端坏字段为 null，这里统一显示「—」；采样时间用本地时钟格式化。
-type Sample={
-  cpu_percent:number|null
-  mem_used_mb:number|null
-  mem_total_mb:number|null
-  disk_used_gb:number|null
-  disk_total_gb:number|null
-  net_rx_kb:number|null
-  net_tx_kb:number|null
-}
+// Q34：目标机装有可选辅助程序时附带 extended（进程 Top10），未装则灰字提示。
+type Sample=ResourceSample
 type Reading={sample:Sample;at:number}
 
 const dash='—'
@@ -41,7 +34,7 @@ export function Resources({call,close,t,hosts,host}:Shared&{host?:Host}){
     setBusy(true);setError('')
     try{await action()}catch(e){setError(explain(e))}finally{setBusy(false)}
   }
-  const load=useCallback(()=>{void attempt(async()=>{const sample=await call<Sample>('resources',{host_id:hostId});setReading({sample,at:Date.now()})})},[hostId,call,t])
+  const load=useCallback(()=>{void attempt(async()=>{const sample:Sample=await call('resources',{host_id:hostId});setReading({sample,at:Date.now()})})},[hostId,call,t])
   useEffect(()=>{void load()},[load])
   function switchHost(id:string){setHostId(id);setReading(undefined);setError('')}
   const current=unlocked.find(h=>h.id===hostId)
@@ -66,6 +59,15 @@ export function Resources({call,close,t,hosts,host}:Shared&{host?:Host}){
         <div className="res-row net"><span>{t('网络','Network')}</span>
           <b className="res-net"><span><ArrowDown/>{num(s?.net_rx_kb??null,1)} KB/s</span><span><ArrowUp/>{num(s?.net_tx_kb??null,1)} KB/s</span></b>
         </div>
+        {s?.extended
+          ?<div className="res-helper">
+            <h4>{t('进程 Top10','Top processes')}</h4>
+            <table className="res-procs">
+              <thead><tr><th>PID</th><th>{t('名称','Name')}</th><th>{t('占用','CPU')}</th></tr></thead>
+              <tbody>{s.extended.procs.map(p=><tr key={p.pid}><td>{p.pid}</td><td title={p.name}>{p.name}</td><td>{p.cpu_percent.toFixed(1)}%</td></tr>)}</tbody>
+            </table>
+          </div>
+          :<p className="res-nohelper">{t('目标机未装辅助程序（可选）','Companion helper not installed on the target host (optional)')}</p>}
       </>:null}
       {error&&<p className="error" role="alert">{error}</p>}
     </>}

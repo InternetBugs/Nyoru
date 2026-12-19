@@ -66,7 +66,8 @@ async def add_host(run, fixture, name):
 async def sample_success(run, host, codex):
     for who, send in (("owner", run.owner), ("muse", run.muse)):
         data = await rpc(send, "resources", host_id=host)
-        check(set(data) == set(FIELDS), f"{who} sample returned unexpected fields")
+        # Q34 之后响应可附带可选的 extended（helper 明细），只在本测试之外断言。
+        check(set(data) - {"extended"} == set(FIELDS), f"{who} sample returned unexpected fields")
         for key in FIELDS:
             check(data[key] == FAKE[key], f"{who} sample field {key} was {data[key]!r}")
     print("PASS  resources returns every sampled field for owner and an operate agent")
