@@ -1,5 +1,5 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
@@ -7,12 +7,13 @@ import {Files} from './Files'
 import {HostDialog} from './HostDialog'
 import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
+import {Resources} from './Resource'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'local'|'snippets'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'local'|'snippets'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -379,6 +380,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <label className="filter"><Search/><input placeholder={t('查找主机或会话','Find host or session')} ref={input} value={query} onChange={e=>filter(e.target.value)}/>{query?<IconButton icon={X} label={t('清空','Clear')} onClick={()=>filter('')}/>:<kbd>Ctrl K</kbd>}</label>
         <button className={'nav '+(!s?'active':'')} onClick={()=>pick()}><Home/>{t('开始','Home')}</button>
         <button className="nav" onClick={()=>openPanel('files')} disabled={!hosts.some(h=>h.unlocked)}><FolderOpen/>{t('文件','Files')}</button>
+        {normal&&<button className="nav" onClick={()=>openPanel('resources')} disabled={!hosts.some(h=>h.unlocked)}><Gauge/>{t('资源','Resources')}</button>}
         <button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small></button>
         {normal&&<button className="nav" onClick={()=>openPanel('local')}><Monitor/>{t('本地终端','Local terminal')}</button>}
         {normal&&<button className="nav" onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}</button>}
@@ -459,6 +461,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {panel==='snippets'&&normal&&<Snippets {...shared} session={s} onInsert={prefill}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
       {panel==='files'&&<Files {...shared} host={selected}/>}
+      {panel==='resources'&&normal&&<Resources {...shared} host={selected}/>}
       {(panel==='share'||panel==='handoff')&&s&&<Share {...shared} s={s} handoff={panel==='handoff'}/>}
       {panel==='pick'&&<Dialog t={t} close={close} title={t('新建终端','New terminal')}><div className="stack">
         {hosts.map(h=><button key={h.id} className="between" onClick={()=>openHost(h)}>{h.unlocked?<Server/>:<Lock/>}{h.name}<ChevronRight/></button>)}

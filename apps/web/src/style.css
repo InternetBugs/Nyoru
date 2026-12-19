@@ -75,3 +75,15 @@
 .entry-tools{position:absolute;z-index:3;top:10px;right:12px}
 .focus-tools{position:absolute;z-index:6;right:10px;top:10px;display:flex;align-items:center;gap:6px}
 .focus-tools .exit-focus{position:static}
+/* Resource overview panel (Q102): on-demand sample, no polling. */
+.res-meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.res-meta small{color:#8e94ae;font-size:12px}
+.res-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center}
+.res-row>span{color:#a1a7be;font-size:12px}
+.res-row.net{grid-template-columns:56px auto;justify-content:start}
+.res-track{height:8px;border-radius:99px;background:#262a41;overflow:hidden}
+.res-fill{display:block;height:100%;border-radius:99px;background:var(--lav)}
+.res-row b{font:600 12px 'Cascadia Mono',Consolas,monospace;white-space:nowrap}
+.res-net{display:flex;gap:14px}
+.res-net span{display:flex;align-items:center;gap:4px}
+.res-net svg{width:13px;color:var(--mint)}
