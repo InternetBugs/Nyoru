@@ -8,6 +8,8 @@
     "dev:web": "pnpm --filter @nyoru/web dev",
     "build:web": "pnpm --filter @nyoru/web build",
     "check:web": "pnpm --filter @nyoru/web check",
+    "generate:api": "node scripts/agent-api.mjs",
+    "check:api": "node scripts/agent-api.mjs --check",
     "icons": "node scripts/icons.mjs",
     "build:server": "pnpm build:web && cargo build --release -p nyoru -p nyoru-worker -p nyorud",
     "build:desktop": "pwsh -NoProfile -File apps/desktop/portable.ps1"

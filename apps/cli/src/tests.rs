@@ -260,9 +260,21 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "file_write",
     ];
     assert_eq!(tools.len(), expected.len());
+    let contract = operations::agent_schema();
+    let requests = contract["oneOf"].as_array().unwrap();
+    assert_eq!(requests.len(), tools.len());
     for name in expected {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         let schema = &tool["inputSchema"];
+        let mut request = requests
+            .iter()
+            .find(|r| r["properties"]["op"]["const"] == name)
+            .unwrap()
+            .clone();
+        request.as_object_mut().unwrap().remove("description");
+        request["properties"].as_object_mut().unwrap().remove("op");
+        assert_eq!(request["required"].as_array_mut().unwrap().remove(0), "op");
+        assert_eq!(&request, schema);
         assert_eq!(schema["additionalProperties"], false);
         if name == "remember" {
             assert_eq!(schema["properties"]["session_id"]["type"], "string");

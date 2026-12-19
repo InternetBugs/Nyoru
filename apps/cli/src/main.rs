@@ -100,7 +100,12 @@ fn cli() -> Command {
                 .help("Keep printing one sample every N seconds"),
         )
         .group(ArgGroup::new("helper_mode").args(["once", "interval"]).required(true));
-    cli.subcommand(rpc).subcommand(mcp).subcommand(helper)
+    let schema = Command::new("agent-schema")
+        .about("Print the public Agent RPC request schema offline");
+    cli.subcommand(rpc)
+        .subcommand(mcp)
+        .subcommand(helper)
+        .subcommand(schema)
 }
 
 fn credential(
@@ -185,6 +190,10 @@ fn contains_credential(value: &Value, credential: &str) -> bool {
 
 async fn run(args: &ArgMatches) -> Result<ExitCode> {
     let (name, sub) = args.subcommand().context("Missing command")?;
+    if name == "agent-schema" {
+        writeln!(io::stdout().lock(), "{}", operations::agent_schema())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // helper 是本地采样工具：不连接守护进程，也不需要任何凭据。
     if name == "helper" {
         let interval = sub.get_one::<u64>("interval").copied();

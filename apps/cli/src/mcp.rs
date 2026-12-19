@@ -4,35 +4,21 @@ use std::io::{BufRead, Read, Write};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use crate::operations::{Access, OPERATIONS, Operation};
+use crate::operations::{Access, Operation, agent_operations};
 use crate::{MAX_INPUT, unknown_result};
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-fn tools() -> impl Iterator<Item = &'static Operation> {
-    OPERATIONS
-        .iter()
-        .filter(|op| matches!(op.access, Access::Read | Access::Write | Access::RenewLease))
-}
-
 fn describe(op: &Operation) -> Value {
-    let mut properties = Map::new();
-    let mut required = Vec::new();
-    for field in op.parameters() {
-        properties.insert(field.name.to_owned(), field.schema());
-        if !field.optional {
-            required.push(field.name);
-        }
-    }
     json!({
         "name":op.name, "description":op.description,
-        "inputSchema":{"type":"object", "properties":properties, "required":required, "additionalProperties":false},
+        "inputSchema":op.input_schema(),
         "annotations":{"readOnlyHint":op.access == Access::Read}
     })
 }
 
 fn tool_request(params: &Value) -> Result<Value, String> {
-    let op = tools()
+    let op = agent_operations()
         .find(|op| params["name"] == op.name)
         .ok_or("Unknown tool")?;
     let empty = Map::new();
@@ -150,7 +136,7 @@ async fn dispatch(
         "tools/list" | "tools/call" if *phase != Phase::Ready => {
             return Some(error(id, -32002, "Complete initialization first"));
         }
-        "tools/list" => json!({"tools":tools().map(describe).collect::<Vec<_>>()}),
+        "tools/list" => json!({"tools":agent_operations().map(describe).collect::<Vec<_>>()}),
         "tools/call" => {
             let body = match tool_request(params) {
                 Ok(body) => body,

@@ -28,6 +28,18 @@ impl Operation {
             .copied()
             .chain(self.needs_id().then_some(REQUEST_ID))
     }
+
+    pub fn input_schema(&self) -> Value {
+        let mut properties = serde_json::Map::new();
+        let mut required = Vec::new();
+        for field in self.parameters() {
+            properties.insert(field.name.to_owned(), field.schema());
+            if !field.optional {
+                required.push(field.name);
+            }
+        }
+        json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -447,4 +459,25 @@ pub const OPERATIONS: &[Operation] = &[
 
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
+}
+
+pub fn agent_operations() -> impl Iterator<Item = &'static Operation> {
+    OPERATIONS
+        .iter()
+        .filter(|op| matches!(op.access, Read | Write | RenewLease))
+}
+
+pub fn agent_schema() -> Value {
+    let variants: Vec<_> = agent_operations().map(|op| {
+        let mut schema = op.input_schema();
+        schema["description"] = json!(op.description);
+        schema["properties"]["op"] = json!({"type":"string", "const":op.name});
+        schema["required"].as_array_mut().unwrap().insert(0, json!("op"));
+        schema
+    }).collect();
+    json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "title":"Nyoru Agent RPC request",
+        "oneOf":variants
+    })
 }
