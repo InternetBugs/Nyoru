@@ -185,7 +185,7 @@ pub async fn serve(
             if !line.ends_with(b"\n") {
                 input.skip_until(b'\n')?;
             }
-            Some(error(&Value::Null, -32600, "Message exceeds 1 MiB"))
+            Some(error(&Value::Null, -32600, "Message exceeds 4 MiB"))
         } else if let Ok(msg) = serde_json::from_slice::<Value>(&line) {
             dispatch(&mut phase, &msg, &mut call).await
         } else {

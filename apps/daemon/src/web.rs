@@ -114,7 +114,7 @@ impl Gateway {
     }
 }
 
-const MAX_BODY: usize = 1024 * 1024;
+const MAX_BODY: usize = 4 * 1024 * 1024;
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
     "font-src 'self' data:; img-src 'self' data:; connect-src 'self'; ",
@@ -265,7 +265,7 @@ fn invalid_body(rejection: JsonRejection) -> Response {
         fail(
             rejection.status(),
             "TOO_LARGE",
-            "Request body exceeds 1 MiB",
+            "Request body exceeds 4 MiB",
         )
     } else {
         fail(

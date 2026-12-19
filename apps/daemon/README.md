@@ -69,7 +69,7 @@ Invoke-RestMethod -Uri "$url/v1/whoami?viewer=lab-tab" -Headers $headers -NoProx
 
 | 路由 | 用法 |
 |---|---|
-| `POST /v1/rpc` | `Content-Type: application/json`，请求对象包含 `op`，浏览器附 `viewer`。上限 1 MiB。 |
+| `POST /v1/rpc` | `Content-Type: application/json`，请求对象包含 `op`，浏览器附 `viewer`。上限 4 MiB。 |
 | `GET /v1/whoami` | 核对当前身份。浏览器 GET 请求附 `?viewer=lab-tab`。 |
 | `GET /v1/tasks` | 列出该身份可见的任务。 |
 | `GET /v1/tasks/{id}` | 按会话 ID 从可见任务里选取一条。 |

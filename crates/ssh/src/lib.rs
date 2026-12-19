@@ -13,7 +13,10 @@ use tokio::time::timeout;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 mod sftp;
-pub use sftp::{BeforeSftp, FileEntry, file_list, file_read, file_write};
+pub use sftp::{
+    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_read, file_rename,
+    file_write,
+};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -183,26 +186,31 @@ pub async fn connect(config: Config) -> Result<Shell> {
     let (cols, rows) = (config.cols, config.rows);
     ensure!(cols > 0 && rows > 0, "终端尺寸必须大于零");
     timeout(SETUP_TIMEOUT, async {
-        let mut session = open(config).await?;
-        let mut initial_output = Vec::new();
-        let channel = &mut session.channel;
-        channel
-            .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
-            .await
-            .map_err(|_| anyhow!("SSH 终端请求发送失败"))?;
-        wait_for_success(channel, &mut initial_output).await?;
-        channel
-            .request_shell(true)
-            .await
-            .map_err(|_| anyhow!("SSH Shell 请求发送失败"))?;
-        wait_for_success(channel, &mut initial_output).await?;
-        Ok(Shell {
-            session: Some(session),
-            initial_output,
-        })
+        let session = open(config).await?;
+        pty(session, cols, rows).await
     })
     .await
     .map_err(|_| anyhow!("SSH 终端连接超时"))?
+}
+
+async fn pty(session: Session, cols: u16, rows: u16) -> Result<Shell> {
+    let mut session = session;
+    let mut initial_output = Vec::new();
+    let channel = &mut session.channel;
+    channel
+        .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
+        .await
+        .map_err(|_| anyhow!("SSH 终端请求发送失败"))?;
+    wait_for_success(channel, &mut initial_output).await?;
+    channel
+        .request_shell(true)
+        .await
+        .map_err(|_| anyhow!("SSH Shell 请求发送失败"))?;
+    wait_for_success(channel, &mut initial_output).await?;
+    Ok(Shell {
+        session: Some(session),
+        initial_output,
+    })
 }
 
 async fn wait_for_success(channel: &mut Channel<client::Msg>, early: &mut Vec<u8>) -> Result<()> {
@@ -311,6 +319,165 @@ pub async fn exec(config: Config, command: &str) -> Result<ExecResult> {
     timeout(EXEC_TIMEOUT, run(&mut session.channel, command))
         .await
         .map_err(|_| anyhow!("SSH 命令超时，结果未知"))?
+}
+/// One command over a jump chain, same limits as exec().
+pub async fn exec_chain(chain: Vec<Config>, command: &str) -> Result<ExecResult> {
+    let mut session = timeout(SETUP_TIMEOUT, open_chain(chain))
+        .await
+        .map_err(|_| anyhow!("SSH 连接超时"))
+        .and_then(|result| result)
+        .map_err(|e| e.context(BeforeExec))?;
+    timeout(EXEC_TIMEOUT, run(&mut session.channel, command))
+        .await
+        .map_err(|_| anyhow!("SSH 命令超时，结果未知"))?
+}
+
+// ---- 跳板链（jump chain）与端口转发 ----
+
+fn pinned(config: &Config) -> Result<HostKey> {
+    let fingerprint = config
+        .fingerprint
+        .parse::<Fingerprint>()
+        .ok()
+        .filter(|key| key.is_sha256())
+        .ok_or_else(|| anyhow!("需要有效的 SHA256 主机指纹"))?;
+    Ok(HostKey::Pinned(fingerprint))
+}
+
+fn hop_error(err: HandshakeError) -> anyhow::Error {
+    match err {
+        HandshakeError::Mismatch => anyhow!("SSH 主机指纹不匹配，已停止登录"),
+        _ => anyhow!("SSH 连接或握手失败"),
+    }
+}
+
+/// 登录 config 指向的主机：无 prev 时直连，否则穿过 prev 的 direct-tcpip 隧道。
+/// 逐跳核实指纹与凭据，任一跳指纹不符即以既有的指纹语义终止。
+async fn hop(
+    prev: Option<client::Handle<HostKey>>,
+    config: Config,
+) -> Result<client::Handle<HostKey>> {
+    let key = pinned(&config)?;
+    let connect = |handler: HostKey| async move {
+        match prev {
+            None => client::connect(client_config(), (config.host.as_str(), config.port), handler)
+                .await
+                .map_err(hop_error),
+            Some(client) => {
+                let stream = client
+                    .channel_open_direct_tcpip(
+                        config.host.clone(),
+                        config.port as u32,
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|_| anyhow!("SSH 跳板通道打开失败"))?
+                    .into_stream();
+                client::connect_stream(client_config(), stream, handler)
+                    .await
+                    .map_err(hop_error)
+            }
+        }
+    };
+    let mut client = timeout(SETUP_TIMEOUT, connect(key))
+        .await
+        .map_err(|_| anyhow!("SSH 连接超时"))??;
+    authenticate(&mut client, config.user, config.auth).await?;
+    Ok(client)
+}
+
+/// 按连接顺序逐跳登完整条链（先离开本机的一跳在前），返回链尾句柄。
+/// 中间跳的句柄在让位于下一跳时丢弃；russh 会话由其后台任务保持。
+async fn chain_client(chain: Vec<Config>) -> Result<client::Handle<HostKey>> {
+    let mut chain = chain.into_iter();
+    let Some(first) = chain.next() else {
+        bail!("INVALID_ARGUMENT");
+    };
+    let mut client = hop(None, first).await?;
+    for config in chain {
+        client = hop(Some(client), config).await?;
+    }
+    Ok(client)
+}
+
+async fn open_chain(chain: Vec<Config>) -> Result<Session> {
+    let client = chain_client(chain).await?;
+    let channel = client
+        .channel_open_session()
+        .await
+        .map_err(|_| anyhow!("SSH 会话通道打开失败"))?;
+    Ok(Session { client, channel })
+}
+
+/// 经跳板链建立交互终端。cols/rows 取链尾（目标主机）的配置。
+pub async fn connect_chain(chain: Vec<Config>) -> Result<Shell> {
+    let Some((cols, rows)) = chain.last().map(|config| (config.cols, config.rows)) else {
+        bail!("INVALID_ARGUMENT");
+    };
+    ensure!(cols > 0 && rows > 0, "终端尺寸必须大于零");
+    timeout(SETUP_TIMEOUT, async {
+        let session = open_chain(chain).await?;
+        pty(session, cols, rows).await
+    })
+    .await
+    .map_err(|_| anyhow!("SSH 终端连接超时"))?
+}
+
+/// 沿已登录的跳板链探测目标主机指纹。jumps 为空时等价于 probe()。
+pub async fn probe_chain(jumps: Vec<Config>, host: &str, port: u16) -> Result<String> {
+    let mut prev = None;
+    for config in jumps {
+        prev = Some(hop(prev, config).await?);
+    }
+    let handshake = |handler: HostKey| async move {
+        match prev {
+            None => client::connect(client_config(), (host, port), handler).await,
+            Some(client) => {
+                let stream = client
+                    .channel_open_direct_tcpip(host.to_owned(), port as u32, "127.0.0.1", 0)
+                    .await
+                    .map_err(HandshakeError::from)?
+                    .into_stream();
+                client::connect_stream(client_config(), stream, handler).await
+            }
+        }
+    };
+    match timeout(SETUP_TIMEOUT, handshake(HostKey::Probe)).await {
+        Ok(Err(HandshakeError::Observed(key))) => Ok(key.to_string()),
+        Err(_) => bail!("SSH 主机指纹探测超时"),
+        _ => bail!("SSH 主机指纹探测失败"),
+    }
+}
+
+/// 一条常驻的转发连接：与终端会话完全独立的 SSH 链，可反复开 direct-tcpip 流。
+pub struct Forwarder {
+    client: client::Handle<HostKey>,
+}
+
+impl Forwarder {
+    /// 登完整条链后保持连接。chain 末位是转发出口主机。
+    pub async fn connect(chain: Vec<Config>) -> Result<Self> {
+        Ok(Self {
+            client: chain_client(chain).await?,
+        })
+    }
+
+    /// 打开一条到 (host, port) 的隧道流。单条流失败不影响整条连接。
+    pub async fn open(&self, host: &str, port: u16) -> Result<russh::ChannelStream<client::Msg>> {
+        self.client
+            .channel_open_direct_tcpip(host.to_owned(), port as u32, "127.0.0.1", 0)
+            .await
+            .map(|channel| channel.into_stream())
+            .map_err(|_| anyhow!("SSH 转发通道打开失败"))
+    }
+
+    pub async fn disconnect(&self) {
+        let _ = self
+            .client
+            .disconnect(Disconnect::ByApplication, "", "")
+            .await;
+    }
 }
 
 async fn run(channel: &mut Channel<client::Msg>, command: &str) -> Result<ExecResult> {

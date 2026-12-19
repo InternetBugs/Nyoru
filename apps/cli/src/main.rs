@@ -12,7 +12,7 @@ use operations::{Kind, OPERATIONS, REQUEST_ID, operation};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const MAX_INPUT: usize = 1024 * 1024;
+const MAX_INPUT: usize = 4 * 1024 * 1024;
 
 fn cli() -> Command {
     let mut cli = Command::new("nyoru")
@@ -108,7 +108,7 @@ fn request(name: &str, args: &ArgMatches, stdin: impl Read) -> Result<Value> {
         } else {
             raw = args.get_one::<String>("json").unwrap().clone();
         }
-        ensure!(raw.len() <= MAX_INPUT, "RPC input exceeds 1 MiB");
+        ensure!(raw.len() <= MAX_INPUT, "RPC input exceeds 4 MiB");
         serde_json::from_str::<Value>(&raw).context("Invalid RPC JSON")?
     } else {
         let op = operation(name).context("Unknown command")?;

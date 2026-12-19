@@ -31,6 +31,10 @@ const FXP_READ: u8 = 5;
 const FXP_WRITE: u8 = 6;
 const FXP_OPENDIR: u8 = 11;
 const FXP_READDIR: u8 = 12;
+const FXP_MKDIR: u8 = 14;
+const FXP_REMOVE: u8 = 13;
+const FXP_RMDIR: u8 = 15;
+const FXP_RENAME: u8 = 18;
 const FXP_STAT: u8 = 17;
 const FXP_STATUS: u8 = 101;
 const FXP_HANDLE: u8 = 102;
@@ -87,6 +91,61 @@ pub async fn file_write(
 ) -> Result<()> {
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
     write(&mut sftp, path, data, overwrite, expected_version).await
+}
+
+/// Create one remote directory. The parent must already exist; mkdir is
+/// never recursive. A definitive refusal names the remote condition.
+pub async fn file_mkdir(config: Config, path: &str) -> Result<()> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    mkdir(&mut sftp, path).await
+}
+
+/// Rename one remote path to `to` on the same host. Both paths belong to the
+/// same SFTP connection, so they cannot cross hosts or roots.
+pub async fn file_rename(config: Config, path: &str, to: &str) -> Result<()> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    rename(&mut sftp, path, to).await
+}
+
+/// Delete one remote file or one empty directory. A non-empty directory is
+/// refused with NOT_EMPTY; Nyoru never deletes recursively. A missing path is
+/// NOT_FOUND before anything is touched.
+pub async fn file_delete(config: Config, path: &str) -> Result<()> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    let stat = sftp.stat(path).await?;
+    if stat.is_none() {
+        bail!("NOT_FOUND");
+    }
+    let is_dir = stat.is_some_and(|(_, permissions, _)| permissions & 0o170000 == 0o040000);
+    if is_dir {
+        let entries = list(&mut sftp, path).await?;
+        ensure!(entries.is_empty(), "NOT_EMPTY");
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_RMDIR);
+        put_str(&mut out, path);
+        sftp.status_ok(out).await
+    } else {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_REMOVE);
+        put_str(&mut out, path);
+        sftp.status_ok(out).await
+    }
+}
+
+async fn mkdir(sftp: &mut Sftp, path: &str) -> Result<()> {
+    let mut out = Vec::new();
+    sftp.begin(&mut out, FXP_MKDIR);
+    put_str(&mut out, path);
+    out.extend_from_slice(&0u32.to_be_bytes());
+    sftp.status_ok(out).await
+}
+
+async fn rename(sftp: &mut Sftp, path: &str, to: &str) -> Result<()> {
+    let mut out = Vec::new();
+    sftp.begin(&mut out, FXP_RENAME);
+    put_str(&mut out, path);
+    put_str(&mut out, to);
+    sftp.status_ok(out).await
 }
 
 struct Sftp {

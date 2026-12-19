@@ -13,7 +13,7 @@ use tokio::{
 
 use crate::web::Gateway;
 
-const MAX_IPC: usize = 2 * 1024 * 1024 - 1024;
+const MAX_IPC: usize = 4 * 1024 * 1024 - 1024;
 
 pub struct Relay {
     home: PathBuf,

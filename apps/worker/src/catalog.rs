@@ -3,7 +3,7 @@ use crate::{
     store::{self, Store},
     text_field,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use nyoru_ssh::{Auth, Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +25,10 @@ pub struct Host {
     /// 可选主机分组，缺省 null。group 层记忆按它聚合可见性。
     #[serde(default)]
     pub group: Option<String>,
+    /// 跳板链：有序 host_id，自目标往前（首元素是离目标最近的跳板）。
+    /// 缺省空链即直连。旧档案没有该字段时按空链读取。
+    #[serde(default)]
+    pub jump: Vec<String>,
 }
 
 pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
@@ -57,6 +61,18 @@ impl Host {
             None | Some(Value::Null) => None,
             Some(v) => Some(as_id(v)?.to_owned()),
         };
+        let jump = match req.get("jump") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(list)) => {
+                ensure!(list.len() <= 16, "INVALID_ARGUMENT");
+                let ids: Vec<String> = list
+                    .iter()
+                    .map(|v| as_id(v).map(|s| s.to_owned()))
+                    .collect::<std::result::Result<_, _>>()?;
+                ids
+            }
+            _ => bail!("INVALID_ARGUMENT"),
+        };
         Ok(Self {
             id: Uuid::new_v4().simple().to_string(),
             name: text_field(req, "name", 96)?.to_owned(),
@@ -67,6 +83,7 @@ impl Host {
             tags: tags.to_owned(),
             protected: false,
             group,
+            jump,
         })
     }
     pub fn public(&self, actor: &Actor, unlocked: bool) -> Value {
@@ -156,6 +173,65 @@ impl Catalog {
             .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
         let (cols, rows) = crate::session::size(req)?;
         Ok(host.ssh(credential, cols, rows))
+    }
+    /// 从请求取 (host_id, cols, rows)：终端与 exec 沿跳板链连接时共用。
+    fn geometry(&self, req: &Value) -> Result<(String, u16, u16)> {
+        let id = as_id(&req["host_id"])?;
+        let (cols, rows) = crate::session::size(req)?;
+        Ok((id.to_owned(), cols, rows))
+    }
+    /// 目标主机连同其跳板链的登录配置，按连接顺序（先离开本机的一跳在前）。
+    /// 逐跳要求与目标同等的授权与已解锁凭据。
+    pub fn chain(&self, actor: &Actor, req: &Value) -> Result<Vec<Config>> {
+        let (id, cols, rows) = self.geometry(req)?;
+        self.chain_for(actor, &id, cols, rows)
+    }
+    pub fn chain_for(
+        &self,
+        actor: &Actor,
+        id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Vec<Config>> {
+        ensure!(actor.can_host(id) && actor.write, "FORBIDDEN");
+        let host = self.store.host(id)?;
+        let mut chain = vec![];
+        for jump in host.jump.iter().rev() {
+            ensure!(actor.can_host(jump), "FORBIDDEN");
+            let hop = self
+                .store
+                .host(jump)
+                .map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+            let credential = self
+                .keys
+                .get(jump)
+                .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
+            chain.push(hop.ssh(credential, cols, rows));
+        }
+        let credential = self
+            .keys
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
+        chain.push(host.ssh(credential, cols, rows));
+        Ok(chain)
+    }
+    /// probe 沿链探测用的跳板登录配置（不含目标）。jumps 顺序为连接顺序。
+    pub fn hops(&self, actor: &Actor, jumps: &[String]) -> Result<Vec<Config>> {
+        ensure!(jumps.len() <= 16, "INVALID_ARGUMENT");
+        let mut chain = vec![];
+        for id in jumps {
+            ensure!(actor.can_host(id) && actor.write, "FORBIDDEN");
+            let hop = self
+                .store
+                .host(id)
+                .map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+            let credential = self
+                .keys
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
+            chain.push(hop.ssh(credential, 1, 1));
+        }
+        Ok(chain)
     }
 }
 

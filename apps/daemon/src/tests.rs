@@ -383,7 +383,7 @@ async fn http_auth_and_request_limits_apply_before_forwarding() {
         )
         .await;
     }
-    let oversized = " ".repeat(1024 * 1024 + 1);
+    let oversized = " ".repeat(4 * 1024 * 1024 + 1);
     request(
         &app,
         lab.request("POST", "/v1/rpc", &oversized),

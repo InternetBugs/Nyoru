@@ -15,11 +15,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
-use tokio::sync::Mutex;
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -34,6 +35,18 @@ pub struct Workspace {
     sessions: Vec<Session>,
     demo: bool,
     receipts: VecDeque<(String, String, Value)>,
+    /// 录像（Q41/Q12）与设备密钥同根：NYORU_HOME/recordings。
+    home: PathBuf,
+    /// 活动中的本地端口转发（Worker 重启后由档案恢复则不自动重建，
+    /// live=false 由 UI 展示，用户可手动删除）。
+    forwards: Vec<ForwardEntry>,
+}
+/// 单条转发：后台 pump 任务 + 停止开关。删除时先 stop 后回收任务。
+struct ForwardEntry {
+    id: String,
+    host_id: String,
+    task: tokio::task::JoinHandle<()>,
+    stop: oneshot::Sender<()>,
 }
 
 fn now(clock: Instant) -> u64 {
@@ -42,7 +55,17 @@ fn now(clock: Instant) -> u64 {
 
 /// 逐项审批模式（approve 授权档）下入队的执行面写操作；读操作与会话
 /// 控制（takeover/claim/handoff 等）按现有规则直接执行。
-const APPROVAL_OPS: &[&str] = &["input", "exec", "remember", "file_write", "branch"];
+const APPROVAL_OPS: &[&str] = &[
+    "input",
+    "exec",
+    "remember",
+    "file_write",
+    "file_mkdir",
+    "file_rename",
+    "file_delete",
+    "file_upload",
+    "branch",
+];
 /// 待审批项默认有效期（秒）。
 const APPROVAL_TTL: u64 = 300;
 
@@ -195,7 +218,7 @@ fn parse_resources(stdout: &str) -> Value {
 }
 
 impl Workspace {
-    pub fn new(store: Store, snippets: Snippets, demo: bool, device: Arc<Device>) -> Self {
+    pub fn new(store: Store, snippets: Snippets, demo: bool, device: Arc<Device>, home: PathBuf) -> Self {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
         Self {
             peers: crate::peer::Peers::new(),
@@ -210,6 +233,8 @@ impl Workspace {
             sessions,
             demo,
             receipts: VecDeque::new(),
+            home,
+            forwards: vec![],
         }
     }
     fn add(&mut self, s: Session, actor: &Actor) -> Result<Value> {
@@ -323,12 +348,21 @@ impl Workspace {
                 };
                 db.set_group(id, group)
             }
+            // 跳板链编辑：覆盖式写入，环/自指/缺失成员在校验时拒绝。
+            "set_host_jump" if actor.owner => {
+                let id = as_id(&req["host_id"])?;
+                let jump = jump_ids(req)?;
+                db.host(id)?;
+                validate_jump(db, id, &jump)?;
+                db.set_jump(id, &jump)
+            }
             "forget_host" if actor.local => {
                 let id = as_id(&req["host_id"])?;
                 ensure!(
                     !self.sessions.iter().any(|s| s.host == id && !s.ended()),
                     "HOST_BUSY"
                 );
+                stop_forwards(&mut self.forwards, id);
                 db.delete(id)?;
                 self.catalog.keys.remove(id);
                 self.sessions.retain(|s| s.host != id);
@@ -394,6 +428,7 @@ impl Workspace {
                         tags: String::new(),
                         protected: false,
                         group: None,
+                        jump: vec![],
                     };
                     db.insert(&host, None)?;
                     added.push(host.id.clone());
@@ -452,9 +487,149 @@ impl Workspace {
                 }
                 s.act(actor, req, op, ms).await
             }
+            // 会话录像（Q41/Q12）：owner-only 的读/管理面；只录输出帧，
+            // 输入从不落盘，forget_host/dismiss 也不删录像。
+            "recording_list" | "recording_read" | "recording_delete" | "recording_start"
+                if actor.owner =>
+            {
+                let home = self.home.clone();
+                match op {
+                    "recording_list" => {
+                        let mut list = Vec::new();
+                        if let Ok(entries) = std::fs::read_dir(home.join("recordings")) {
+                            for entry in entries.flatten() {
+                                let Ok(text) =
+                                    std::fs::read_to_string(entry.path().join("meta.json"))
+                                else {
+                                    continue;
+                                };
+                                let Ok(meta) = serde_json::from_str::<Value>(&text) else {
+                                    continue;
+                                };
+                                list.push(meta);
+                            }
+                        }
+                        // 录制中的会话尚未落盘 meta，用实时 meta 一并列出。
+                        for s in self.sessions.iter().filter(|s| s.is_recording()) {
+                            list.push(s.recording_meta());
+                        }
+                        // 最新在前：按 started 降序。
+                        list.sort_by_key(|m| std::cmp::Reverse(m["started"].as_u64().unwrap_or(0)));
+                        Ok(json!({"recordings": list}))
+                    }
+                    "recording_read" => {
+                        use std::io::BufRead;
+                        let id = as_id(&req["session_id"])?;
+                        let dir = home.join("recordings").join(id);
+                        // 先读落盘 meta；录制中（未停录）则回退到会话实时 meta。
+                        let meta = std::fs::read_to_string(dir.join("meta.json"))
+                            .ok()
+                            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                            .or_else(|| {
+                                self.sessions
+                                    .iter()
+                                    .find(|s| s.id == id && s.is_recording())
+                                    .map(|s| s.recording_meta())
+                            })
+                            .ok_or_else(|| anyhow!("NOT_FOUND"))?;
+                        let after = req["after_seq"].as_u64().unwrap_or(0);
+                        let file = std::fs::File::open(dir.join("frames.jsonl"))
+                            .map_err(|_| anyhow!("NOT_FOUND"))?;
+                        let mut frames = Vec::new();
+                        let mut last_seq = after;
+                        for line in std::io::BufReader::new(file).lines() {
+                            let Ok(line) = line else { break };
+                            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                                continue;
+                            };
+                            if frames.len() < 500
+                                && frame["seq"].as_u64().is_some_and(|s| s > after)
+                            {
+                                last_seq = frame["seq"].as_u64().unwrap_or(last_seq);
+                                frames.push(frame);
+                            }
+                        }
+                        Ok(json!({"meta": meta, "frames": frames, "last_seq": last_seq}))
+                    }
+                    "recording_delete" => {
+                        let id = as_id(&req["session_id"])?;
+                        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                            s.stop_recording("deleted");
+                        }
+                        let dir = home.join("recordings").join(id);
+                        if dir.is_dir() {
+                            std::fs::remove_dir_all(&dir)
+                                .map_err(|_| anyhow!("SERVICE_ERROR"))?;
+                        }
+                        Ok(json!({"deleted": true}))
+                    }
+                    _ => {
+                        let id = as_id(&req["session_id"])?;
+                        let s = self
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.id == id && s.can_view(actor))
+                            .ok_or_else(|| anyhow::anyhow!("FORBIDDEN"))?;
+                        s.start_recording(&home)?;
+                        Ok(s.info(actor))
+                    }
+                }
+            }
+            // 端口转发管理面：仅 owner。live 以内存中的活动条目为准，
+            // 档案仍在但 Worker 重启后未重建的条目显示 live=false。
+            "forward_list" if actor.owner => {
+                let id = as_id(&req["host_id"])?;
+                db.host(id)?;
+                let live: HashSet<&str> = self
+                    .forwards
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect();
+                let forwards: Vec<Value> = db
+                    .forward_list(id)?
+                    .into_iter()
+                    .map(|(fid, host, port, listen)| {
+                        json!({
+                            "id":fid,
+                            "listen_port":listen,
+                            "target_host":host,
+                            "target_port":port,
+                            "live":live.contains(fid.as_str()),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"forwards":forwards}))
+            }
+            "forward_remove" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                let mut removed = false;
+                if let Some(at) = self.forwards.iter().position(|f| f.id == id) {
+                    let entry = self.forwards.remove(at);
+                    let _ = entry.stop.send(());
+                    entry.task.abort();
+                    removed = true;
+                }
+                removed |= db.forward_delete(id)?;
+                ensure!(removed, "NOT_FOUND");
+                Ok(json!({"removed":true}))
+            }
             _ => bail!("FORBIDDEN"),
         }
     }
+}
+
+/// 停掉某主机的全部活动转发（忘记主机时级联调用）。
+fn stop_forwards(forwards: &mut Vec<ForwardEntry>, host_id: &str) {
+    let mut rest = Vec::new();
+    for f in forwards.drain(..) {
+        if f.host_id == host_id {
+            let _ = f.stop.send(());
+            f.task.abort();
+        } else {
+            rest.push(f);
+        }
+    }
+    *forwards = rest;
 }
 
 fn effect(op: &str) -> bool {
@@ -477,12 +652,18 @@ fn effect(op: &str) -> bool {
             | "peer_info"
             | "file_list"
             | "file_read"
+            | "file_download"
             | "import_scan"
             | "snippet_list"
             | "resources"
             | "approval_list"
             | "approval_decide"
             | "recovery_list"
+            | "forward_list"
+            | "recording_list"
+            | "recording_read"
+            | "recording_delete"
+            | "recording_start"
     )
 }
 
@@ -579,7 +760,8 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         || matches!(
         op,
         "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
-            | "local_open" | "resources" | "branch"
+            | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
+            | "file_download" | "local_open" | "resources" | "branch" | "forward_add"
     ) {
         w.in_flight += 1;
         drop(w);
@@ -615,6 +797,50 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
     Ok(reply)
 }
 
+/// 请求里的 jump 字段：有序 host_id 数组（自目标往前），至多 16 跳。
+fn jump_ids(req: &Value) -> Result<Vec<String>> {
+    match req.get("jump") {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::Array(list)) => {
+            ensure!(list.len() <= 16, "INVALID_ARGUMENT");
+            list.iter().map(|v| Ok(as_id(v)?.to_owned())).collect()
+        }
+        _ => bail!("INVALID_ARGUMENT"),
+    }
+}
+/// 连接顺序 = 逆序：jump 存储自目标往前，连接时先拨离本机最近的一跳。
+fn jump_connect_order(jump: &[String]) -> Vec<String> {
+    jump.iter().rev().cloned().collect()
+}
+/// 沿某成员自己的跳板链下钻：命中 banned（目标或链上任一成员）即环。
+fn jump_visit(
+    db: &Store,
+    id: &str,
+    banned: &HashSet<String>,
+    walked: &mut HashSet<String>,
+) -> Result<()> {
+    for next in db.host(id).map_err(|_| anyhow!("INVALID_ARGUMENT"))?.jump {
+        ensure!(!banned.contains(&next), "JUMP_CYCLE");
+        if walked.insert(next.clone()) {
+            jump_visit(db, &next, banned, walked)?;
+        }
+    }
+    Ok(())
+}
+/// 跳板链校验：成员必须存在；重复、自指与成员链之间的任何交叉引用
+/// 都构成环，拒为 JUMP_CYCLE。target 为目标 id；探测尚未入库的目标时
+/// 传主机名——id 与主机名不可能撞车，等价于对目标环闭的哨兵。
+fn validate_jump(db: &Store, target: &str, jump: &[String]) -> Result<()> {
+    let unique: HashSet<&String> = jump.iter().collect();
+    ensure!(unique.len() == jump.len(), "JUMP_CYCLE");
+    let banned: HashSet<String> = jump.iter().cloned().chain([target.to_owned()]).collect();
+    for id in jump {
+        ensure!(id != target, "JUMP_CYCLE");
+        let mut walked = HashSet::from([id.clone()]);
+        jump_visit(db, id, &banned, &mut walked)?;
+    }
+    Ok(())
+}
 async fn outside(
     state: &Shared,
     actor: &Actor,
@@ -627,20 +853,47 @@ async fn outside(
         actor.local
             || matches!(
                 op,
-                "open" | "exec" | "file_list" | "file_read" | "file_write" | "local_open"
-                    | "resources" | "branch"
+                "open" | "exec" | "file_list" | "file_read" | "file_write"
+                    | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
+                    | "file_download" | "local_open" | "resources" | "branch"
+                    | "forward_add"
             ),
         "FORBIDDEN"
     );
     ensure!(!state.lock().await.demo, "DEMO_ONLY");
     match op {
+        // probe：无 jump 直连探测；有 jump 时沿链逐跳探测到目标，
+        // 返回目标指纹与实际经过的路径（含跳板与目标）。
         "probe" => {
             let (host, port) = catalog::endpoint(req)?;
-            let fingerprint = nyoru_ssh::probe(host, port).await.map_err(ssh_failure)?;
+            let jump = jump_ids(req)?;
+            let fingerprint = if jump.is_empty() {
+                nyoru_ssh::probe(host, port).await.map_err(ssh_failure)?
+            } else {
+                let (hops, path) = {
+                    let w = state.lock().await;
+                    validate_jump(&w.catalog.store, host, &jump)?;
+                    let hops = w.catalog.hops(actor, &jump_connect_order(&jump))?;
+                    let mut path: Vec<Value> = vec![];
+                    for id in jump_connect_order(&jump) {
+                        if let Ok(h) = w.catalog.store.host(id.as_str()) {
+                            path.push(json!({"host":h.host,"port":h.port}));
+                        }
+                    }
+                    (hops, path)
+                };
+                let fp = nyoru_ssh::probe_chain(hops, host, port)
+                    .await
+                    .map_err(ssh_failure)?;
+                let mut full = path;
+                full.push(json!({"host":host,"port":port}));
+                return Ok(json!({"fingerprint":fp,"path":full}));
+            };
             Ok(json!({"fingerprint":fingerprint}))
         }
         "add_host" => {
             let mut host = Host::from_request(req)?;
+            ensure!(host.jump.len() <= 16, "INVALID_ARGUMENT");
             let mut cred = catalog::credential(req)?;
             let mut sealed = None;
             if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
@@ -650,6 +903,7 @@ async fn outside(
                 host.protected = true;
             }
             let mut w = state.lock().await;
+            validate_jump(&w.catalog.store, &host.id, &host.jump)?;
             w.catalog.store.insert(&host, sealed)?;
             w.catalog.keys.insert(host.id.clone(), cred);
             Ok(host.public(actor, true))
@@ -702,10 +956,13 @@ async fn outside(
         }
         "open" | "exec" => {
             let id = as_id(&req["host_id"])?;
-            let config = state.lock().await.catalog.config(actor, req)?;
+            // 录像（Q41/Q12）：默认不录，仅 owner 可在 open 时开录。
+            let record = req["record"].as_bool().unwrap_or(false);
+            ensure!(!record || actor.owner, "FORBIDDEN");
+            let chain = state.lock().await.catalog.chain(actor, req)?;
             if op == "exec" {
                 let cmd = text_field(req, "command", 65536)?;
-                let result = nyoru_ssh::exec(config, cmd).await.map_err(|e| {
+                let result = nyoru_ssh::exec_chain(chain, cmd).await.map_err(|e| {
                     if e.is::<nyoru_ssh::BeforeExec>() {
                         ssh_failure(e)
                     } else {
@@ -717,15 +974,20 @@ async fn outside(
                     json!({"stdout":result.stdout,"stderr":result.stderr,"exit_code":result.exit_code}),
                 );
             }
-            let (cols, rows) = (config.cols, config.rows);
-            let shell = nyoru_ssh::connect(config).await.map_err(ssh_failure)?;
+            let (cols, rows) = chain
+                .last()
+                .map(|c| (c.cols, c.rows))
+                .unwrap_or((80, 24));
+            let shell = nyoru_ssh::connect_chain(chain).await.map_err(ssh_failure)?;
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
             let host = w.catalog.store.host(id)?;
-            w.add(
-                Session::live(shell, &host, actor, cols, rows, now(clock)),
-                actor,
-            )
+            let mut session = Session::live(shell, &host, actor, cols, rows, now(clock));
+            if record {
+                let home = w.home.clone();
+                session.start_recording(&home)?;
+            }
+            w.add(session, actor)
         }
         // 分支：以父会话当前尺寸在同一主机上另开一条独立 SSH 连接，凭据
         // 沿用主机已解锁凭据；父会话与分支互不影响，血统双向可见。
@@ -743,18 +1005,12 @@ async fn outside(
                 ensure!(!s.ended(), "ENDED");
                 (s.host.clone(), s.cols, s.rows)
             };
-            let config = {
-                let w = state.lock().await;
-                ensure!(actor.can_host(&host_id), "FORBIDDEN");
-                let host = w.catalog.store.host(&host_id)?;
-                let credential = w
-                    .catalog
-                    .keys
-                    .get(&host_id)
-                    .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-                host.ssh(credential, cols, rows)
-            };
-            let shell = nyoru_ssh::connect(config).await.map_err(ssh_failure)?;
+            let chain = state
+                .lock()
+                .await
+                .catalog
+                .chain_for(actor, &host_id, cols, rows)?;
+            let shell = nyoru_ssh::connect_chain(chain).await.map_err(ssh_failure)?;
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
             let host = w.catalog.store.host(&host_id)?;
@@ -767,8 +1023,8 @@ async fn outside(
         }
         // 资源采样是只读操作：单次无 PTY exec，整体失败报 RESOURCES_FAILED。
         "resources" => {
-            let config = state.lock().await.catalog.config(actor, req)?;
-            let result = match nyoru_ssh::exec(config, RESOURCES_COMMAND).await {
+            let chain = state.lock().await.catalog.chain(actor, req)?;
+            let result = match nyoru_ssh::exec_chain(chain, RESOURCES_COMMAND).await {
                 Ok(result) if result.exit_code == Some(0) => result,
                 Ok(_) => bail!("RESOURCES_FAILED"),
                 // 采样命令只读可重试，不区分超时与断连。
@@ -778,10 +1034,57 @@ async fn outside(
             recheck(&state.lock().await.catalog.store, reauth, req)?;
             Ok(parse_resources(&result.stdout))
         }
-        "file_list" | "file_read" | "file_write" => {
+        "file_list" | "file_read" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
+        | "file_upload" | "file_download" => {
             let config = state.lock().await.catalog.config(actor, req)?;
-            let path = text_field(req, "path", 4096)?;
+            let raw_path = text_field(req, "path", 4096)?;
+            // 新增的五个 op 拒绝 ".."、绝对路径与盘符；旧的读写保持原有语义。
+            let path = if matches!(
+                op,
+                "file_mkdir" | "file_rename" | "file_delete" | "file_upload" | "file_download"
+            ) {
+                checked_path(raw_path)?
+            } else {
+                raw_path
+            };
             let value = match op {
+                "file_mkdir" => {
+                    nyoru_ssh::file_mkdir(config, path)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"created": true})
+                }
+                "file_rename" => {
+                    let to = checked_path(text_field(req, "to", 4096)?)?;
+                    nyoru_ssh::file_rename(config, path, to)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"renamed": true})
+                }
+                "file_delete" => {
+                    nyoru_ssh::file_delete(config, path)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"deleted": true})
+                }
+                "file_upload" => {
+                    let raw = text_field(req, "content_b64", 3_000_000)?;
+                    let bytes =
+                        BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+                    ensure!(bytes.len() <= 2 * 1024 * 1024, "INVALID_ARGUMENT");
+                    // expected 与 file_write 的版本标记同源：不一致按 SFTP_CONFLICT 拒绝。
+                    let expected = req["expected"].as_str();
+                    nyoru_ssh::file_write(config, path, &bytes, true, expected)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"written": bytes.len()})
+                }
+                "file_download" => {
+                    let (data, _) = nyoru_ssh::file_read(config, path, 2 * 1024 * 1024)
+                        .await
+                        .map_err(|e| file_failure(op, e))?;
+                    json!({"content_b64": BASE64.encode(&data), "size": data.len()})
+                }
                 "file_list" => {
                     let entries = nyoru_ssh::file_list(config, path)
                         .await
@@ -817,8 +1120,109 @@ async fn outside(
             recheck(&state.lock().await.catalog.store, reauth, req)?;
             Ok(value)
         }
+        // 本地端口转发：owner 专属，占一条专用 SSH 连接（沿跳板链），
+        // 监听 127.0.0.1 随机端口，数据双向透传。断开只影响该转发，
+        // 不波及终端会话，也不让 worker 崩溃。
+        "forward_add" => {
+            ensure!(actor.owner && actor.write, "FORBIDDEN");
+            let id = as_id(&req["host_id"])?;
+            let target_host = text_field(req, "target_host", 253)?;
+            ensure!(is_endpoint(&target_host), "INVALID_ARGUMENT");
+            let target_port = req["target_port"].as_u64().unwrap_or(0);
+            ensure!(matches!(target_port, 1..=65535), "INVALID_ARGUMENT");
+            let chain = state.lock().await.catalog.chain_for(actor, id, 80, 24)?;
+            let forwarder = nyoru_ssh::Forwarder::connect(chain)
+                .await
+                .map_err(ssh_failure)?;
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(|_| anyhow::anyhow!("FORWARD_BIND_FAILED"))?;
+            let listen_port = listener
+                .local_addr()
+                .map_err(|_| anyhow::anyhow!("FORWARD_BIND_FAILED"))?
+                .port();
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            if w.forwards.iter().any(|f| f.host_id == id) {
+                bail!("LIMIT_REACHED")
+            }
+            let fid = Uuid::new_v4().simple().to_string();
+            w.catalog
+                .store
+                .forward_insert(&fid, id, &target_host, target_port as u16, listen_port)?;
+            let (tx, rx) = oneshot::channel::<()>();
+            let shared = Arc::new(forwarder);
+            let task = tokio::spawn(pump(
+                listener,
+                shared,
+                target_host.to_owned(),
+                target_port as u16,
+                rx,
+            ));
+            w.forwards.push(ForwardEntry {
+                id: fid.clone(),
+                host_id: id.to_owned(),
+                task,
+                stop: tx,
+            });
+            Ok(json!({"id":fid,"listen_port":listen_port}))
+        }
         _ => bail!("UNKNOWN_OPERATION"),
     }
+}
+
+/// 转发目标主机名校验：与 catalog::endpoint 同口径（域名/IPv4/IPv6，且
+/// 不允许从主机名携带端口）。
+fn is_endpoint(host: &str) -> bool {
+    !host.is_empty()
+        && !host.contains('@')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-:".contains(c))
+}
+
+/// 转发泵：接受本地连接，为每条连接开一个 direct-tcpip 通道双向透传。
+/// 任一方向 IO 出错都只断开该连接；监听异常或 stop 信号则整个退出。
+async fn pump(
+    listener: TcpListener,
+    forwarder: Arc<nyoru_ssh::Forwarder>,
+    host: String,
+    port: u16,
+    mut stop: oneshot::Receiver<()>,
+) {
+    loop {
+        let accepted = tokio::select! {
+            _ = &mut stop => break,
+            a = listener.accept() => a,
+        };
+        let Ok((mut socket, _)) = accepted else { break };
+        let forwarder = forwarder.clone();
+        let (host, port) = (host.clone(), port);
+        tokio::spawn(async move {
+            let Ok(mut remote) = forwarder.open(&host, port).await else {
+                return;
+            };
+            let _ = tokio::io::copy_bidirectional(&mut socket, &mut remote).await;
+        });
+    }
+    forwarder.disconnect().await;
+}
+
+/// 新增文件 op 的路径校验：必须是根内相对路径。拒绝 ".." 路段、
+/// 绝对路径（POSIX 与 Windows 盘符），防止把请求映射到主机根的其他位置。
+fn checked_path(path: &str) -> Result<&str> {
+    ensure!(!path.starts_with('/') && !path.starts_with('\\'), "INVALID_ARGUMENT");
+    ensure!(!path.contains('\0'), "INVALID_ARGUMENT");
+    let bytes = path.as_bytes();
+    let windows_drive = bytes.len() >= 2
+        && bytes[1] == b':'
+        && (bytes[0].is_ascii_alphabetic() || matches!(bytes[0], b'\\' | b'/'));
+    ensure!(!windows_drive, "INVALID_ARGUMENT");
+    ensure!(
+        !path.split(['/', '\\']).any(|segment| segment == ".."),
+        "INVALID_ARGUMENT"
+    );
+    Ok(path)
 }
 
 /// Pre-submit failures keep the exec classification. A definitive remote
@@ -828,9 +1232,15 @@ fn file_failure(op: &str, e: anyhow::Error) -> anyhow::Error {
         return ssh_failure(e);
     }
     let s = e.to_string();
+    if op == "file_download" && s == "SFTP_TOO_LARGE" {
+        return anyhow::anyhow!("FILE_TOO_LARGE");
+    }
     if s.len() <= 42 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
         anyhow::anyhow!(s)
-    } else if op == "file_write" {
+    } else if matches!(
+        op,
+        "file_write" | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
+    ) {
         anyhow::anyhow!("RESULT_UNKNOWN")
     } else {
         anyhow::anyhow!("SSH_FAILED")
@@ -1059,7 +1469,8 @@ impl Workspace {
         }
         if matches!(
             op,
-            "input" | "resize" | "remember" | "open" | "local_open" | "file_write" | "branch"
+            "input" | "resize" | "remember" | "open" | "local_open" | "file_write"
+                | "file_mkdir" | "file_rename" | "file_delete" | "file_upload" | "branch"
         ) {
             while self.receipts.len() >= 512 {
                 self.receipts.pop_front();
@@ -1091,7 +1502,8 @@ impl Workspace {
                     "FORBIDDEN"
                 );
             }
-            "exec" | "file_write" => {
+            "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
+            | "file_upload" => {
                 let hid = host.ok_or_else(crate::invalid)?;
                 ensure!(actor.can_host(hid), "FORBIDDEN");
                 self.catalog.store.host(hid)?;
@@ -1103,6 +1515,18 @@ impl Workspace {
                             .map_or(false, |bytes| bytes.len() <= 1024 * 1024),
                         "INVALID_ARGUMENT"
                     );
+                }
+                if op == "file_upload" {
+                    let raw = text_field(req, "content_b64", 3_000_000)?;
+                    ensure!(
+                        BASE64
+                            .decode(raw)
+                            .map_or(false, |bytes| bytes.len() <= 2 * 1024 * 1024),
+                        "INVALID_ARGUMENT"
+                    );
+                }
+                if op == "file_rename" {
+                    text_field(req, "to", 4096)?;
                 }
             }
             "remember" => {
@@ -1224,7 +1648,11 @@ async fn approvals(
     }
     let inner: Value =
         serde_json::from_str(&item.snapshot).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
-    let result = if matches!(item.op.as_str(), "exec" | "file_write" | "branch") {
+    let result = if matches!(
+        item.op.as_str(),
+        "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
+            | "branch"
+    ) {
         w.in_flight += 1;
         drop(w);
         let value = outside(

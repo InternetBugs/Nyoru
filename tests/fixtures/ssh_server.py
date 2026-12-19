@@ -332,6 +332,11 @@ class FixtureServer(asyncssh.SSHServer):
         chan = self.ssh.create_server_channel(None)
         return chan, FixtureSession(self.connection, self.args)
 
+    def connection_requested(self, dest_host: str, dest_port: int,
+                             orig_host: str, orig_port: int) -> bool:
+        # 跳板链测试：放行 direct-tcpip，把连接原样转往请求的目标。
+        return True
+
 
 @contextmanager
 def publish(path: Path, values: dict):
@@ -388,6 +393,14 @@ async def serve(args: argparse.Namespace) -> None:
     if args.exit_on_stdin_close:
         threading.Thread(target=stop_on_eof, daemon=True).start()
 
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # 转发数据往返一致性测试用的本地回声端口。
+        while chunk := await reader.read(4096):
+            writer.write(chunk)
+            await writer.drain()
+        writer.close()
+
+    echo_listener = await asyncio.start_server(echo, HOST, 0)
     async with asyncssh.listen(
         HOST, 0, config=None, server_factory=server_factory,
         server_host_keys=[host_key], authorized_client_keys=None,
@@ -398,6 +411,7 @@ async def serve(args: argparse.Namespace) -> None:
         with publish(args.ready_file, {
             "host": HOST,
             "port": listener.get_port(),
+            "echo_port": echo_listener.sockets[0].getsockname()[1],
             "username": username,
             "sftp_root": str(args.sftp_root),
             "password": password,
@@ -408,6 +422,8 @@ async def serve(args: argparse.Namespace) -> None:
             "client_private_key": client_key.export_private_key().decode(),
         }):
             await stop.wait()
+    echo_listener.close()
+    await echo_listener.wait_closed()
     reap_keepers()
 
 

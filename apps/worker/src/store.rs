@@ -53,7 +53,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS recovery_config(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, devices TEXT NOT NULL, required INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS recovery_requests(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, asker TEXT NOT NULL, created INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, proof TEXT, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));")?;
+        CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
+        CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);")?;
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -528,6 +529,53 @@ impl Store {
             params![id, serde_json::to_string(&host)?],
         )?;
         Ok(host)
+    }
+    /// 覆写跳板链。环与自指在写入前由调用方校验，这里只存档。
+    pub fn set_jump(&self, id: &str, jump: &[String]) -> Result<Value> {
+        let mut host = self.host(id)?;
+        host.jump = jump.to_vec();
+        self.conn.execute(
+            "UPDATE hosts SET profile=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&host)?],
+        )?;
+        Ok(json!({"id":id,"jump":jump}))
+    }
+    /// 本地端口转发档案。监听端口随 Worker 重启失效，live 状态以内存为准。
+    pub fn forward_insert(
+        &self,
+        id: &str,
+        host_id: &str,
+        target_host: &str,
+        target_port: u16,
+        listen_port: u16,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO forwards VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, host_id, target_host, target_port, listen_port, unix()],
+        )?;
+        Ok(())
+    }
+    pub fn forward_list(&self, host_id: &str) -> Result<Vec<(String, String, u16, u16)>> {
+        let mut q = self.conn.prepare(
+            "SELECT id,target_host,target_port,listen_port FROM forwards WHERE host_id=?1 ORDER BY created",
+        )?;
+        let rows = q.query_map([host_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u16>(2)?,
+                r.get::<_, u16>(3)?,
+            ))
+        })?;
+        let mut rows = rows;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next() {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+    pub fn forward_delete(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM forwards WHERE id=?1", [id])? == 1)
     }
     pub fn approve(&self, id: &str, reviewer: &str) -> Result<Value> {
         let tx = self.conn.unchecked_transaction()?;

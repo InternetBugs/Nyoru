@@ -33,7 +33,7 @@ nyoru rpc '{"op":"whoami"}'
 '{"op":"observe","session_id":"S17"}' | nyoru rpc --stdin
 ```
 
-每条命令向 stdout 输出一行 JSON。成功时 `ok` 为 `true`，数据在 `data` 中。服务端拒绝时保留 `code` 和 `message` 并返回非零退出码。参数、凭据等本地错误写到 stderr。`rpc --stdin` 读到 EOF，接受单个含 `op` 字段的 JSON 对象，大小上限 1 MiB。
+每条命令向 stdout 输出一行 JSON。成功时 `ok` 为 `true`，数据在 `data` 中。服务端拒绝时保留 `code` 和 `message` 并返回非零退出码。参数、凭据等本地错误写到 stderr。`rpc --stdin` 读到 EOF，接受单个含 `op` 字段的 JSON 对象，大小上限 4 MiB。
 
 `remember` 的 `--session-id` 可省略。给出时，Worker 检查该会话属于指定主机且调用者可见。MCP `remember` 使用可选的 `session_id` 字段，仍要求唯一的 `request_id`。
 
@@ -83,7 +83,7 @@ args = ["mcp"]
 env_vars = ["NYORU_HOME", "NYORU_TOKEN"]
 ```
 
-标准输入和输出每行一条 JSON-RPC 2.0 消息。单条输入上限 1 MiB。客户端先 `initialize`，再发 `notifications/initialized`。支持 `ping`、`tools/list` 和 `tools/call`。完成握手后可先只读自检。
+标准输入和输出每行一条 JSON-RPC 2.0 消息。单条输入上限 4 MiB。客户端先 `initialize`，再发 `notifications/initialized`。支持 `ping`、`tools/list` 和 `tools/call`。完成握手后可先只读自检。
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}

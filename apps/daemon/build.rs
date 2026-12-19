@@ -39,10 +39,11 @@ fn collect(root: &Path, dir: &Path, assets: &mut Vec<(String, PathBuf)>) -> io::
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default();
-        if name == "index.html"
+            if name == "index.html"
             || matches!(
                 ext,
                 "js" | "mjs"
+                    | "webmanifest"
                     | "css"
                     | "woff"
                     | "woff2"

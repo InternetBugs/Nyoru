@@ -1,5 +1,6 @@
 use crate::{Actor, Host, as_id, invalid, text_field, unix};
 use anyhow::{Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use nyoru_control::Control;
 use nyoru_screen::Screen;
 use nyoru_ssh::Shell;
@@ -7,11 +8,13 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     future::Future,
+    io::Write as IoWrite,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -68,12 +71,15 @@ struct Instruction {
 struct Display {
     screen: Mutex<Screen>,
     ended: AtomicBool,
+    /// 录像旁路（Q41/Q12）：只镜像输出帧，输入从不经过这里。
+    recorder: Mutex<Option<Arc<Recorder>>>,
 }
 impl Display {
     fn new(cols: u16, rows: u16) -> Self {
         Self {
             screen: Mutex::new(Screen::new(cols, rows)),
             ended: AtomicBool::new(false),
+            recorder: Mutex::new(None),
         }
     }
     fn feed(&self, buf: &[u8]) {
@@ -92,7 +98,13 @@ impl Display {
 async fn pump<P: Pty>(mut pty: P, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
     loop {
         tokio::select! {
-            bytes=pty.recv()=>match bytes {Some(b)=>display.feed(&b),None=>break},
+            bytes=pty.recv()=>match bytes {
+                Some(b)=>{
+                    display.feed(&b);
+                    if let Some(rec)=display.recorder.lock().unwrap().as_ref() {rec.frame(&b)}
+                }
+                None=>break,
+            },
             instruction=rx.recv()=>{
                 let Some(Instruction{op,reply})=instruction else {break};
                 let result=match op {
@@ -108,12 +120,73 @@ async fn pump<P: Pty>(mut pty: P, display: Arc<Display>, mut rx: mpsc::Receiver<
     display.ended.store(true, Ordering::Release);
 }
 
+/// 会话录像（Q41/Q12）：只录输出帧的旁路记录器。frames.jsonl 逐行追加，
+/// 写失败仅标记 truncated 并停录，绝不影响会话本身；输入永不落盘。
+pub struct Recorder {
+    dir: PathBuf,
+    out: Mutex<Option<std::fs::File>>,
+    seq: AtomicU64,
+    truncated: AtomicBool,
+    stopped: AtomicBool,
+    start: Instant,
+}
+
+impl Recorder {
+    fn open(home: &Path, id: &str) -> Result<Arc<Self>> {
+        let dir = home.join("recordings").join(id);
+        std::fs::create_dir_all(&dir).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
+        let file =
+            std::fs::File::create(dir.join("frames.jsonl")).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
+        Ok(Arc::new(Self {
+            dir,
+            out: Mutex::new(Some(file)),
+            seq: AtomicU64::new(0),
+            truncated: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            start: Instant::now(),
+        }))
+    }
+    /// 输出帧：{seq,t_ms,data_b64}，t_ms 自录制起点计。
+    fn frame(&self, data: &[u8]) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let t_ms = self.start.elapsed().as_millis() as u64;
+        let line = json!({"seq":seq,"t_ms":t_ms,"data_b64":BASE64.encode(data)}).to_string();
+        let mut out = self.out.lock().unwrap();
+        match out.as_mut() {
+            Some(file) => {
+                if writeln!(file, "{line}").is_err() {
+                    self.truncated.store(true, Ordering::Release);
+                    *out = None;
+                }
+            }
+            None => self.truncated.store(true, Ordering::Release),
+        }
+    }
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.out.lock().unwrap().take();
+    }
+    fn frames(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+    fn truncated(&self) -> bool {
+        self.truncated.load(Ordering::Acquire)
+    }
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
 pub struct Session {
     pub id: String,
     pub host: String,
     kind: &'static str,
     title: String,
     created: u64,
+    recording: Option<Arc<Recorder>>,
     pub control: Control,
     participants: BTreeSet<String>,
     note: String,
@@ -204,6 +277,7 @@ impl Session {
             private: false,
             display: Arc::new(Display::new(cols, rows)),
             writer: None,
+            recording: None,
             demo_stage: 0,
             trail: vec![],
             parent: parent.map(str::to_owned),
@@ -224,6 +298,47 @@ impl Session {
     pub fn ended(&self) -> bool {
         self.display.ended.load(Ordering::Acquire)
     }
+    /// 开录（Q41/Q12）：默认不录；私密会话拒录，已录会话幂等返回。
+    pub fn start_recording(&mut self, home: &Path) -> Result<()> {
+        ensure!(!self.private, "PRIVATE_RECORDING");
+        ensure!(!self.is_demo() && !self.ended(), "FORBIDDEN");
+        if self.recording.is_some() {
+            return Ok(());
+        }
+        let rec = Recorder::open(home, &self.id)?;
+        *self.display.recorder.lock().unwrap() = Some(rec.clone());
+        self.recording = Some(rec);
+        Ok(())
+    }
+    /// 该会话当前是否在录制（engine.rs 的录像管理面据此判断）。
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+    /// 录制中会话的实时 meta（尚未落盘）：recording_read 先于停录也能读到。
+    pub fn recording_meta(&self) -> Value {
+        match &self.recording {
+            Some(rec) => json!({
+                "session_id": self.id, "host_id": self.host, "host_label": self.title,
+                "started": self.created, "ended": 0, "ended_reason": "live",
+                "cols": self.cols, "rows": self.rows,
+                "frames": rec.frames(), "truncated": rec.truncated(),
+            }),
+            None => Value::Null,
+        }
+    }
+    /// 停录并落盘 meta.json；ended_reason 记录停录原因（private/ended/deleted）。
+    pub fn stop_recording(&mut self, reason: &str) {
+        if let Some(rec) = self.recording.take() {
+            rec.stop();
+            let meta = json!({
+                "session_id": self.id, "host_id": self.host, "host_label": self.title,
+                "started": self.created, "ended": unix(), "ended_reason": reason,
+                "cols": self.cols, "rows": self.rows,
+                "frames": rec.frames(), "truncated": rec.truncated(),
+            });
+            let _ = std::fs::write(rec.dir().join("meta.json"), meta.to_string());
+        }
+    }
     pub fn record(&mut self, actor: &str, op: &str) {
         if self.trail.len() >= 40 {
             self.trail.remove(0);
@@ -232,6 +347,9 @@ impl Session {
             .push(json!({"actor":actor,"op":op,"time":unix()}));
     }
     pub fn update(&mut self, now: u64) {
+        if self.recording.is_some() && self.ended() {
+            self.stop_recording("ended");
+        }
         if (self.control.holder().is_some() || self.control.recipient().is_some()) && self.ended() {
             self.control.release();
             self.record("worker", "ended");
@@ -264,6 +382,7 @@ impl Session {
             "controller":ctl.holder(),"recipient":ctl.recipient(),"claimed_by":ctl.claimant(),
             "status":if self.ended(){"ended"}else{"live"},"private":self.private,
             "can_write":actor.write && !self.ended() && ctl.holder()==Some(&actor.id),
+            "recording":self.recording.is_some(),
             "note":self.note,"participants":self.participants,"demo":self.is_demo(),"stage":self.demo_stage,
             "parent":&self.parent,"children":&self.children,"cols":self.cols,"rows":self.rows})
     }
@@ -372,6 +491,8 @@ impl Session {
                 self.private = true;
                 self.participants.clear();
                 self.note.clear();
+                // 录制中的会话切私密：立即停录并标注原因，之后输出不再入帧。
+                self.stop_recording("private");
             }
             "input" | "resize" | "heartbeat" | "close" => {
                 checked(self.control.check(who, epoch, now))?;

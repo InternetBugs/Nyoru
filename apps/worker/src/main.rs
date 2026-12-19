@@ -123,7 +123,7 @@ fn safe_error(e: anyhow::Error) -> Value {
     };
     let message = match code {
         "FORBIDDEN" => "当前身份没有权限，或授权已失效",
-        "NOT_FOUND" => "找不到该记录",
+        "NOT_FOUND" => "找不到该记录或路径",
         "SNIPPET_NOT_FOUND" => "命令片段不存在或已被删除",
         "INVALID_ARGUMENT" => "请检查输入和必填字段",
         "DUPLICATE_ID" => "标识已存在，请换一个新名称",
@@ -131,6 +131,8 @@ fn safe_error(e: anyhow::Error) -> Value {
         "STALE_CONTROL" => "控制权已变化，请刷新终端",
         "ALREADY_CLAIMED" => "任务已被其他实例领取",
         "SNAPSHOT_REQUIRED" => "请读取当前终端并核对最新画面",
+        "PRIVATE_RECORDING" => "私密会话不可录制。",
+        "RECORD_FAILED" => "无法创建录像存储，会话本身不受影响。",
         "RECIPIENT_DENIED" => "接收者缺少此主机或身份的授权",
         "REQUEST_CONFLICT" => "同一请求编号不能用于不同操作",
         "RESULT_UNKNOWN" => "结果未知，请核对现场，不要自动重试",
@@ -152,10 +154,14 @@ fn safe_error(e: anyhow::Error) -> Value {
         "SFTP_TOO_LARGE" => "文件超出大小限制",
         "SFTP_FILE_EXISTS" => "远程文件已存在，未覆盖",
         "SFTP_CONFLICT" => "远程文件已被并发修改，保存被拒绝。请读取最新版本后再写入",
+        "FILE_TOO_LARGE" => "文件超出 2 MiB 传输上限",
+        "NOT_EMPTY" => "目录不为空，不能删除。请先移除其中的内容",
         "DEMO_ONLY" => "隔离演示不连接真实主机",
         "PRIVATE" => "私密终端不可分享，请另开一个会话",
         "ENDED" => "连接已结束，请新建终端",
         "LIMIT_REACHED" => "已达到本地资源上限，请先关闭不用的会话",
+        "JUMP_CYCLE" => "跳板链存在循环或自指，无法建立连接",
+        "FORWARD_BIND_FAILED" => "无法创建本地转发端口",
         "HOST_BUSY" => "此主机仍有活跃终端",
         "WORKSPACE_BUSY" => "仍有活跃连接或操作，请先结束后再退出",
         "PEER_UNPAIRED" => "请先与另一台设备配对",
@@ -192,6 +198,7 @@ async fn main() -> Result<()> {
         snippets::Snippets::open(&home)?,
         args.demo,
         device,
+        home.clone(),
     )));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
@@ -210,7 +217,7 @@ async fn main() -> Result<()> {
             let _slot = permit;
             let Ok(Ok(e)) = timeout(
                 Duration::from_secs(8),
-                receive::<Envelope>(&mut channel, 2 * 1024 * 1024),
+                receive::<Envelope>(&mut channel, 4 * 1024 * 1024),
             )
             .await
             else {
