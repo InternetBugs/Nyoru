@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useState} from 'react'
-import { Bot, Check, Globe, KeyRound, ListChecks, Plus, Puzzle, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowRight, Bot, Check, Globe, KeyRound, ListChecks, Plus, Puzzle, ShieldCheck, Trash2 } from 'lucide-react'
 import {alive, describe, Fault, timeOf, who, type Activity, type Extension, type ExtensionAdd, type ExtensionList, type Host, type Memory, type Session} from './api'
 import {RecoverySection} from './Recovery'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
@@ -28,7 +28,7 @@ function approvalFault(e:unknown,t:Shared['t']){
 }
 export function Access(p:Shared) {
   const {me,call,agents,hosts,refresh,close,t}=p
-  const [tab,show]=useState<'agents'|'grant'|'web'>(me.demo?'web':'agents')
+  const [tab,show]=useState<'agents'|'grant'|'web'>('agents')
   const [issued,set]=useState<Issued>()
   const [confirm,choose]=useState('')
   const [mode,selectMode]=useState('observe')
@@ -40,7 +40,7 @@ export function Access(p:Shared) {
   const loadPending=useCallback(async()=>{setPending((await call<{items:Pending[]}>('approval_list')).items)},[call])
   // 审批队列只在面板打开期间轮询，关闭（卸载）即停；错误静默，下个周期重试。
   useEffect(()=>{
-    if(!me.owner||me.demo)return
+    if(!me.owner)return
     let stop=false,timer=0
     const loop=async()=>{
       if(stop)return
@@ -49,8 +49,8 @@ export function Access(p:Shared) {
     }
     void loop()
     return ()=>{stop=true;window.clearTimeout(timer)}
-  },[me.owner,me.demo,loadPending])
-  const approvable=me.owner&&!me.demo&&(pending.length>0||agents.some(a=>a.mode==='approve'))
+  },[me.owner,loadPending])
+  const approvable=me.owner&&(pending.length>0||agents.some(a=>a.mode==='approve'))
   async function decide(id:string,decision:'approve'|'deny'){
     setNotice('')
     try{await call('approval_decide',{request_id:id,decision})}
@@ -89,7 +89,7 @@ export function Access(p:Shared) {
           </div>})}
           {notice&&<p className="error" role="alert">{notice}</p>}
         </div>}
-        {!me.demo&&<div className="segments"><button aria-pressed={tab!=='web'} onClick={()=>show('agents')}><Bot/>Agent</button><button aria-pressed={tab==='web'} onClick={()=>show('web')}><Globe/>Web</button></div>}
+        <div className="segments"><button aria-pressed={tab!=='web'} onClick={()=>show('agents')}><Bot/>Agent</button><button aria-pressed={tab==='web'} onClick={()=>show('web')}><Globe/>Web</button></div>
         {tab==='grant'?<form className="stack" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);void run(()=>issue(data))}}>
           <div className="fields"><label>{t('实例 ID','Instance ID')}<input autoFocus name="id" required pattern="[A-Za-z0-9_.\-]+" maxLength={96} placeholder="codex-local"/></label><label>{t('显示名','Display name')}<input name="label" maxLength={68} placeholder="Codex"/></label></div>
           <div className="fields"><label>{t('权限','Permission')}<select value={mode} onChange={e=>selectMode(e.target.value)}><option value="observe">{t('只读','Read only')}</option><option value="operate">{t('操作终端','Operate')}</option></select></label>
@@ -109,8 +109,8 @@ export function Access(p:Shared) {
           <div className="items">{list.map(a=><div className="item" key={a.id}><div className="grow"><b>{a.label}</b><small>{a.id} · {a.mode} · {alive(a)?new Date(a.expires*1000).toLocaleString():a.revoked?t('已撤销','Revoked'):t('已过期','Expired')}</small>
             {a.mode!=='browser'&&<small>{a.host_ids.map(id=>hosts.find(h=>h.id===id)?.name||'—').join(' / ')}</small>}</div>
             {alive(a)&&(confirm===a.id?<button className="danger" disabled={busy} onClick={()=>run(async()=>{await call('revoke',{id:a.id});choose('');await refresh()})}>{t('确认撤销','Revoke')}</button>:<IconButton icon={Trash2} label={t('撤销','Revoke')} onClick={()=>choose(a.id)}/>)}</div>)}</div>
-          {tab==='agents'&&!me.demo&&me.owner&&<Extensions call={call} t={t} refresh={refresh}/>}
-          {tab==='agents'&&!me.demo&&<RecoverySection call={call} t={t} me={me}/>}
+          {tab==='agents'&&me.owner&&<Extensions call={call} t={t} refresh={refresh}/>}
+          {tab==='agents'&&<RecoverySection call={call} t={t} me={me}/>}
         </>}
       </>}
       {busy&&<Spin/>}{error}
@@ -210,23 +210,36 @@ export function History({call,t,close,me}:Shared){
 }
 
 export function Share({call,t,close,me,agents,refresh,s,handoff}:Shared&{s:Session;handoff:boolean}){
-  const [to,choose]=useState(''), [note,edit]=useState('')
+  const [to,choose]=useState(''), [note,edit]=useState(''), [stage,setStage]=useState<'compose'|'review'>('compose'), [notice,setNotice]=useState('')
   const {busy,run,error}=useRun(t)
   const eligible=agents.filter(a=>alive(a)&&a.host_ids.includes(s.host_id)&&(!handoff||a.mode==='operate'))
+  const target=to.trim()
+  const recipient=eligible.find(a=>a.id===target)
   const doIt=async(op:string,id:string)=>{
     await call(op,{session_id:s.session_id,epoch:s.epoch,to:id,note:handoff?note.trim():undefined})
-    close();await refresh()
+    if(handoff){close();await refresh().catch(()=>{});return}
+    await refresh()
+    setNotice(op==='share'?t('已邀请旁观者。','Viewer invited.'):t('已移除旁观者。','Viewer removed.'))
   }
   return <Dialog title={handoff?t('交接终端','Hand off terminal'):t('管理旁观者','Session viewers')} t={t} close={close}>
-    <div className="stack"><p>{handoff?t('发送后你会立即停止控制，接手者需要先领取并查看终端。','Sending releases control immediately. The recipient must claim and read the screen before accepting.'):t('受邀实例可以看到当前画面和可用的终端历史。','Invitees can see the current screen and available terminal history.')}</p>
+    <div className="stack"><p>{handoff?t('交接会立即释放当前输入权。接收者需要先领取并读取最新画面，确认后才可以输入。','A handoff releases your input control immediately. The recipient must claim the session, read the latest screen, and accept before typing.'):t('受邀实例可以看到当前画面和可用的终端历史。输入权仍由当前控制者持有。','Invited instances can see the current screen and available terminal history. Input remains with the current controller.')}</p>
       {handoff?<>
-        <label>{t('接收实例','Recipient')}{me.local?<select value={to} onChange={e=>choose(e.target.value)}><option value="">{t('请选择已授权实例','Choose a granted instance')}</option>{eligible.map(a=><option key={a.id} value={a.id}>{a.label} · {a.id}</option>)}</select>:
-          <input placeholder={me.owner?'codex':'owner'} value={to} onChange={e=>choose(e.target.value)}/>}</label>
-        {me.local&&!eligible.length&&<small>{t('请先在访问与授权中授予该主机的操作权限。','Grant operating permissions for this host in Access first.')}</small>}
-        <label>{t('交接说明','Handoff note')}<textarea rows={4} maxLength={650} value={note} onChange={e=>edit(e.target.value)} placeholder={t('已完成什么，下一步要做什么？请勿填写凭据。','What is done and what comes next? Leave out secrets.')}/></label>
-        <footer><button onClick={close}>{t('取消','Cancel')}</button><button className="primary" disabled={!note.trim()||!to.trim()||busy} onClick={()=>run(()=>doIt('handoff',to.trim()))}>{t('发送交接','Send handoff')}</button></footer>
+        {stage==='compose'?<>
+          <div className="handoff-summary"><div><small>{t('当前会话','Current session')}</small><b>{s.name}</b></div><div><small>{t('控制者','Controller')}</small><b>{who(s.controller,t,me.id)}</b></div><div><small>{t('画面序号','Screen sequence')}</small><b>#{s.seq} · {s.epoch}</b></div></div>
+          <label>{t('接收实例','Recipient')}{me.local?<select value={to} onChange={e=>{choose(e.target.value);setNotice('')}}><option value="">{t('请选择已授权实例','Choose a granted instance')}</option>{eligible.map(a=><option key={a.id} value={a.id}>{a.label} · {a.id}</option>)}</select>:
+            <input placeholder={me.owner?'codex':'owner'} value={to} onChange={e=>{choose(e.target.value);setNotice('')}}/>}</label>
+          {recipient&&<small className="handoff-recipient"><ArrowRight/>{recipient.label} · {recipient.mode} · {t('可操作此主机','Can operate this host')}</small>}
+          {me.local&&!eligible.length&&<small>{t('请先在访问与授权中授予该主机的操作权限。','Grant operating permissions for this host in Access first.')}</small>}
+          <label>{t('交接说明','Handoff note')}<textarea rows={4} maxLength={650} value={note} onChange={e=>{edit(e.target.value);setNotice('')}} placeholder={t('已完成什么，下一步要做什么？请勿填写凭据。','What is done and what comes next? Leave out secrets.')}/></label>
+          <footer><button onClick={close}>{t('取消','Cancel')}</button><button className="primary" disabled={!note.trim()||!target||busy} onClick={()=>setStage('review')}>{t('检查交接','Review handoff')}<ArrowRight/></button></footer>
+        </>:<>
+          <div className="handoff-review"><h3>{t('发送前确认','Confirm before sending')}</h3><dl><dt>{t('接收实例','Recipient')}</dt><dd>{recipient?.label||target}</dd><dt>{t('会话','Session')}</dt><dd>{s.name}</dd><dt>{t('交接说明','Handoff note')}</dt><dd className="preserve">{note.trim()}</dd></dl></div>
+          <p className="tip"><ShieldCheck/>{t('发送后当前输入权会立刻失效。结果未知时请先检查会话状态，不要重复发送。','Your input control ends immediately after sending. If the outcome is unknown, check the session before trying again.')}</p>
+          <footer><button onClick={()=>setStage('compose')} disabled={busy}>{t('返回修改','Back')}</button><button className="primary" disabled={busy} onClick={()=>run(()=>doIt('handoff',target))}>{t('确认并发送','Confirm and send')}</button></footer>
+        </>}
       </>:<> {!eligible.length&&<small>{t('没有可用的授权实例。','No eligible grants.')}</small>}
         {eligible.map(a=>{const visible=s.participants.includes(a.id);return <div className="between" key={a.id}><span>{a.label} · {a.id}</span><button disabled={busy||s.controller===a.id||s.recipient===a.id} onClick={()=>run(()=>doIt(visible?'unshare':'share',a.id))}>{visible?t('移除','Remove'):t('邀请旁观','Invite')}</button></div>})}</>}
+      {notice&&<p className="success" role="status">{notice}</p>}
       {error}
     </div>
   </Dialog>

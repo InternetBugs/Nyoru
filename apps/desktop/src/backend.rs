@@ -24,22 +24,15 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 pub struct Backend {
     pub home: PathBuf,
-    demo: bool,
     last_check: Mutex<Option<Instant>>,
 }
 
 impl Backend {
-    pub fn new(base: PathBuf, demo: bool) -> Self {
-        let home = if demo { base.join("demo") } else { base };
+    pub fn new(home: PathBuf) -> Self {
         Self {
             home,
-            demo,
             last_check: Mutex::new(None),
         }
-    }
-
-    pub fn is_demo(&self) -> bool {
-        self.demo
     }
 
     pub async fn rpc(&self, request: Value) -> Result<Value, String> {
@@ -124,9 +117,6 @@ impl Backend {
         {
             use std::os::unix::process::CommandExt as _;
             cmd.process_group(0);
-        }
-        if self.demo {
-            cmd.arg("--demo");
         }
         cmd
     }

@@ -1,10 +1,10 @@
-import { Clipboard, Scroll, Text, View, cleanup, computed, effect, keymap, signal } from "nsh";
+import { Clipboard, Scroll, Text, View, cleanup, computed, createMotion, effect, keymap, signal } from "nsh";
 import { Input, Terminal, type TerminalRef } from "nsh/base";
 import { sessionLabel } from "./model";
 import { fontFamily, fontSize } from "./settings";
 import { type SessionStream, oversized } from "./session-stream";
 import { identity, modal, report, selectSession, selected, session } from "./session-state";
-import { Action, Copy, Note, copyText, fieldClass } from "./ui";
+import { Action, Copy, Note, Reveal, copyText, fieldClass } from "./ui";
 
 const startPaste = "\x1b[200~";
 const endPaste = "\x1b[201~";
@@ -32,7 +32,8 @@ function Find(p: { lines: string[]; close: () => void }) {
     const n = matches().length;
     if (n) index.set((index() + n + delta) % n);
   };
-  return <View class="shrink-0 gap-2 border-b border-[#303650] bg-[#181c32] p-3">
+  const enter = createMotion({ enter: "fadeInDown", duration: 180 });
+  return <View class="shrink-0 gap-2 border-b border-[#303650] bg-[#181c32] p-3" style={enter.style}>
     <View class="flex-row items-center gap-1">
       <Input autoFocus value={query()} class={fieldClass + " flex-1"} placeholder="查找终端历史"
         onChange={e => { index.set(0); query.set(e.value); }} onSubmit={() => step(1)} submitBehavior="submit" />
@@ -214,8 +215,9 @@ export function TerminalPane(p: { stream: SessionStream }) {
   tools.set(s.id, actions);
   cleanup(() => { disposed = true; tools.delete(s.id); });
 
-  return <View testID={"pane-" + s.id} class={"min-w-0 flex-1 overflow-hidden rounded-lg border bg-[#0d1020] " + (active() ? "border-[#615783]" : "border-[#2e3551]")}
-    onPressDown={() => { if (!modal()) selectSession(s.id); }}>
+  const enter = createMotion({ enter: "fadeIn", duration: 160 });
+  return <View testID={"pane-" + s.id} class={"min-w-0 flex-1 overflow-hidden rounded-lg border bg-[#0d1020] motion-safe:transition-colors motion-safe:duration-200 " + (active() ? "border-[#615783]" : "border-[#2e3551]")}
+    style={enter.style} onPressDown={() => { if (!modal()) selectSession(s.id); }}>
     <View class="h-10 shrink-0 flex-row items-center gap-1 px-2">
       <Text class="flex-1 text-xs text-[#bfc5dd]" style={{ numberOfLines: 1 }}>{session(s.id)?.name}</Text>
       <If when={s.gap()}><Text class="text-xs text-[#f1cf87]">较早输出缺失</Text></If>
@@ -227,35 +229,35 @@ export function TerminalPane(p: { stream: SessionStream }) {
         <Action small quiet label="命令栏" selected={editing()} onPress={() => actions.compose()} disabled={!writable()} />
       </If>
     </View>
-    <If when={s.unknown()}><View class="gap-1 bg-[#412736] p-2">
+    <If when={s.unknown()}><Reveal class="gap-1 bg-[#412736] p-2" enter="fadeInDown" duration={160}>
       <Note warning text="写入结果不明，已暂停输入。请核对画面后重新接管。" />
       <View class="flex-row items-center gap-2">
         <Action label="查询结果" small onPress={() => void s.outcome()} />
         <Text class="text-xs text-[#f1cf87]">{s.unknown()?.status === "RECORDED" ? "后台已记录" : s.unknown()?.status}</Text>
       </View>
-    </View></If>
-    <If when={!!s.notice()}><View class="flex-row items-center gap-2 p-2"><Note warning text={s.notice()} />
-      <Action small label="重新同步" onPress={() => void s.read(true)} /></View></If>
+    </Reveal></If>
+    <If when={!!s.notice()}><Reveal class="flex-row items-center gap-2 p-2" enter="fadeInDown" duration={160}><Note warning text={s.notice()} />
+      <Action small label="重新同步" onPress={() => void s.read(true)} /></Reveal></If>
     <If when={!!history()}><Find lines={history()!} close={() => history.set(null)} /></If>
     <View class="min-h-0 flex-1 px-2" selectable onSelectionChange={e => selection.set(e.text)}>
       <Terminal ref={node => ref.set(node)} class="flex-1" testID={"tty-" + s.id} accessibilityLabel="终端"
         fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} palette={palette} scrollback={10000}
         readOnly={!acceptingKeys()} sendComposing={false} onData={e => receive(e.data)} onResize={e => size.set(e)} />
     </View>
-    <If when={editing()}><View class="flex-row items-center gap-2 bg-[#151930] p-2">
+    <If when={editing()}><Reveal class="flex-row items-center gap-2 bg-[#151930] p-2" enter="fadeInUp" duration={160}>
       <Input autoFocus autoCorrect={false} multiline value={draft()} class={fieldClass + " h-14 flex-1"}
         placeholder="输入命令，按 Enter 发送" onChange={e => draft.set(e.value)} onCompositionChange={e => { composing = e.composing; }}
         pasteMaxSize={0} onSubmit={submit} submitBehavior="submit" disabled={!writable()} />
       <Action label="发送" accent onPress={submit} disabled={!writable() || !draft()} />
-    </View></If>
-    <If when={preview()}><View class="gap-2 bg-[#25233c] p-3">
+    </Reveal></If>
+    <If when={preview()}><Reveal class="gap-2 bg-[#25233c] p-3" enter="fadeInUp" duration={160}>
       <Note warning text="多行内容可能立即执行，请核对后再发送。" />
       <Scroll class="h-24"><View selectable><Text class="text-sm text-[#f2f3ff]">{preview()?.data.replace(/\x1b\[20[01]~/g, "").replace(/\r/g, "\n")}</Text></View></Scroll>
       <View class="flex-row justify-end gap-2">
         <Action small label="取消" onPress={() => preview.set(null)} />
         <Action small accent label="确认发送" onPress={confirm} />
       </View>
-    </View></If>
+    </Reveal></If>
     <View class="h-7 shrink-0 flex-row items-center gap-2 px-3">
       <Text class="flex-1 text-xs text-[#a7aec8]" style={{ numberOfLines: 1 }}>{message() || (s.ready() && s.frame() ? sessionLabel(s.frame()!, identity() ?? undefined) : "等待画面")}</Text>
       <Text class="text-xs text-[#828ba9]">{s.frame() ? "序列 " + s.frame()!.seq : ""}</Text>

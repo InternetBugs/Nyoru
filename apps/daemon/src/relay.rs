@@ -27,7 +27,7 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub async fn connect(home: PathBuf, demo: bool) -> Result<Self> {
+    pub async fn connect(home: PathBuf) -> Result<Self> {
         let relay = Self {
             worker: secret_file(&home, "worker.token", false)
                 .context("Start nyoru-worker first")?,
@@ -46,10 +46,6 @@ impl Relay {
         ensure!(
             check["ok"] == true,
             "Could not authenticate to the running Worker"
-        );
-        ensure!(
-            check["data"]["demo"].as_bool() == Some(demo),
-            "Worker mode mismatch. Check --data-dir and --demo"
         );
         Ok(relay)
     }

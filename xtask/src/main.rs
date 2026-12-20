@@ -14,9 +14,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-const USAGE: &str = "cargo xtask doctor | web | desktop [--build-only] | demo | server [--smoke]
-              check <web|api|desktop|a02|b02|b10|restore|Rust 包名>";
-const DESKTOP: &str = "apps/desktop/Cargo.toml";
+const USAGE: &str = "cargo xtask doctor | web | desktop [--build-only] | server [--smoke]
+              check <web|api|nsh|desktop|a02|b02|b10|restore|Rust 包名>";
 
 fn run(cmd: &mut Command) -> Result<()> {
     let name = cmd.get_program().to_string_lossy().into_owned();
@@ -57,6 +56,17 @@ fn binary(name: &str) -> PathBuf {
     Path::new("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
+fn nsh() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        let installed = PathBuf::from(local).join("nsh/bin/nsh.exe");
+        if installed.is_file() {
+            return installed;
+        }
+    }
+    PathBuf::from("nsh")
+}
+
 fn fixture_python() -> PathBuf {
     env::var_os("NYORU_TEST_PYTHON")
         .map(PathBuf::from)
@@ -73,12 +83,7 @@ fn check(scope: &str) -> Result<()> {
     match scope {
         "web" => pnpm("check:web"),
         "api" => pnpm("check:api"),
-        "desktop" => {
-            if !Path::new("apps/web/dist/index.html").is_file() {
-                pnpm("build:web")?;
-            }
-            run(Command::new("cargo").args(["test", "--locked", "--manifest-path", DESKTOP]))
-        }
+        "nsh" | "desktop" => run(Command::new(nsh()).args(["check", "apps/client"])),
         "a02" | "b02" | "b10" | "restore" => {
             let python = fixture_python();
             ensure!(
@@ -105,33 +110,19 @@ fn check(scope: &str) -> Result<()> {
     }
 }
 
-fn desktop(root: &Path, demo: bool, build_only: bool) -> Result<()> {
-    pnpm("build:web")?;
+fn desktop(root: &Path, build_only: bool) -> Result<()> {
     backend()?;
-    // The standalone Tauri crate looks for both services beside its executable.
-    run(Command::new("cargo")
-        .env(
-            "CARGO_TARGET_DIR",
-            env::current_dir()?.join("apps/desktop/target"),
-        )
-        .args(["build", "--locked", "--manifest-path", DESKTOP]))?;
-    let exe = binary("nyoru-desktop");
-    fs::copy(Path::new("apps/desktop").join(&exe), &exe)?;
+    let client = nsh();
     if build_only {
-        return Ok(());
+        return run(Command::new(client).args(["build", "apps/client"]));
     }
-    let home = root.join("desktop");
-    let runtime = if demo {
-        home.join("demo")
-    } else {
-        home.clone()
-    };
-    private_dir(&runtime)?;
-    let mut cmd = Command::new(exe);
-    cmd.env("NYORU_HOME", home).env_remove("NYORU_TOKEN");
-    if demo {
-        cmd.arg("--demo");
-    }
+    let home = root.join("desktop-nsh");
+    private_dir(&home)?;
+    let mut cmd = Command::new(client);
+    cmd.args(["run", "apps/client", "--target", env::consts::OS])
+        .env("NYORU_HOME", home)
+        .env("NYORU_SERVICE_DIR", env::current_dir()?.join("target/debug"))
+        .env_remove("NYORU_TOKEN");
     run(&mut cmd)
 }
 
@@ -162,7 +153,7 @@ async fn server(home: &Path, smoke: bool) -> Result<()> {
             ensure!(daemon.try_wait()?.is_none(), "Daemon 启动失败");
             if let Ok(reply) = call(home, &token, json!({"op":"whoami"})).await {
                 ensure!(
-                    reply["data"]["local"] == true && reply["data"]["demo"] == false,
+                    reply["data"]["local"] == true,
                     "开发实例身份不匹配"
                 );
                 return Ok::<_, anyhow::Error>(daemon);
@@ -211,9 +202,8 @@ async fn main() -> Result<()> {
         }
         ["check", scope] => check(scope)?,
         ["web"] => pnpm("dev:web")?,
-        ["desktop"] => desktop(&root, false, false)?,
-        ["desktop", "--build-only"] => desktop(&root, false, true)?,
-        ["demo"] => desktop(&root, true, false)?,
+        ["desktop"] => desktop(&root, false)?,
+        ["desktop", "--build-only"] => desktop(&root, true)?,
         ["server"] => server(&root.join("server"), false).await?,
         ["server", "--smoke"] => {
             let home = env::temp_dir().join(format!("nyoru-smoke-{}", uuid::Uuid::new_v4()));

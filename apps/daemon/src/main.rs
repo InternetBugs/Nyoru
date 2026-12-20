@@ -17,10 +17,6 @@ struct Args {
     #[arg(long, env = "NYORU_HOME", hide_env_values = true)]
     data_dir: Option<PathBuf>,
 
-    /// Require a Worker already running in isolated demo mode.
-    #[arg(long)]
-    demo: bool,
-
     /// Enable HTTP on a numeric loopback address, e.g. 127.0.0.1:0.
     #[arg(long, value_parser = loopback, value_name = "IP:PORT")]
     web: Option<SocketAddr>,
@@ -46,7 +42,7 @@ fn loopback(value: &str) -> Result<SocketAddr, &'static str> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let home = args.data_dir.unwrap_or_else(default_home);
-    let relay = Arc::new(relay::Relay::connect(home.clone(), args.demo).await?);
+    let relay = Arc::new(relay::Relay::connect(home.clone()).await?);
     let listener =
         Listener::bind(&home, Service::Daemon).context("Cannot bind local daemon IPC")?;
     let gateway = web::Gateway::new(args.trusted_origin);

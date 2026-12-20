@@ -38,10 +38,4 @@ Nyoru（ニョル）是夜里守着终端的猫。品牌名统一写作 Nyoru，
 | Q105 | 可调整侧栏与工作区，精简层级，明暗跟随系统。支持不同密度、字体回退和隐藏辅助面板的专注模式。 |
 | Q130 | 桌面端取消系统标题栏：应用内顶栏承担拖拽和最小化、最大化、关闭，底部状态栏也可拖拽窗口；浏览器端界面不变。 |
 
-## 交接样稿
-
-打开[离线演示](handoff.html)。标题始终展示当前主机和同一会话 ID。终端保留上下文，操作区说明下一步。右侧只保留交接步骤和输入验证。窄屏按阅读顺序排列。控制者用文字表示，键盘焦点始终可见。
-
-演示用固定问题代替真实命令，单独展示接管、回答、交接、快照确认和接手后的输入。真实项目还需验证断线、迟到输入和隐私隔离，见[验收单](acceptance.md)。
-
 参考 [OpenSSH 配置语义](https://man.openbsd.org/ssh_config.5)、[Windows Terminal 按键](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions) 和 [WinSCP 文件替换行为](https://winscp.net/eng/docs/resume)。

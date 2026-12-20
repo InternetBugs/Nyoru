@@ -1,11 +1,11 @@
 export type Rpc = <T = unknown>(op: string, args?: Record<string, unknown>) => Promise<T>
-export type Identity = { id: string; owner: boolean; local: boolean; demo: boolean; role: 'owner'|'operate'|'observe'; version: string }
+export type Identity = { id: string; owner: boolean; local: boolean; role: 'owner'|'operate'|'observe'; version: string }
 export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; keychain?:boolean; unlocked:boolean; jump?:string[] }
 export type Agent = { id:string; label:string; mode:'browser'|'operate'|'observe'|'approve'; host_ids:string[]; expires:number; revoked:boolean }
 export type Session = {
   session_id:string; task_id:string; host_id:string; name:string; epoch:number; seq:number; created:number;
   controller:string|null; recipient:string|null; claimed_by:string|null; status:'live'|'ended'; private:boolean;
-  can_write:boolean; note:string; participants:string[]; demo:boolean; stage:number
+  can_write:boolean; note:string; participants:string[]
 }
 export type Activity = {actor:string; op:string; time:number; target?:string}
 export type Frame = Session & {events:Activity[]; screen:string; ansi:string; cols:number; rows:number; reset:boolean; gap:boolean; alt:boolean}

@@ -47,7 +47,7 @@ async def start(node):
             check(node.daemon.returncode is None, "Daemon stopped during startup")
             await asyncio.sleep(0.04)
     who = await local(node, "whoami")
-    check(who["owner"] and who["local"] and not who["demo"], "unexpected local identity")
+    check(who["owner"] and who["local"], "unexpected local identity")
 
 
 def refused_port():

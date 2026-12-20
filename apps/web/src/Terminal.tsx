@@ -38,20 +38,21 @@ function errorCode(error: unknown) {
 }
 
 function controller(s: Session) {
-  return !s.demo && s.status === 'live' && s.can_write && !!s.controller
+  return s.status === 'live' && s.can_write && !!s.controller
 }
 
 // A single lifetime owns xterm, its read cursor, and the queue for this viewing instance.
 function mountTerminal(
   host: HTMLDivElement, props: () => Props, setNotice: (n: Notice) => void,
   setPreview: (p: Preview | null) => void, setMatches: (label: string) => void,
-  setMissingHistory: (missing: boolean) => void,
+  setMissingHistory: (missing: boolean) => void, setFollowOutput: (follow: boolean) => void,
 ) {
-  const { session_id, demo } = props().session
+  const { session_id } = props().session
   const term = new Terminal({
-    cols: demo ? 76 : 120, rows: demo ? 23 : 40,
+    cols: 120, rows: 40,
     fontFamily: '"Cascadia Mono", Consolas, "Liberation Mono", monospace',
-    fontSize: 14, lineHeight: 1.23, scrollback: 10_000, cursorBlink: false,
+    fontSize: 14, lineHeight: 1.23, scrollback: 10_000, cursorBlink: true,
+    cursorStyle: 'bar', cursorInactiveStyle: 'outline',
     disableStdin: true, allowProposedApi: true, logLevel: 'off',
     theme: {
       background: '#10121c', foreground: '#edf0ff', cursor: '#c1b2ff', cursorAccent: '#10121c',
@@ -90,13 +91,17 @@ function mountTerminal(
   let zoomHold = 0
   let queue: Action[] = []
   let highestEpoch = props().session.epoch
+  let followOutput = true
 
   function writable() {
     return !disposed && !!lease && !browserOffline && props().enabled && !preview
   }
 
   function syncInput() {
-    term.options.disableStdin = !writable()
+    const canInput = writable()
+    term.options.disableStdin = !canInput
+    term.options.cursorBlink = canInput
+    term.options.cursorStyle = canInput ? 'bar' : 'underline'
   }
 
   // Invalidate queued actions and clipboard promises together, including on a
@@ -191,11 +196,6 @@ function mountTerminal(
   function layout() {
     window.clearTimeout(resizeTimer)
     if (!host.clientHeight || !host.clientWidth) return
-    if (demo) {
-      const size = Math.floor(Math.min((host.clientWidth - 14) / (76 * .61), host.clientHeight / (23 * 1.5)))
-      term.options.fontSize = Math.max(12, Math.min(18, size))
-      return
-    }
     if (!props().sync) return
     if (!writable()) return
     resizeTimer = window.setTimeout(() => {
@@ -268,6 +268,7 @@ function mountTerminal(
       if (term.cols !== frame.cols || term.rows !== frame.rows) term.resize(frame.cols, frame.rows)
       if (frame.reset) term.reset()
       if (frame.ansi) await new Promise<void>(resolve => term.write(frame.ansi, resolve))
+      if (followOutput) term.scrollToBottom()
       if (disposed) return
       after = frame.seq
       if (generation !== rendering || frame.epoch < highestEpoch) return
@@ -277,7 +278,7 @@ function mountTerminal(
       if (frozen !== undefined && frame.epoch > frozen) frozen = undefined
       setNotice(frozen === undefined ? null : 'unknown')
       const current = props().session
-      if (!demo && !lease && frozen === undefined && controller(frame) &&
+      if (!lease && frozen === undefined && controller(frame) &&
           (frame.epoch > current.epoch || (controller(current) && current.controller === frame.controller))) {
         lease = { epoch: frame.epoch, controller: frame.controller }
         syncInput()
@@ -328,6 +329,13 @@ function mountTerminal(
     if (writable()) paste(event.clipboardData?.getData('text/plain') ?? '')
   }
   host.addEventListener('paste', nativePaste, true)
+  const scroll = term.onScroll(position => {
+    const bottom = term.buffer.active.baseY
+    const following = position >= Math.max(0, bottom - 1)
+    if (following === followOutput) return
+    followOutput = following
+    setFollowOutput(!following)
+  })
   // Ctrl+wheel zooms this pane locally; the remote grid size never changes (Q69).
   const zoomed = (event: WheelEvent) => {
     if (!event.ctrlKey) return
@@ -339,6 +347,20 @@ function mountTerminal(
   }
   host.addEventListener('wheel', zoomed, { passive: false })
   term.attachCustomKeyEventHandler(event => {
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'c') {
+      if (event.type !== 'keydown') return false
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) {
+        const selected = term.getSelection()
+        if (selected && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(selected).catch(error => {
+            if (!disposed) props().onError(error)
+          })
+        }
+      }
+      return false
+    }
     if (!event.ctrlKey || !event.shiftKey || event.key.toLowerCase() !== 'v') return true
     if (event.type !== 'keydown') return false
     if (!navigator.clipboard?.readText) return false // allow the native paste event
@@ -365,6 +387,11 @@ function mountTerminal(
   schedule(0)
   return {
     term, find,
+    scrollToBottom() {
+      followOutput = true
+      setFollowOutput(false)
+      term.scrollToBottom()
+    },
     update() {
       const { session, enabled } = props()
       highestEpoch = Math.max(highestEpoch, session.epoch)
@@ -397,6 +424,7 @@ function mountTerminal(
       document.removeEventListener('visibilitychange', refresh)
       host.removeEventListener('paste', nativePaste, true)
       host.removeEventListener('wheel', zoomed)
+      scroll.dispose()
       term.dispose()
     },
   }
@@ -412,13 +440,14 @@ export function TerminalPane(props: Props) {
   const [notice, setNotice] = useState<Notice>(null)
   const [missingHistory, setMissingHistory] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [showFollow, setShowFollow] = useState(false)
   const [matches, setMatches] = useState('')
   const [query, setQuery] = useState('')
   const t = (zh: string, english: string) => en ? english : zh
 
   useLayoutEffect(() => { latest.current = props })
   useLayoutEffect(() => {
-    const view = mountTerminal(host.current!, () => latest.current, setNotice, setPreview, setMatches, setMissingHistory)
+    const view = mountTerminal(host.current!, () => latest.current, setNotice, setPreview, setMatches, setMissingHistory, setShowFollow)
     runtime.current = view
     return () => {
       runtime.current = null
@@ -468,6 +497,9 @@ export function TerminalPane(props: Props) {
     onHideSearch()
   }}>
     <div className="term-host" ref={host} />
+    {showFollow && <button type="button" className="term-follow" onClick={() => runtime.current?.scrollToBottom()}>
+      <ArrowDown size={15}/>{t('回到底部','Follow output')}
+    </button>}
     {search && <div className="term-find" role="search" aria-label={t('查找终端内容', 'Find in terminal')}>
       <Search size={16} aria-hidden />
       <input ref={searchBox} aria-label={t('查找', 'Find')} placeholder={t('在终端中查找', 'Find in terminal')}

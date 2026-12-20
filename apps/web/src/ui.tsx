@@ -36,7 +36,7 @@ export function useRun(t:Text) {
   return {busy,run,error:error?<p className="error" role="alert">{error}</p>:null}
 }
 export function eventName(op:Activity['op'],t:Text) {
-  const names:Record<string,string>={open:'新建终端',handoff:'发起交接',takeover:'接管终端',claim:'领取任务',accept:'接手终端',share:'邀请旁观',unshare:'移除成员',private:'切为私密',expired:'控制权到期',revoked:'权限失效',ended:'终端已结束',close:'断开连接',grant:'添加授权',revoke:'撤销访问',add_host:'保存主机',unlock:'解锁凭据',lock:'锁定凭据',remember:'写入维护笔记',approve_memory:'确认笔记',web_login:'签发网页凭证',demo:'启动演示',dismiss:'清理会话',exec:'单次执行',forget_host:'移除主机',shutdown:'关闭后台'}
+  const names:Record<string,string>={open:'新建终端',handoff:'发起交接',takeover:'接管终端',claim:'领取任务',accept:'接手终端',share:'邀请旁观',unshare:'移除成员',private:'切为私密',expired:'控制权到期',revoked:'权限失效',ended:'终端已结束',close:'断开连接',grant:'添加授权',revoke:'撤销访问',add_host:'保存主机',unlock:'解锁凭据',lock:'锁定凭据',remember:'写入维护笔记',approve_memory:'确认笔记',web_login:'签发网页凭证',dismiss:'清理会话',exec:'单次执行',forget_host:'移除主机',shutdown:'关闭后台'}
   return t(names[op]||op,op.replaceAll('_',' '))
 }
 export type ConfirmAction={title:string;body:string;ok:string;danger?:boolean;action:()=>Promise<void>}

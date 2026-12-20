@@ -362,7 +362,7 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
 
 export function Pairing(p: PairingProps) {
   const { call, close, refresh, me, t } = p
-  const permitted = me.local && me.owner && !me.demo
+  const permitted = me.local && me.owner
   const [info, setInfo] = useState<Info>()
   const [confirm, setConfirm] = useState(false)
   const [pollFailed, setPollFailed] = useState(false)
@@ -432,7 +432,7 @@ export function Pairing(p: PairingProps) {
   const controls = { t, busy, run, call, update, hosts: p.hosts }
   return <Dialog t={t} close={() => !busy && close()} title={t('设备配对', 'Pair devices')}>
     <div className="stack pair-pane">
-      {!permitted ? <p>{t('请在非演示工作区使用本机所有者身份配对。', 'Pair as the local owner outside demo mode.')}</p> : <>
+      {!permitted ? <p>{t('请在本机所有者工作区使用设备配对。', 'Pair as the local owner on the execution device.')}</p> : <>
         <div className="pair-line">
           <b className={info?.paired ? 'mint' : ''}>{info?.paired ? t('本机已配对', 'Paired locally') :
             info?.initialized ? t('交换并核对邀请', 'Exchange and verify invitations') : t('手动配对', 'Manual pairing')}</b>

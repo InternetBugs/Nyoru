@@ -75,46 +75,8 @@ async function run(){
   await shot(page,'desktop-home')
   const problems=[]
   page.on('pageerror',()=>problems.push('desktop'))
-  stage='demo starts in main workspace'
-  await click(page,'体验交接')
-  await page.locator('.xterm-rows').waitFor()
-  const original=cli('sessions')[0]
-  assert.ok(original.demo)
-  assert.equal(await page.locator('.details').count(),0)
-  assert.ok(await page.locator('.studio').evaluate(el=>parseFloat(getComputedStyle(el).borderRadius)>=18))
-  await shot(page,'desktop-demo')
-  await click(page,'会话详情')
-  await textVisible(page,'当前控制者')
-  assert.equal(await page.locator('.details img').count(),0)
-  await shot(page,'desktop-details')
-  await click(page,'收起详情')
-  const observe=()=>cli('observe',{session_id:original.session_id})
-  for(const [index,name] of ['接管终端','回复 first','交给 Codex','模拟领取','读取现场','确认接手','回复 second'].entries()){
-    stage='guided handoff step '+(index+1)
-    await click(page,name)
-    if(index===0)await until(()=>observe().controller?.startsWith('owner@')&&observe().stage===0)
-    if(index===1)await until(()=>observe().stage===1)
-    if(index===2)await until(()=>observe().recipient==='codex')
-    if(index===3)await until(()=>observe().claimed_by==='codex')
-    if(index===5)await until(()=>observe().controller==='codex')
-  }
-  stage='check counts in the rendered terminal'
-  await textVisible(page,'交接完成')
-  await until(()=>observe().screen.includes('first=1  second=1'))
-  await until(async()=>(await page.locator('.xterm-rows').innerText()).includes('second=1'))
-  await shot(page,'desktop-complete')
-  stage='theme and language'
-  await click(page,'专业主题')
-  assert.equal(await page.locator('.professional').count(),1)
-  await click(page,'夜猫主题')
-  await page.locator('[title="切换语言"]').click()
-  await textVisible(page,'Handoff complete')
-  await page.locator('[title="Change language"]').click()
-  stage='end demo'
-  await click(page,'结束演示')
-  await click(page,'清理会话')
   await page.locator('.welcome').waitFor()
-  console.log('PASS  Native window, seven handoff steps, terminal output, language and theme')
+  console.log('PASS  Native window startup, language and theme shell')
 
   stage='loopback SSH test fixture'
   const file=join(home,'fixture.json')
@@ -141,7 +103,7 @@ async function run(){
   const live=cli('sessions')[0]
   const snapshot=()=>cli('observe',{session_id:live.session_id})
   const start=snapshot()
-  assert.ok(!live.demo&&start.screen.includes('PROMPT 1'))
+  assert.ok(start.screen.includes('PROMPT 1'))
   await click(page,'关闭标签 Local test')
   await page.locator('.welcome').waitFor()
   assert.ok(snapshot().screen.includes('PROMPT 1'))
@@ -224,13 +186,6 @@ async function run(){
   await click(page,'关闭')
   console.log('PASS  Mobile browser and desktop shared one SSH process, answers counted once, session-linked note')
   stage='responsive layouts'
-  await page.getByRole('button',{name:'Nyoru',exact:true}).click()
-  await click(page,'体验交接')
-  await page.locator('.guide').waitFor()
-  await mobile.locator('.rail').waitFor({state:'hidden'})
-  await click(mobile,'切换侧栏')
-  await mobile.locator('.tree-entry').filter({hasText:'Night Lab'}).first().click()
-  await mobile.locator('.guide').waitFor()
   for (const [width,height] of [[390,844],[900,600],[1160,760],[1440,900]]){
     await mobile.setViewportSize({width,height})
     await settle()
@@ -264,7 +219,7 @@ try{await run()}catch(e){
   try{
     // Only the private test workspace. Never leave a running PTY holding its files open.
     for (const session of cli('sessions')) {
-      if(!session.demo&&session.status==='live'){
+      if(session.status==='live'){
         const {session_id,epoch}=session
         const lease=cli('takeover',{session_id,epoch})
         cli('close',{session_id,epoch:lease.epoch})

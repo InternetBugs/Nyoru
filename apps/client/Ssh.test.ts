@@ -88,5 +88,5 @@ test("reconnects through a unique saved profile, ignoring old local tabs", async
   expect(requests.find(r => r.op === "open")?.host_id).toBe("dev");
   expect(requests.some(r => r.session_id === "legacy" || r.op === "probe")).toBe(false);
   await app.keyboard.press("ctrl+shift+t");
-  expect(app.count("text:新建 SSH 连接")).toBe(1);
+  expect(app.count("role:button[新建 SSH 连接]")).toBe(1);
 });

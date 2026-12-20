@@ -257,7 +257,7 @@ async def exercise(w, child, target, other, addr):
         return await local(w, "peer_rpc", addr=addr, request=body)
 
     who = await rpc(remote, "whoami")
-    check(who["id"] == AGENT and who["role"] == "operate" and not who["demo"]
+    check(who["id"] == AGENT and who["role"] == "operate"
           and not who["owner"] and not who["local"], "unexpected remote authority")
     hosts = await rpc(remote, "hosts")
     check([h["id"] for h in hosts] == [target] and hosts[0]["unlocked"],

@@ -8,9 +8,8 @@ use std::sync::LazyLock;
 use tauri::{WebviewWindowBuilder, webview::NewWindowResponse};
 
 static BACKEND: LazyLock<Backend> = LazyLock::new(|| {
-    let demo = std::env::args_os().skip(1).any(|arg| arg == "--demo");
     let home = std::path::absolute(nyoru_protocol::default_home()).expect("Invalid Nyoru home");
-    Backend::new(home, demo)
+    Backend::new(home)
 });
 
 #[tauri::command]
@@ -33,9 +32,6 @@ fn main() {
                 let _ = BACKEND.ensure_running().await;
             });
             let mut window = app.config().app.windows[0].clone();
-            if BACKEND.is_demo() {
-                window.title.push_str(" · 演示");
-            }
             WebviewWindowBuilder::from_config(app, &window)?
                 // Fixed profile directory: the webview stays isolated from the
                 // platform-shared browser profile state on every OS.

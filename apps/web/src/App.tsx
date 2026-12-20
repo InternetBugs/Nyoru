@@ -1,5 +1,5 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,Bell,BookOpen,ChevronRight,CircleHelp,ClipboardList,Columns2,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type PeerTransport,type Reminder,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
@@ -14,7 +14,7 @@ import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'|'tools'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -146,6 +146,19 @@ function readLayout(id:string){
   }catch{return}
 }
 
+function sessionTarget(session:Session,host?:Host) {
+  if(host?.host)return `${host.username?host.username+'@':''}${host.host}${host.port&&host.port!==22?':'+host.port:''}`
+  return session.name
+}
+
+function sessionLabel(session:Session,t:Text,me:Identity) {
+  if(session.status==='ended')return t('已结束','Ended')
+  if(session.can_write)return t('输入已启用','Input enabled')
+  if(session.claimed_by)return t('等待确认','Waiting for confirmation')
+  if(session.recipient)return t('等待接手','Ready to claim')
+  return t('旁观中','View only')+' · '+who(session.controller,t,me.id)
+}
+
 function WindowControls({t}:{t:Text}) {
   const [maximized,expand]=useState(false)
   useEffect(()=>{
@@ -225,7 +238,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   const [inspector,inspect]=useState(false)
   const [focus,zoom]=useState(false),[search,find]=useState(false),[query,filter]=useState('')
   const [panel,show]=useState<Modal>(),[selected,choose]=useState<Host>(),[confirm,ask]=useState<ConfirmAction>()
-  const [frame,setFrame]=useState<Frame>(),[working,busy]=useState(false)
+  const [frames,setFrames]=useState<Record<string,Frame>>({}),[,setBusy]=useState(false)
   const [split,setSplit]=useState(false),[second,setSecond]=useState(''),[maximized,expand]=useState<'main'|'second'|null>(null)
   const [bindPane,bindTo]=useState<0|1>(0),[paneSearch,findPane]=useState(false)
   const [notify,setNotify]=useState<NotifyPrefs>(loadNotifyPrefs)
@@ -248,11 +261,12 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   },[active,focus,tabs.length])
   const {hosts,agents,sessions}=data
   const current=sessions.find(s=>s.session_id===active)
+  const frame=frames[active]
   const s=frame&&current&&frame.session_id===active&&frame.epoch>=current.epoch&&frame.seq>=current.seq&&frame.status===current.status&&frame.claimed_by===current.claimed_by&&frame.private===current.private?frame:current
   const actualFrame=frame?.session_id===active?frame:undefined
   const host=hosts.find(h=>h.id===s?.host_id)
-  const inbox=sessions.filter(x=>!x.demo&&x.status==='live'&&x.recipient===(me.owner?'owner':me.id))
-  const normal=me.local&&!me.demo
+  const inbox=sessions.filter(x=>x.status==='live'&&x.recipient===(me.owner?'owner':me.id))
+  const normal=me.local
   const refresh=useCallback(async()=>{
     const stamp=++generation.current
     const [hosts,sessions,agents]=await Promise.all([call<Host[]>('hosts'),call<Session[]>('sessions'),me.local?call<Agent[]>('agents'):Promise.resolve([])])
@@ -263,8 +277,9 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       const saved=readLayout(me.id)
       const keep=(id:string)=>sessions.some(x=>x.session_id===id)
       const savedTabs=Array.isArray(saved?.tabs)?(saved.tabs as unknown[]).filter((id):id is string=>typeof id==='string'&&keep(id)):[]
-      if(typeof saved?.active==='string'&&keep(saved.active)){activate(saved.active);openTabs(savedTabs.length?savedTabs:[saved.active])}
-      else if(savedTabs.length){activate(savedTabs[savedTabs.length-1]);openTabs(savedTabs)}
+      const savedActive=typeof saved?.active==='string'&&keep(saved.active)?saved.active:''
+      if(savedActive&&!savedTabs.includes(savedActive))savedTabs.push(savedActive)
+      if(savedTabs.length){const restored=savedActive&&savedTabs.includes(savedActive)?savedActive:savedTabs[savedTabs.length-1];activate(restored);openTabs(savedTabs)}
       else if(sessions.length){const first=sessions.find(x=>x.status==='live')??sessions[0];activate(first.session_id);openTabs([first.session_id])}
       if(saved?.split===true){
         setSplit(true)
@@ -276,7 +291,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     }
     openTabs(prev=>prev.filter(id=>sessions.some(x=>x.session_id===id)))
     activate(id=>id&&sessions.some(x=>x.session_id===id)?id:'')
-    setFrame(f=>f&&sessions.some(x=>x.session_id===f.session_id)?f:undefined)
+    setFrames(prev=>Object.fromEntries(Object.entries(prev).filter(([id])=>sessions.some(x=>x.session_id===id))))
   },[call,me.local,me.id])
   useEffect(()=>{
     let done=false, timer=0
@@ -287,7 +302,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         if(done)return
         disconnected(true)
         if(e instanceof Fault&&['FORBIDDEN','UNAUTHORIZED','PEER_UNPAIRED'].includes(e.code)){
-          replace(empty);setFrame(undefined);show(undefined);leave();return
+          replace(empty);setFrames({});show(undefined);leave();return
         }
         if(!initialized.current)report(e)
       }
@@ -304,7 +319,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   },[])
   // 会话录像（Q41/Q12）：owner 拉取录像索引，仅为有录像的已结束会话
   // 显示回放入口；索引拉取失败时入口保持隐藏，不影响其他功能。
-  const endedKey=sessions.filter(x=>x.status==='ended'&&!x.demo).map(x=>x.session_id).sort().join(',')
+  const endedKey=sessions.filter(x=>x.status==='ended').map(x=>x.session_id).sort().join(',')
   useEffect(()=>{
     if(!me.owner)return
     let stop=false
@@ -356,7 +371,6 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     for(const x of sessions){
       next.set(x.session_id,{live:x.status==='live',controller:x.controller,recipient:x.recipient,claimed_by:x.claimed_by})
       const was=prev.get(x.session_id)
-      if(x.demo)continue
       const onScreen=x.session_id===active||x.session_id===second
       const host=hosts.find(h=>h.id===x.host_id)
       const label=host?.host?host.username+'@'+host.host:x.name
@@ -395,15 +409,15 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   function pick(next?:Session){
     const id=next?.session_id??''
     if(next)openTabs(prev=>prev.includes(id)?prev:[...prev,id])
-    activate(id);find(false);if(!next)zoom(false);filter('');report(undefined)
+    activate(id);find(false);findPane(false);if(!next)zoom(false);filter('');report(undefined)
     if(matchMedia('(max-width:780px)').matches)sidebar(false)
     if(!next||matchMedia('(max-width:1000px)').matches)inspect(false)
     close()
   }
   const run=async(fn:()=>Promise<void>)=>{
     if(submitting.current)return
-    submitting.current=true;busy(true);report(undefined)
-    try{await fn()}catch(e){report(e)}finally{submitting.current=false;busy(false)}
+    submitting.current=true;setBusy(true);report(undefined)
+    try{await fn()}catch(e){report(e)}finally{submitting.current=false;setBusy(false)}
   }
   async function openHost(h:Host){
     if(!h.unlocked){
@@ -417,15 +431,25 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       await refresh();pick(next)
     })
   }
-  async function demo(){
-    const next=await call<Session>('demo')
-    await refresh();pick(next)
-  }
 
   function closeTab(id:string){
+    const index=tabs.indexOf(id)
     const remaining=tabs.filter(x=>x!==id)
     openTabs(remaining)
-    if(id===active)pick(sessions.find(x=>x.session_id===remaining.at(-1)))
+    if(id===second){setSecond('');findPane(false);if(maximized==='second')expand(null)}
+    if(id===active){
+      const nextId=remaining[index-1]??remaining[index]??''
+      pick(sessions.find(x=>x.session_id===nextId))
+    }
+  }
+  function cycleTab(direction:1|-1){
+    const open=tabs.filter(id=>sessions.some(x=>x.session_id===id))
+    if(!open.length)return
+     const index=open.indexOf(active)
+     const currentIndex=index<0?(direction>0?-1:0):index
+    const next=open[(currentIndex+direction+open.length)%open.length]
+    const session=sessions.find(x=>x.session_id===next)
+    if(session)pick(session)
   }
   function toggleSplit(){
     findPane(false)
@@ -434,9 +458,13 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     }else expand(null)
     setSplit(!split)
   }
-  function closePane(){setSplit(false);expand(null);findPane(false)}
+  function closePane(){setSplit(false);setSecond('');expand(null);findPane(false)}
   function openBind(pane:0|1){bindTo(pane);show('bind')}
-  function bindSession(x:Session){if(bindPane===1){setSecond(x.session_id);findPane(false)}else pick(x);close()}
+  function bindSession(x:Session){
+    openTabs(prev=>prev.includes(x.session_id)?prev:[...prev,x.session_id])
+    if(bindPane===1){setSecond(x.session_id);findPane(false)}else pick(x)
+    close()
+  }
   function clampRail(px:number){return Math.round(Math.max(200,Math.min(440,px)))}
   function startRail(e:ReactPointerEvent<HTMLDivElement>){
     railDrag.current=true;e.currentTarget.setPointerCapture(e.pointerId)
@@ -457,7 +485,6 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     setRail(clampRail(base+(e.key==='ArrowRight'?16:-16)))
   }
   function showNew(){
-    if(me.demo){if(sessions[0])pick(sessions[0]);else void run(demo);return}
     if(!hosts.length&&normal)openPanel('host')
     else openPanel('pick')
   }
@@ -475,8 +502,17 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   useEffect(()=>{
     function keys(e:KeyboardEvent){
       if(document.querySelector('dialog[open]'))return
+      if(e.key==='Escape'&&e.target===input.current){filter('');input.current?.blur();return}
+      const target=e.target
+      const terminalInput=target instanceof HTMLTextAreaElement&&target.classList.contains('xterm-helper-textarea')
+      const formField=target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement||target instanceof HTMLSelectElement||target instanceof HTMLElement&&target.isContentEditable
+      if(formField&&!terminalInput)return
+      const modifier=e.ctrlKey||e.metaKey
+      if(modifier&&e.key.toLowerCase()==='f'&&active){e.preventDefault();zoom(false);find(true);return}
+      if(modifier&&(e.key==='PageUp'||e.key==='PageDown'||e.key==='Tab')&&tabs.length){e.preventDefault();cycleTab(e.key==='PageUp'||(e.key==='Tab'&&e.shiftKey)?-1:1);return}
+      if(modifier&&e.key.toLowerCase()==='w'&&active){e.preventDefault();closeTab(active);return}
+      if(modifier&&e.shiftKey&&e.key.toLowerCase()==='t'){e.preventDefault();showNew();return}
       if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();zoom(false);sidebar(true);if(matchMedia('(max-width:780px)').matches)inspect(false);window.requestAnimationFrame(()=>input.current?.focus())}
-      else if(e.key==='Escape'&&e.target===input.current){filter('');input.current?.blur()}
       else if(e.key==='Escape'&&!e.defaultPrevented&&!(e.target instanceof HTMLTextAreaElement)){
         if(matchMedia('(max-width:780px)').matches)sidebar(false)
         inspect(false)
@@ -490,34 +526,39 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   const treeHosts=hosts.filter(h=>matches(h.name,h.host,h.tags,h.username))
   const treeSessions=sessions.filter(v=>matches(v.name,v.session_id,v.note,v.controller??''))
   const canOpen=me.role!=='observe'
-  const controls=s?<SessionControls key={s.session_id} {...{s,t,call,me,refresh}} frame={actualFrame} restart={demo} handoff={()=>openPanel('handoff')}/>:null
+  const controls=s?<SessionControls key={s.session_id} {...{s,t,call,me,refresh}} frame={actualFrame} handoff={()=>openPanel('handoff')}/>:null
   const secondSession=sessions.find(x=>x.session_id===second)
+  const secondFrame=secondSession?frames[secondSession.session_id]:undefined
   function paneEmpty(pane:0|1){return <div className="pane-empty"><SquareTerminal size={22}/><p>{t('此窗格还没有绑定会话。','This pane has no session yet.')}</p><button className="primary" onClick={()=>openBind(pane)}><Plus/>{t('选择会话','Choose a session')}</button></div>}
   const flow=s?<>
-    {!focus&&<div className="session-top"><i className={'led '+(s.status==='live'?'good':'')}/><b>{s.demo?'deploy@night-lab':host?.host?host.username+'@'+host.host:s.name}</b>
-      <span className="tag">{s.demo?t('模拟演示','Demo'):s.status==='ended'?t('已结束','Ended'):s.private?t('私密','Private'):s.can_write?t('可输入','In control'):t('旁观','Viewing')}</span><div className="spacer"/>
+    {!focus&&<div className="session-top"><i className={'led '+(s.status==='live'?'good':'')}/><b title={s.session_id}>{sessionTarget(s,host)}</b>
+      <span className="session-protocol">SSH</span>
+      <span className="tag">{s.status==='ended'?t('已结束','Ended'):s.private?t('私密','Private'):s.can_write?t('可输入','In control'):t('旁观','Viewing')}</span>
+      <span className="session-state">{sessionLabel(s,t,me)}</span>
+      {actualFrame&&<span className="session-grid">{actualFrame.cols}×{actualFrame.rows}</span>}<div className="spacer"/>
       {split&&<IconButton icon={maximized==='main'?Minimize2:Maximize2} label={maximized==='main'?t('恢复布局','Restore layout'):t('最大化窗格','Maximize pane')} onClick={()=>expand(maximized==='main'?null:'main')}/>}
-      {s.demo?<><span className="demo-owner">{t('控制者','In control')} · {who(s.controller,t,me.id)}</span><IconButton icon={RotateCcw} label={t('重新开始演示','Restart demo')} onClick={()=>run(demo)}/><button className="quiet end-demo" onClick={()=>showControl('dismiss',s)}>{t('结束演示','End demo')}</button></>:<>
-        {host&&<IconButton icon={BookOpen} label={t('主机记忆','Host memory')} onClick={()=>openPanel('notes',host)}/>}
-        {me.local&&!s.private&&s.status==='live'&&<IconButton icon={Users} label={t('管理旁观者','Manage viewers')} onClick={()=>openPanel('share')}/>}
-        {me.owner&&!s.private&&s.status==='live'&&<IconButton icon={ShieldCheck} label={t('设为私密','Make private')} onClick={()=>showControl('private',s)}/>}
+      <>
+         {host?.unlocked&&<IconButton icon={FolderOpen} label={t('浏览文件','Browse files')} onClick={()=>openPanel('files',host)}/>}
+         <IconButton icon={Ellipsis} label={t('打开会话工具','Open session tools')} onClick={()=>openPanel('tools',host)}/>
         {s.can_write&&<IconButton icon={Unplug} label={t('断开 SSH','Disconnect SSH')} onClick={()=>showControl('close',s)}/>}
         {s.status==='ended'&&me.owner&&recorded.has(s.session_id)&&<button className="quiet" onClick={()=>setReplay(s.session_id)}>{t('回放','Replay')}</button>}
         {s.status==='ended'&&me.owner&&<button className="quiet" onClick={()=>showControl('dismiss',s)}>{t('清理会话','Clear session')}</button>}
-      </>}
+      </>
     </div>}
-    <Suspense fallback={<div className="waiting"><Spin/></div>}><TerminalPane key={s.session_id} session={s} call={call} onFrame={setFrame} onError={report} en={en} search={search} onHideSearch={()=>find(false)} focusId={s.epoch} enabled={!panel&&!confirm&&!offline} sync={true}
+    {!focus&&controls}
+    <Suspense fallback={<div className="waiting"><Spin/></div>}><TerminalPane key={s.session_id} session={s} call={call} onFrame={f=>setFrames(prev=>({...prev,[f.session_id]:f}))} onError={report} en={en} search={search} onHideSearch={()=>find(false)} focusId={s.epoch} enabled={!panel&&!confirm&&!offline} sync={true}
       onRetake={me.owner&&s.can_write?()=>run(async()=>{await call('takeover',{session_id:s.session_id,epoch:s.epoch});await refresh()}):undefined}/></Suspense>
-    {(!focus||s.demo)&&controls}
   </>:paneEmpty(0)
   const secondFlow=secondSession?<>
-    <div className="pane-head"><i className={'led '+(secondSession.status==='live'?'good':'')}/><b title={secondSession.session_id}>{secondSession.demo?'deploy@night-lab':secondSession.name}</b>
-      <span className="tag">{secondSession.demo?t('模拟演示','Demo'):secondSession.status==='ended'?t('已结束','Ended'):secondSession.private?t('私密','Private'):secondSession.can_write?t('可输入','In control'):t('旁观','Viewing')}</span><div className="spacer"/>
+    <div className="pane-head"><i className={'led '+(secondSession.status==='live'?'good':'')}/><b title={secondSession.session_id}>{sessionTarget(secondSession,hosts.find(h=>h.id===secondSession.host_id))}</b>
+      <span className="session-protocol">SSH</span>
+      <span className="tag">{secondSession.status==='ended'?t('已结束','Ended'):secondSession.private?t('私密','Private'):secondSession.can_write?t('可输入','In control'):t('旁观','Viewing')}</span><span className="session-state">{sessionLabel(secondSession,t,me)}</span>{secondFrame&&<span className="session-grid">{secondFrame.cols}×{secondFrame.rows}</span>}<div className="spacer"/>
       <IconButton icon={Search} aria-pressed={paneSearch} label={t('查找此窗格输出','Search this pane')} onClick={()=>findPane(!paneSearch)}/>
+      <IconButton icon={SquareTerminal} label={t('更换右侧会话','Change right-pane session')} onClick={()=>openBind(1)}/>
       <IconButton icon={maximized==='second'?Minimize2:Maximize2} label={maximized==='second'?t('恢复布局','Restore layout'):t('最大化窗格','Maximize pane')} onClick={()=>expand(maximized==='second'?null:'second')}/>
       <IconButton icon={X} label={t('关闭窗格','Close pane')} onClick={closePane}/>
     </div>
-    <Suspense fallback={<div className="waiting"><Spin/></div>}><TerminalPane key={'second:'+secondSession.session_id} session={secondSession} call={call} onFrame={setFrame} onError={report} en={en} search={paneSearch} onHideSearch={()=>findPane(false)} focusId={secondSession.epoch} enabled={!panel&&!confirm&&!offline} sync={false}
+    <Suspense fallback={<div className="waiting"><Spin/></div>}><TerminalPane key={'second:'+secondSession.session_id} session={secondSession} call={call} onFrame={f=>setFrames(prev=>({...prev,[f.session_id]:f}))} onError={report} en={en} search={paneSearch} onHideSearch={()=>findPane(false)} focusId={secondSession.epoch} enabled={!panel&&!confirm&&!offline} sync={false}
       onRetake={me.owner&&secondSession.can_write?()=>run(async()=>{await call('takeover',{session_id:secondSession.session_id,epoch:secondSession.epoch});await refresh()}):undefined}/></Suspense>
   </>:paneEmpty(1)
 
@@ -525,10 +566,9 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     {!focus&&<header className="bar" data-tauri-drag-region={native?'deep':undefined}>
       <button className="brand" onClick={()=>pick()}><img src="./icon.png" alt=""/>Nyoru</button>
       <IconButton icon={PanelLeft} aria-expanded={side} label={t('切换侧栏','Toggle sidebar')} onClick={toggleSide}/>
-      <span className="device-name">{peer?<Link2/>:native?<Monitor/>:<Globe/>}{peer||(me.demo?t('演示工作区','Demo workspace'):native?t('本机工作区','Local workspace'):t('网页工作区','Web workspace'))}</span>
+      <span className="device-name">{peer?<Link2/>:native?<Monitor/>:<Globe/>}{peer||(native?t('本机工作区','Local workspace'):t('网页工作区','Web workspace'))}</span>
       <div className="spacer"/>
-      {peer?<button className="quiet" onClick={leave}>{t('返回本机','Back to local')}</button>:<button className="quiet theme" title={t('切换配色','Switch color theme')} onClick={theme}>{pro?<Cat/>:<Compass/>}<span>{pro?t('夜猫主题','Night cat'):t('专业主题','Professional')}</span></button>}
-      <button className="icon" title={t('切换语言','Change language')} onClick={changeLang}>{en?'中':'EN'}</button>
+      {peer&&<button className="quiet" onClick={leave}>{t('返回本机','Back to local')}</button>}
       <IconButton icon={CircleHelp} label={t('帮助','Help')} onClick={()=>openPanel('help')}/>
       <IconButton icon={Settings2} label={t('设置','Settings')} onClick={()=>openPanel('settings')}/>
       {native&&<WindowControls t={t}/>}
@@ -537,23 +577,20 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {!focus&&side&&<><button className="scrim" aria-hidden="true" tabIndex={-1} onClick={toggleSide}/><aside className="rail">
         <div className="drawer-heading"><b>{t('工作区','Workspace')}</b><IconButton icon={X} label={t('收起侧栏','Hide sidebar')} onClick={toggleSide}/></div>
         <label className="filter"><Search/><input placeholder={t('查找主机或会话','Find host or session')} ref={input} value={query} onChange={e=>filter(e.target.value)}/>{query?<IconButton icon={X} label={t('清空','Clear')} onClick={()=>filter('')}/>:<kbd>Ctrl K</kbd>}</label>
-        <button className={'nav '+(!s?'active':'')} onClick={()=>pick()}><Home/>{t('开始','Home')}</button>
-        <button className="nav" onClick={()=>openPanel('files')} disabled={!hosts.some(h=>h.unlocked)}><FolderOpen/>{t('文件','Files')}</button>
-        {normal&&<button className="nav" onClick={()=>openPanel('resources')} disabled={!hosts.some(h=>h.unlocked)}><Gauge/>{t('资源','Resources')}</button>}
-        <button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small></button>
-        {normal&&<button className="nav" onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}</button>}
+        <button className="nav" onClick={()=>openPanel('tools',host)}><Ellipsis/>{t('工具','Tools')}<small>{pendingCount>0?pendingCount:''}</small></button>
         <section className="tree">
-          <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&!me.demo&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
+          <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
           {treeSessions.map(x=><button key={x.session_id} className={'nav tree-entry '+(active===x.session_id?'active':'')} onClick={()=>pick(x)} title={x.session_id}>
-            <SquareTerminal/><span>{x.name}<small>{x.demo?t('模拟','Demo'):x.session_id.slice(0,6)} · {x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small></span><i className={'led '+(x.status==='live'?'good':'')}/>
+            <SquareTerminal/><span>{x.name}<small>{x.session_id.slice(0,6)} · {x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small></span><i className={'led '+(x.status==='live'?'good':'')}/>
           </button>)}
           {!treeSessions.length&&<p>{query?t('没有匹配项','No matches'):t('连接后会话会显示在这里','Sessions appear after connecting.')}</p>}
-          {!me.demo&&<><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>}{!me.demo&&!normal&&<IconButton disabled label={t('导入需要在登录的本机工作区进行','Import requires a signed-in local workspace')} icon={FileDown}/>}</h3>
+          <><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>} {!normal&&<IconButton disabled label={t('导入需要在登录的本机工作区进行','Import requires a signed-in local workspace')} icon={FileDown}/>}</h3>
           {treeHosts.map(h=><div key={h.id} className="host-row"><button className="nav tree-entry" title={h.name} onClick={()=>{const match=sessions.find(x=>x.host_id===h.id&&x.status==='live');if(match)pick(match);else if(canOpen)void openHost(h);else openPanel('options',h)}}>
             {h.unlocked?<Server/>:<Lock/>}<span>{h.name}<small>{(h.jump?.length?h.jump.map(j=>hosts.find(x=>x.id===j)?.name||j.slice(0,8)).reverse().join('→')+'→':'')+(h.host?h.username+'@'+h.host:h.tags||h.id.slice(0,8))}</small></span></button><IconButton icon={Ellipsis} label={t('主机详情','Host details')+' '+h.name} onClick={()=>openPanel('options',h)}/></div>)}
-          {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>}
+          {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>
         </section>
         <div className="rail-bottom">
+          {inbox.length>0&&<button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small className="amber">{inbox.length}</small></button>}
           {me.local&&<button className="nav" onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}{pendingCount>0&&<small className="amber">{pendingCount}</small>}</button>}
           {normal&&<button className="nav" onClick={()=>openPanel('pair')}><Link2/>{t('设备配对','Pair devices')}</button>}
           {me.local&&<button className="nav" onClick={()=>openPanel('history')}><History/>{t('操作记录','Activity')}</button>}
@@ -564,27 +601,24 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {!focus&&<nav className="tabline">
           <div className="tablist" ref={tabList}>
             {!s&&<div className="tab selected"><button onClick={()=>pick()}><Home/>{t('开始','Home')}</button></div>}
-            {tabs.map(id=>{const x=sessions.find(v=>v.session_id===id);return x?<div className={'tab '+(active===id?'selected':'')} key={id}><button title={id} onClick={()=>pick(x)}><SquareTerminal/><span>{x.name}</span></button><IconButton icon={X} label={t('关闭标签','Close tab')+' '+x.name} onClick={()=>closeTab(id)}/></div>:null})}
+            {tabs.map(id=>{const x=sessions.find(v=>v.session_id===id);return x?<div className={'tab '+(active===id?'selected':'')} data-state={x.status} key={id}><button aria-current={active===id?'page':undefined} title={sessionTarget(x,hosts.find(h=>h.id===x.host_id))} onClick={()=>pick(x)}><SquareTerminal/><span>{x.name}</span><i className={'tab-state '+(x.status==='live'?'live':'ended')} aria-hidden="true"/></button><IconButton icon={X} label={t('关闭标签','Close tab')+' '+x.name} onClick={e=>{e.stopPropagation();closeTab(id)}}/></div>:null})}
           </div>
-          {canOpen&&!me.demo&&<IconButton label={t('新建连接','New connection')} icon={Plus} onClick={showNew}/>}
+          {canOpen&&<IconButton label={t('新建连接','New connection')} icon={Plus} onClick={showNew}/>}
           <div className="spacer"/>
           {s&&<><IconButton icon={Columns2} aria-pressed={split} label={t('分屏','Split view')} onClick={toggleSplit}/><IconButton icon={Search} label={t('查找终端输出','Search terminal')} onClick={()=>find(!search)}/><IconButton icon={Maximize2} label={t('专注模式','Focus mode')} onClick={()=>zoom(true)}/><IconButton icon={PanelRight} aria-expanded={inspector} label={t('会话详情','Session details')} onClick={()=>inspect(!inspector)}/></>}
         </nav>}
         {focus&&<div className="focus-tools"><IconButton className="exit-focus" icon={Minimize2} label={t('退出专注','Exit focus')} onClick={()=>zoom(false)}/>{native&&<WindowControls t={t}/>}</div>}
         {fault!=null&&<div role="alert" className="flash"><p>{describe(fault,t)}</p><IconButton icon={X} label={t('关闭提示','Dismiss')} onClick={()=>report(undefined)}/></div>}
         {!ready?<div className="waiting"><Spin/>{offline?t('无法读取工作区，正在重连','Workspace offline. Reconnecting…'):t('读取工作区…','Loading workspace…')}</div>:!s&&!split?<div className="welcome">
-          <div className="cover"><div className="cover-copy"><span className="eyebrow"><i/>{me.demo?'NYORU LAB':peer?'REMOTE SSH':'NYORU SSH'}</span>
-            <h1>{me.demo?t('试一次终端交接','Try a handoff'):t('从一个终端开始','Open a terminal')}</h1>
-            <p>{me.demo?t('用虚构主机体验交接，全程不访问真实 SSH。','Try a simulated session with no SSH connection.'):t('你和 Agent 可以轮流操作同一个 SSH 终端。每次只有一个人能输入。','Share a live SSH session with your agents. One operator types at a time.')}</p>
-            <div className="row actions">{normal&&<button className="primary" onClick={()=>openPanel('host')}><Plus/>{t('添加 SSH 主机','Add SSH host')}</button>}
-            {me.owner&&<button className={normal?'ghost':'primary'} disabled={working} onClick={()=>{const d=sessions.find(x=>x.demo);if(d)pick(d);else void run(demo)}}><Play/>{t('体验交接','Try handoff')}</button>}
+          <div className="welcome-intro"><img className="welcome-mark" src="./icon.png" alt=""/><div><span className="eyebrow"><i/>{peer?'REMOTE SSH':'NYORU SSH'}</span>
+            <h1>{t('打开一个终端','Open a terminal')}</h1>
+            <p>{t('从最近主机继续，或输入新的 SSH 连接。','Resume a host or open a new SSH connection.')}</p></div>
+            <div className="row actions">{normal&&<button className="primary" onClick={()=>openPanel('host')}><Plus/>{t('新建 SSH 连接','New SSH connection')}</button>}
             {!me.owner&&canOpen&&<button className="primary" onClick={showNew}><Plus/>{t('新建终端','New terminal')}</button>}</div>
-          </div></div>
-          <div className="welcome-list"><h2>{sessions.length?t('继续上次的会话','Resume a session'):t('工作区','Workspace')}</h2>
+          </div>
+          <div className="welcome-list"><h2>{sessions.length?t('继续上次的会话','Resume a session'):t('最近主机','Recent hosts')}</h2>
             {sessions.slice(0,4).map(x=><button className="shortcut" key={x.session_id} onClick={()=>pick(x)}><SquareTerminal/><b>{x.name}</b><small>{x.status==='ended'?t('已结束','Ended'):who(x.controller,t,me.id)}</small><ChevronRight/></button>)}
-            {normal&&<><button className="shortcut" onClick={()=>openPanel('access')}><KeyRound/><b>{t('给 Agent 授权','Grant Agent access')}</b><small>{t('指定主机、权限和有效期','Choose hosts, permissions and expiry')}</small><ChevronRight/></button>
-            <button className="shortcut" onClick={()=>openPanel('pair')}><Link2/><b>{t('连接另一台设备','Pair another device')}</b><small>{t('手动配对，按需同步','Pair manually and sync on demand')}</small><ChevronRight/></button></>}
-            <button className="shortcut" onClick={()=>openPanel('help')}><BookOpen/><b>{t('快捷键与使用说明','Shortcuts & help')}</b><small>Ctrl K</small><ChevronRight/></button>
+            {!sessions.length&&hosts.slice(0,4).map(h=><button className="shortcut" key={h.id} onClick={()=>void openHost(h)}><Server/><b>{h.name}</b><small>{h.host?`${h.username}@${h.host}`:t('需要配置','Needs setup')}</small><ChevronRight/></button>)}
           </div>
         </div>:split&&!focus?<div className="split">
           <div className={'split-pane'+(maximized==='second'?' off':'')}>{flow}</div>
@@ -602,10 +636,21 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         </section>
       </aside></>}
     </div>
-    <footer className="status" data-tauri-drag-region={native?'deep':undefined}><i className={'led '+(ready&&!offline?'good':'')}/><span>{offline?t('后台失联','Disconnected'):ready?accountLabel(me,t):t('连接中','Connecting')}</span><div className="spacer"/>{working&&<Spin/>}{s&&<><span>{s.demo?'DEMO':'SSH'}</span><span>{actualFrame?.cols} × {actualFrame?.rows}</span><span>UTF-8</span></>}<span>v{me.version}</span></footer>
-
     {replay&&<Recording sessionId={replay} call={call} t={t} close={()=>setReplay(undefined)}/>}
     {confirm?<Confirm info={confirm} close={close} t={t}/>:<>
+      {panel==='tools'&&<Dialog t={t} close={close} title={t('工具','Tools')}><div className="tool-menu">
+        {host?.unlocked&&<button onClick={()=>openPanel('files',host)}><FolderOpen/>{t('浏览文件','Browse files')}<ChevronRight/></button>}
+        {normal&&host?.unlocked&&<button onClick={()=>openPanel('resources',host)}><Gauge/>{t('查看资源','View resources')}<ChevronRight/></button>}
+        {host&&<button onClick={()=>openPanel('notes',host)}><BookOpen/>{t('主机记忆','Host memory')}<ChevronRight/></button>}
+        {s&&me.local&&!s.private&&s.status==='live'&&<button onClick={()=>openPanel('share')}><Users/>{t('管理旁观者','Manage viewers')}<ChevronRight/></button>}
+        {s&&me.owner&&!s.private&&s.status==='live'&&<button onClick={()=>showControl('private',s)}><ShieldCheck/>{t('设为私密','Make private')}<ChevronRight/></button>}
+        {s&&s.can_write&&<button className="danger-row" onClick={()=>showControl('close',s)}><Unplug/>{t('断开 SSH','Disconnect SSH')}<ChevronRight/></button>}
+        {normal&&<button onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}<ChevronRight/></button>}
+        <button onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small><ChevronRight/></button>
+        {normal&&<button onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}<small>{pendingCount||''}</small><ChevronRight/></button>}
+        {normal&&<button onClick={()=>openPanel('pair')}><Link2/>{t('设备配对','Pair devices')}<ChevronRight/></button>}
+        {me.local&&<button onClick={()=>openPanel('history')}><History/>{t('操作记录','Activity')}<ChevronRight/></button>}
+      </div></Dialog>}
       {panel==='access'&&me.local&&<Access {...shared}/>}
       {panel==='pair'&&normal&&<Pairing {...shared} onConnect={onPeer}/>}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
@@ -622,11 +667,12 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {normal&&<button className="primary" onClick={()=>openPanel('host')}><Plus/>{t('添加 SSH 主机','Add SSH host')}</button>}
       </div></Dialog>}
       {panel==='inbox'&&<Dialog t={t} close={close} title={t('交接收件箱','Handoff inbox')}><div className="stack">
-        {!inbox.length&&<p>{t('没有待接手的任务。对方把终端交给你后，它会出现在这里。','No pending tasks. Sessions offered to you will appear here.')}</p>}
-        {inbox.map(x=><button className="shortcut" key={x.session_id} onClick={()=>pick(x)}><Eye/><b>{x.name}</b><small>{x.note}</small><ChevronRight/></button>)}
+        {!inbox.length&&<p>{t('没有待接手的任务。对方把终端交给你后，它会出现在这里。','No pending tasks. Sessions offered to you will appear here.')}
+        </p>}
+        {inbox.map(x=><button className="handoff-inbox-item" key={x.session_id} onClick={()=>pick(x)}><Eye/><span><b>{x.name}</b><small>{sessionTarget(x,hosts.find(h=>h.id===x.host_id))} · {t('控制者','from')} {who(x.controller,t,me.id)}</small><small className="preserve">{x.note}</small></span><i>{t('先读屏','Read first')}<ChevronRight/></i></button>)}
       </div></Dialog>}
       {panel==='bind'&&<Dialog t={t} close={close} title={bindPane?t('为右侧窗格选择会话','Choose a session for the right pane'):t('为此窗格选择会话','Choose a session for this pane')}><div className="stack">
-        {sessions.map(x=><button key={x.session_id} className="between" onClick={()=>bindSession(x)}><SquareTerminal/>{x.name}<small>{x.demo?t('模拟','Demo'):x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small><ChevronRight/></button>)}
+        {sessions.map(x=><button key={x.session_id} className="between" onClick={()=>bindSession(x)}><SquareTerminal/>{x.name}<small>{x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small><ChevronRight/></button>)}
         {!sessions.length&&<p>{t('还没有会话。先新建一个终端。','No sessions yet. Open a terminal first.')}</p>}
       </div></Dialog>}
       {panel==='options'&&selected&&<Dialog t={t} close={close} title={selected.name}><div className="stack">
@@ -655,8 +701,13 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       </div></Dialog>}
       {panel==='help'&&<Dialog t={t} close={close} title={t('使用说明','Help')}><div className="stack">
         <p>{t('关掉标签只会离开视图。要结束连接，先接管，再点断开 SSH。停止输入超过租约时，程序仍会运行。','Closing a tab leaves the session running. Take control and disconnect SSH to end it. The program can keep running after a lease expires.')}</p>
-        <div className="between"><kbd>Ctrl K</kbd>{t('查找主机和会话','Find a host or session')}</div>
+        <div className="between"><kbd>Ctrl K</kbd>{t('查找主机和会话','Find host and session')}</div>
+        <div className="between"><kbd>Ctrl F</kbd>{t('查找当前终端输出','Find in the active terminal')}</div>
+        <div className="between"><kbd>Ctrl Tab</kbd>{t('切换下一个会话标签','Switch to the next session tab')}</div>
+        <div className="between"><kbd>Ctrl W</kbd>{t('关闭当前标签，不断开连接','Close the tab without disconnecting')}</div>
+        <div className="between"><kbd>Ctrl Shift T</kbd>{t('新建 SSH 会话','Open a new SSH session')}</div>
         <div className="between"><kbd>Ctrl Shift Enter</kbd>{t('切换专注模式','Toggle focus mode')}</div>
+        <div className="between"><kbd>Ctrl Shift C</kbd>{t('复制终端选区','Copy the terminal selection')}</div>
         <div className="between"><kbd>Ctrl Shift V</kbd>{t('粘贴，多行时预览','Paste with multiline review')}</div>
         <p>{t('在访问与授权中给每个 Agent 单独签发令牌。接手前先检查画面和说明，不要把凭据粘贴到共享终端。','Grant a separate token to each agent. Review the screen and note before accepting. Keep credentials out of shared terminals.')}</p>
       </div></Dialog>}

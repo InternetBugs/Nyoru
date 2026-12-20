@@ -12,36 +12,10 @@ fn private_tempdir() -> tempfile::TempDir {
     dir
 }
 
-#[test]
-fn demo_has_a_separate_home_and_explicit_flag() {
-    let base = tempfile::tempdir().unwrap();
-    let base = base.path();
-    let exe = PathBuf::from(format!("nyoru-worker{}", env::consts::EXE_SUFFIX));
-    let normal = Backend::new(base.to_owned(), false);
-    let demo = Backend::new(base.to_owned(), true);
-    assert_eq!(normal.home, base);
-    assert_eq!(demo.home, base.join("demo"));
-    assert!(
-        normal
-            .command(&exe)
-            .get_args()
-            .eq([std::ffi::OsStr::new("--data-dir"), base.as_os_str()])
-    );
-    assert!(
-        demo.command(&exe)
-            .get_args()
-            .eq([
-                std::ffi::OsStr::new("--data-dir"),
-                base.join("demo").as_os_str(),
-                std::ffi::OsStr::new("--demo"),
-            ])
-    );
-}
-
 #[tokio::test]
 async fn stale_worker_token_does_not_mean_ready() {
     let home = private_tempdir();
-    let backend = Backend::new(home.path().to_owned(), false);
+    let backend = Backend::new(home.path().to_owned());
     secret_file(&backend.home, "worker.token", true).unwrap();
     let worker = Listener::bind(&backend.home, Service::Worker).unwrap();
     assert!(backend.probe(Service::Worker).await.unwrap());
@@ -64,7 +38,7 @@ async fn startup_lock_excludes_a_second_window_until_release() {
 #[tokio::test]
 async fn whoami_denial_blocks_startup_without_exposing_the_reply() {
     let home = private_tempdir();
-    let backend = Backend::new(home.path().to_owned(), false);
+    let backend = Backend::new(home.path().to_owned());
     let mut daemon = Listener::bind(&backend.home, Service::Daemon).unwrap();
     let token = secret_file(&backend.home, "owner.token", true).unwrap();
     let server = async {
@@ -81,7 +55,7 @@ async fn whoami_denial_blocks_startup_without_exposing_the_reply() {
 #[tokio::test]
 async fn ipc_keeps_credentials_native_and_never_replays_a_lost_reply() {
     let home = private_tempdir();
-    let backend = Backend::new(home.path().to_owned(), false);
+    let backend = Backend::new(home.path().to_owned());
     let _worker = Listener::bind(&backend.home, Service::Worker).unwrap();
     let mut daemon = Listener::bind(&backend.home, Service::Daemon).unwrap();
     let token = secret_file(&backend.home, "owner.token", true).unwrap();

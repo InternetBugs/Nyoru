@@ -14,7 +14,7 @@ const variants = new Map(schema.oneOf.map(s => [s.properties.op.const, s]))
 if (variants.size !== schema.oneOf.length) throw Error('Duplicate Agent operation')
 for (const [name, { properties, required }] of variants) {
   if (!required.includes('op') || Object.keys(properties).some(k =>
-    /token|passphrase|^auth$|^viewer$|^demo_as$|^pem$|^secret$/.test(k))) {
+    /token|passphrase|^auth$|^viewer$|^pem$|^secret$/.test(k))) {
     throw Error('Unexpected public fields in ' + name)
   }
 }

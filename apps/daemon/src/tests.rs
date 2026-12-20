@@ -41,7 +41,7 @@ impl Lab {
                 let mut peer = listener.accept().await.unwrap();
                 let envelope: Envelope = receive(&mut peer, 2 * 1024 * 1024).await.unwrap();
                 let response = match envelope.request["op"].as_str().unwrap() {
-                    "whoami" => ok(json!({"demo":true, "local":!envelope.web})),
+                    "whoami" => ok(json!({"local":!envelope.web})),
                     "tasks" => ok(json!([{"session_id":"S1"},{"session_id":"S2"}])),
                     "memory" => {
                         ok(json!({"notes":[format!("internal {}", envelope.worker_token)]}))
@@ -75,7 +75,7 @@ impl Lab {
     }
 
     async fn relay(&mut self) -> Arc<relay::Relay> {
-        let relay = relay::Relay::connect(self.home.clone(), true)
+        let relay = relay::Relay::connect(self.home.clone())
             .await
             .unwrap();
         let check = self.received.recv().await.unwrap();
@@ -181,16 +181,6 @@ fn http_requires_explicit_loopback_and_exact_https_proxy() {
     assert_eq!(
         web::trusted_origin("https://example.invalid:443").unwrap(),
         "https://example.invalid"
-    );
-}
-
-#[tokio::test]
-async fn wrong_worker_mode_stops_startup() {
-    let lab = Lab::new();
-    assert!(
-        relay::Relay::connect(lab.home.clone(), false)
-            .await
-            .is_err()
     );
 }
 

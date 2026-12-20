@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-核对本机便携包，并在独立的 NYORU_HOME 中验证普通与演示模式。
+核对本机便携包，并在独立的 NYORU_HOME 中验证桌面和后台。
 .PARAMETER PackageDir
 由 portable.ps1 生成的版本目录。同名 ZIP 需与该目录并排放置。
 .PARAMETER VerifyOnly
@@ -9,7 +9,7 @@
 ./tests/desktop/smoke.ps1 -PackageDir ./release/Nyoru-0.1.0-windows-x64 -VerifyOnly
 .EXAMPLE
 ./tests/desktop/smoke.ps1 -PackageDir $build.Directory
-依次启动并关闭两个桌面窗口，验证后台与演示会话，随后请求本次后台退出。
+启动并关闭桌面窗口，验证后台存活，随后请求本次后台退出。
 #>
 #requires -Version 7.2
 
@@ -27,7 +27,7 @@ $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '../..')).FullName
 $package = Get-Item -LiteralPath $PackageDir
 if (-not $package.PSIsContainer) { throw '请指定便携目录。' }
 $desktop = 'Nyoru Desktop.exe'
-$files = $desktop, 'nyoru-worker.exe', 'nyorud.exe', 'nyoru.exe', 'Demo.cmd', 'Personal.cmd', '使用说明.txt'
+$files = $desktop, 'nyoru-worker.exe', 'nyorud.exe', 'nyoru.exe', 'Personal.cmd', '使用说明.txt'
 
 function Assert-NyoruPackage {
     $archive = [IO.Path]::TrimEndingDirectorySeparator($package.FullName) + '.zip'
@@ -43,12 +43,10 @@ function Assert-NyoruPackage {
             finally { $source.Dispose() }
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $digest) { throw "ZIP 与目录中的 $name 不一致。" }
         }
-        $launcher = [IO.File]::ReadAllText((Join-Path $package.FullName 'Demo.cmd'))
-        if (-not $launcher.Contains('"%~dp0Nyoru Desktop.exe" --demo')) { throw 'Demo.cmd 演示启动参数不符。' }
         $personal = [IO.File]::ReadAllText((Join-Path $package.FullName 'Personal.cmd'))
         $personalHome = [IO.Path]::Combine('%LOCALAPPDATA%', 'Nyoru', 'personal')
         if (-not $personal.Contains('set "NYORU_HOME=' + $personalHome + '"') -or
-            -not $personal.Contains('start "" "%~dp0Nyoru Desktop.exe"') -or $personal.Contains('--demo')) {
+            -not $personal.Contains('start "" "%~dp0Nyoru Desktop.exe"')) {
             throw 'Personal.cmd 未指定独立自用工作区。'
         }
     } finally { $zip.Dispose() }
@@ -130,9 +128,8 @@ function Invoke-NyoruProbe([string]$DataDir, [string]$Operation) {
     } finally { $cli.Dispose() }
 }
 
-function Assert-NyoruIdentity($Reply, [bool]$Demo) {
-    if (-not $Reply -or $Reply.data.demo -isnot [bool] -or $Reply.data.demo -ne $Demo -or
-        $Reply.data.local -ne $true -or $Reply.data.owner -ne $true) {
+function Assert-NyoruIdentity($Reply) {
+    if (-not $Reply -or $Reply.data.local -ne $true -or $Reply.data.owner -ne $true) {
         throw 'Worker 模式或本地身份不符。'
     }
 }
@@ -151,11 +148,9 @@ function Test-NyoruServiceOpen([string]$DataDir, [string]$Name) {
     }
 }
 
-function Test-NyoruMode([bool]$Demo) {
-    $mode = if ($Demo) { '演示' } else { '普通' }
-    $dataDir = if ($Demo) { Join-Path $baseDir 'demo' } else { $baseDir }
+function Test-NyoruDesktop {
+    $dataDir = $baseDir
     $info = New-NyoruStartInfo $desktop $baseDir
-    if ($Demo) { $info.ArgumentList.Add('--demo') }
     $window = [Diagnostics.Process]::Start($info)
     $windows.Add($window)
     $homes.Add($dataDir)
@@ -163,30 +158,26 @@ function Test-NyoruMode([bool]$Demo) {
     do {
         Start-Sleep -Milliseconds 250
         $window.Refresh()
-        if ($window.HasExited) { throw "$mode 模式的窗口提前退出。" }
+        if ($window.HasExited) { throw '桌面窗口提前退出。' }
         if ($window.MainWindowHandle -eq [IntPtr]::Zero) { continue }
         $identity = Invoke-NyoruProbe $dataDir 'whoami'
         if (-not $identity) { continue }
-        Assert-NyoruIdentity $identity $Demo
+        Assert-NyoruIdentity $identity
         $sessions = Invoke-NyoruProbe $dataDir 'sessions'
         if (-not $sessions) { throw '无法读取终端列表。' }
-        if ($Demo) {
-            if ($sessions.data.Count -ne 1 -or $sessions.data[0].demo -ne $true -or $sessions.data[0].controller -ne 'muse') {
-                throw '演示目录中未找到 Muse 的演示会话。'
-            }
-        } elseif ($sessions.data.Count -ne 0) { throw '普通目录不为空。' }
+        if ($sessions.data.Count -ne 0) { throw '新工作区不为空。' }
         $web = Invoke-NyoruProbe $dataDir 'web_status'
         if (-not $web -or $null -ne $web.data.url) { throw '默认 HTTP 入口应关闭。' }
         if (-not [IO.Directory]::Exists((Join-Path $dataDir 'webview'))) { throw 'WebView2 缓存未隔离。' }
         if (-not $window.CloseMainWindow() -or -not $window.WaitForExit(8000)) { throw '窗口未正常关闭。' }
-        Assert-NyoruIdentity (Invoke-NyoruProbe $dataDir 'whoami') $Demo
+        Assert-NyoruIdentity (Invoke-NyoruProbe $dataDir 'whoami')
         foreach ($name in 'worker', 'daemon') {
             if (-not (Test-NyoruServiceOpen $dataDir $name)) { throw "关窗后 $name 已停止。" }
         }
-        Write-Host "通过  $mode 模式、会话列表、HTTP 默认关闭和关窗后后台存活"
+        Write-Host '通过  会话列表、HTTP 默认关闭和关窗后后台存活'
         return
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "$mode 模式未在 $TimeoutSeconds 秒内就绪。"
+    throw "桌面未在 $TimeoutSeconds 秒内就绪。"
 }
 
 Assert-NyoruPackage
@@ -200,10 +191,9 @@ $homes = [Collections.Generic.List[string]]::new()
 $failure = $null
 New-Item -ItemType Directory -Path $sandbox | Out-Null
 try {
-    Test-NyoruMode $false
-    Test-NyoruMode $true
-    Assert-NyoruIdentity (Invoke-NyoruProbe $baseDir 'whoami') $false
-    Write-Host '通过  两种模式同时在线且相互隔离'
+    Test-NyoruDesktop
+    Assert-NyoruIdentity (Invoke-NyoruProbe $baseDir 'whoami')
+    Write-Host '通过  桌面工作区和后台身份检查'
 } catch {
     $failure = $_
 } finally {

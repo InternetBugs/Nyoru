@@ -15,14 +15,14 @@ rustup run stable cargo test -p nyorud
 下面假设二进制已在 PATH 中。在两个终端依次启动两个进程，指定同一个独立的测试目录。
 
 ```powershell
-nyoru-worker --data-dir C:\NyoruLab --demo
+nyoru-worker --data-dir C:\NyoruLab
 ```
 
 ```powershell
-nyorud --data-dir C:\NyoruLab --demo --web 127.0.0.1:0 --web-ready C:\NyoruLab\web.ready
+nyorud --data-dir C:\NyoruLab --web 127.0.0.1:0 --web-ready C:\NyoruLab\web.ready
 ```
 
-- 目录依次取 `--data-dir`、`NYORU_HOME`、协议库的 `default_home()`。Worker 负责创建本地凭据。启动时 Daemon 用本机身份调用一次 `whoami`，检查 `data.demo` 是否与 `--demo` 一致。该标志不会切换目录或更改 Worker 模式。
+- 目录依次取 `--data-dir`、`NYORU_HOME`、协议库的 `default_home()`。Worker 负责创建本地凭据。启动时 Daemon 用本机身份调用一次 `whoami`，确认后台身份可用。
 - 默认只监听本地 IPC。启动时可以用 `--web` 开启 HTTP，运行中也可以由本机负责人开启。地址必须为数字回环地址。端口 `0` 由操作系统分配。使用浏览器时请打开返回的完整 URL，包括端口。
 - `--web-ready` 只创建新文件，内容仅为实际 URL。父目录应已存在。每次启动选择新文件名或由启动者读取后清理旧文件。不提供该选项时，HTTP 服务向 stderr 输出 URL。两种方式都不写入令牌。
 - `build.rs` 在编译时嵌入 `apps/web/dist` 中的首页、脚本、样式、字体和图片。忽略链接、隐藏文件、源代码映射和非网页文件。缺少首页时在 `OUT_DIR` 生成提示页，API 仍可用。前端更新后重新构建 `nyorud` 即可，包括 `--release` 构建。运行时只查嵌入的资源表。

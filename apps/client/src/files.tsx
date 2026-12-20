@@ -171,7 +171,7 @@ export function Files() {
       </View>
       <If when={!entries().length}><Note text={busy() ? "正在读取目录…" : "目录为空"} /></If>
       <Each of={entries()}>{item => <View class="flex-row items-center gap-2 border-b border-[#2a304b] pb-2">
-        <View role="button" class="flex-1 cursor-pointer py-2" disabled={busy()} onPress={() => open(item())}>
+        <View role="button" class="flex-1 motion-safe:transition-colors motion-safe:duration-150 hover:bg-[#191e37] rounded-md py-2" disabled={busy()} onPress={() => open(item())}>
           <Text class={item().is_dir ? "text-sm text-[#c1b2ff]" : "text-sm text-[#f2f3ff]"}>{item().name + (item().is_dir ? "/" : "")}</Text>
         </View>
         <If when={!item().is_dir}><Note text={sizeLabel(item().size)} /><Action small label="下载" disabled={busy()} onPress={() => download(item())} /></If>

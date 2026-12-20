@@ -18,7 +18,6 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-pub const DEMO_HOST: &str = "night-lab";
 const MAX_INPUT: usize = 64 * 1024;
 
 pub fn size(req: &Value) -> Result<(u16, u16)> {
@@ -166,7 +165,6 @@ pub struct Session {
     private: bool,
     display: Arc<Display>,
     writer: Option<mpsc::Sender<Instruction>>,
-    pub demo_stage: u8,
     trail: Vec<Value>,
     /// 分支血统：父会话 id 与本会话的分支列表，根会话为 None/空。
     pub parent: Option<String>,
@@ -219,11 +217,6 @@ impl Session {
         s.writer = Some(tx);
         s
     }
-    pub fn demo(_now: u64) -> Self {
-        let s = Self::new("demo", DEMO_HOST, "Night Lab", "muse", 76, 23, 0, None);
-        s.display.feed(b"\x1b[38;5;147mnyoru\x1b[0m  /  isolated demo\r\n\r\n\x1b[38;5;122mdeploy@night-lab\x1b[0m:\x1b[38;5;111m~/blog\x1b[0m$ ./verify\r\n\x1b[38;5;245mprocess 4821   /   marker LUNA-17\x1b[0m\r\n\r\n  \x1b[38;5;122m[ok]\x1b[0m  Blog assets ready\r\n  \x1b[38;5;122m[ok]\x1b[0m  Health check passed\r\n\r\n\x1b[38;5;222m[1/2]\x1b[0m Confirm the preview (first) > ");
-        s
-    }
     fn new(
         kind: &'static str,
         host: &str,
@@ -247,7 +240,6 @@ impl Session {
             display: Arc::new(Display::new(cols, rows)),
             writer: None,
             recording: None,
-            demo_stage: 0,
             trail: vec![],
             parent: parent.map(str::to_owned),
             children: vec![],
@@ -256,9 +248,6 @@ impl Session {
         };
         s.record(actor, "open");
         s
-    }
-    pub fn is_demo(&self) -> bool {
-        self.host == DEMO_HOST
     }
     /// 远程 SSH 会话：branch 只对这类会话开放。
     pub fn is_remote(&self) -> bool {
@@ -270,7 +259,7 @@ impl Session {
     /// 开录（Q41/Q12）：默认不录；私密会话拒录，已录会话幂等返回。
     pub fn start_recording(&mut self, home: &Path) -> Result<()> {
         ensure!(!self.private, "PRIVATE_RECORDING");
-        ensure!(!self.is_demo() && !self.ended(), "FORBIDDEN");
+        ensure!(!self.ended(), "FORBIDDEN");
         if self.recording.is_some() {
             return Ok(());
         }
@@ -322,7 +311,7 @@ impl Session {
         if (self.control.holder().is_some() || self.control.recipient().is_some()) && self.ended() {
             self.control.release();
             self.record("worker", "ended");
-        } else if !self.is_demo() && self.control.expire(now) {
+        } else if self.control.expire(now) {
             self.record("worker", "expired");
         }
     }
@@ -352,7 +341,7 @@ impl Session {
             "status":if self.ended(){"ended"}else{"live"},"private":self.private,
             "can_write":actor.write && !self.ended() && ctl.holder()==Some(&actor.id),
             "recording":self.recording.is_some(),
-            "note":self.note,"participants":self.participants,"demo":self.is_demo(),"stage":self.demo_stage,
+            "note":self.note,"participants":self.participants,
             "parent":&self.parent,"children":&self.children,"cols":self.cols,"rows":self.rows})
     }
     pub fn observe(&mut self, actor: &Actor, after: Option<u64>) -> Value {
@@ -365,50 +354,24 @@ impl Session {
         data
     }
     async fn write(&mut self, op: Write) -> Result<()> {
-        if let Some(tx) = &self.writer {
-            let (reply, rx) = oneshot::channel();
-            tx.send(Instruction { op, reply })
-                .await
-                .map_err(|_| anyhow::anyhow!("ENDED"))?;
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(8), rx).await,
-                Ok(Ok(true))
-            ) {
-                self.display.ended.store(true, Ordering::Release);
-                self.writer = None;
-                bail!("RESULT_UNKNOWN");
-            }
-        } else {
-            match op {
-                Write::Close => self.display.ended.store(true, Ordering::Release),
-                Write::Size(c, r) => self.display.resize(c, r),
-                Write::Keys(s) => {
-                    let stage = self.demo_stage;
-                    let (expected, response) = match stage {
-                        0 => (
-                            "first",
-                            "first\r\n  \x1b[38;5;122m[ok]\x1b[0m  Preview confirmed once\r\n\r\n\x1b[38;5;222m[2/2]\x1b[0m Confirm handoff (second) > ",
-                        ),
-                        1 => (
-                            "second",
-                            "second\r\n  \x1b[38;5;122m[ok]\x1b[0m  Handoff confirmed once\r\n\r\n\x1b[38;5;122mDONE\x1b[0m  pid 4821   /   LUNA-17   /   first=1  second=1\r\n",
-                        ),
-                        _ => bail!("ENDED"),
-                    };
-                    ensure!(s.trim() == expected, "DEMO_ANSWER");
-                    self.display.feed(response.as_bytes());
-                    self.demo_stage += 1;
-                    if self.demo_stage == 2 {
-                        self.display.ended.store(true, Ordering::Release);
-                    }
-                }
-            }
+        let Some(tx) = &self.writer else {
+            bail!("ENDED");
+        };
+        let (reply, rx) = oneshot::channel();
+        tx.send(Instruction { op, reply })
+            .await
+            .map_err(|_| anyhow::anyhow!("ENDED"))?;
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(8), rx).await,
+            Ok(Ok(true))
+        ) {
+            self.display.ended.store(true, Ordering::Release);
+            self.writer = None;
+            bail!("RESULT_UNKNOWN");
         }
         Ok(())
     }
     pub async fn act(&mut self, actor: &Actor, req: &Value, op: &str, now: u64) -> Result<Value> {
-        // Guided steps stay valid while the user reads the instructions.
-        let now = if self.is_demo() { 0 } else { now };
         ensure!(self.can_view(actor), "FORBIDDEN");
         if op == "observe" {
             return Ok(self.observe(actor, req["after"].as_u64()));
