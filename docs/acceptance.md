@@ -164,3 +164,15 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - 续传已验证 Worker 重启后恢复 SQLite 中的传输合同和确认范围。未验证写入过程中丢包、界面自动续传、接近 512 MiB 上限和磁盘空间不足。远端临时文件仍需保留，Worker 退出会结束普通 SSH 会话，凭据不会随配对恢复自动解锁。
 
 本次增量包位于 `release/Nyoru-0.1.0-linux-x86_64-server-pairing.tar.gz`，SHA-256 为 `9eaffff01904549c12bd4c9e1cf177ca63efc86dd358460dc6e86956f3dbee14`。该包的程序内容与已部署版本一致，服务器上的 `/opt/nyoru` 已更新，服务端数据目录 `/var/lib/nyoru` 未清空，Worker、Daemon 和 Relay 重启后均为 active。旧程序目录保留在 `/opt/nyoru.backup-20261220T100901Z-pairing`。
+
+## NSH 原生桌面迁移增量记录（2026-12-20）
+
+| 项目 | 判定 | 证据 |
+|---|---|---|
+| 原生工作区壳层 | 通过 | `pnpm check:nsh`；`nsh test apps/client` 覆盖窗口入口、工作区导航、本地 PowerShell 入口和会话信息 |
+| 本地终端输入 | 通过 | `App.test.tsx` 模拟 `input` RPC，核对 `echo nsh\n` 载荷和输入栏提交路径 |
+| ANSI 终端状态 | 通过 | `ansi-terminal.ts` 单测覆盖 ANSI 颜色、中文宽字符、光标移动与隐藏；Canvas 重放 `Frame.ansi` 增量流 |
+| 会话交接 | 通过 | `App.test.tsx` 覆盖弹窗、接收者、交接说明、`handoff` RPC 和交接后 `等待接手` 状态 |
+| 结果不明语义 | 已接入 | NSH RPC 客户端保留唯一 `request_id`，`RESULT_UNKNOWN` 提示要求先核对会话，未自动重发 |
+
+这组证据是 NSH headless 和本地模拟后台验收。尚未替代真实 Windows 原生窗口、真实 SSH 主机、真实多实例交接及跨平台图形会话验收。完整终端搜索、滚动历史、文件传输、主机记忆、Agent 授权和通知仍在 NSH 入口中继续迁移。
