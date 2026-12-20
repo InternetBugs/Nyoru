@@ -133,6 +133,8 @@ export function ManageHost() {
       <Action accent label={host.unlocked ? "新建终端" : "解锁凭据"} disabled={busy()} onPress={() => openHost(host, true)} />
       <If when={host.unlocked}><Action label="锁定凭据" disabled={busy()} onPress={() => void change("lock")} /></If>
       <If when={host.unlocked}><Action label="文件" onPress={() => showPanel("files", host.id)} /></If>
+      <Action label="记忆" onPress={() => showPanel("memory", host.id)} />
+      <If when={host.unlocked}><Action label="资源" onPress={() => showPanel("resources", host.id)} /></If>
     </View>
     <Field label="分组 ID，留空清除" value={group()} set={group.set} />
     <Action label="更新分组" disabled={busy() || group() === (host.group ?? "")} onPress={() => void change("set_host_group", { group: group().trim() || null })} />

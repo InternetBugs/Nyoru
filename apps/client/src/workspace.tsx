@@ -2,6 +2,7 @@ import { Image, Scroll, Text, View, cleanup, computed, keymap, signal, windowSiz
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
+import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
 import { TerminalPane, fontSize, terminalTools } from "./terminal";
@@ -18,6 +19,7 @@ function TitleBar() {
     <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
     <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
     <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
+    <Action small quiet label="片段" onPress={() => showPanel("snippets")} />
     <View class="flex-1" />
     <If when={!!selected()}>
       <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
@@ -125,6 +127,8 @@ function Toolbar() {
     <View class="flex-1" />
     <If when={activeFrame()?.kind !== "local" && workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
       <Action label="文件" small onPress={() => showPanel("files")} />
+      <Action label="记忆" small onPress={() => showPanel("memory")} />
+      <Action label="资源" small onPress={() => showPanel("resources")} />
     </If>
     <If when={live() && !activeFrame()?.claimed_by && !!target() && (target() === identity()?.id || (identity()?.owner && target() === "owner"))}>
       <Action label="领取任务" small accent disabled={busy()} onPress={() => act("claim")} />
@@ -228,5 +232,8 @@ export function WorkspaceShell() {
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
     <If when={modal() === "import"}><ImportHosts /></If>
     <If when={modal() === "files"}><Files /></If>
+    <If when={modal() === "memory"}><Memories /></If>
+    <If when={modal() === "resources"}><Resources /></If>
+    <If when={modal() === "snippets"}><Snippets /></If>
   </View>;
 }
