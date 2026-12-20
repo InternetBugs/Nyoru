@@ -29,8 +29,6 @@ use zeroize::ZeroizeOnDrop;
 struct Args {
     #[arg(long, env = "NYORU_HOME")]
     data_dir: Option<PathBuf>,
-    #[arg(long)]
-    demo: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, ZeroizeOnDrop)]
@@ -66,16 +64,6 @@ impl Actor {
     }
     fn can_host(&self, host: &str) -> bool {
         self.owner || self.hosts.iter().any(|id| id == host)
-    }
-    fn lab(id: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            owner: false,
-            local: false,
-            write: true,
-            approve: false,
-            hosts: vec![session::DEMO_HOST.to_string()],
-        }
     }
 }
 
@@ -166,7 +154,6 @@ fn safe_error(e: anyhow::Error) -> Value {
         "TRANSFER_HASH_MISMATCH" => "文件校验失败，文件没有提交",
         "SFTP_CHUNK_TOO_LARGE" => "传输分块超过大小限制",
         "NOT_EMPTY" => "目录不为空，不能删除。请先移除其中的内容",
-        "DEMO_ONLY" => "隔离演示不连接真实主机",
         "PRIVATE" => "私密终端不可分享，请另开一个会话",
         "ENDED" => "连接已结束，请新建终端",
         "LIMIT_REACHED" => "已达到本地资源上限，请先关闭不用的会话",
@@ -203,13 +190,11 @@ async fn main() -> Result<()> {
         &home,
         secret_file(&home, "owner.token", true)?,
         &token,
-        args.demo,
     )?;
     let device = Arc::new(engine::Device::open(&home)?);
     let mut initial = Workspace::new(
         store,
         snippets::Snippets::open(&home)?,
-        args.demo,
         device,
         home.clone(),
     )?;

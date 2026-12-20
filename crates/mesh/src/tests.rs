@@ -206,3 +206,20 @@ async fn relay_rpc_keeps_the_end_to_end_protocol() -> Result<()> {
     relay_task.abort();
     Ok(())
 }
+
+#[test]
+fn restored_identity_requires_matching_key_and_never_rewinds_versions() -> Result<()> {
+    let node = Node::new("lab")?;
+    let peer = Node::new("lab")?;
+    let mut mixed = node.identity_material();
+    mixed.private_key = peer.identity_material().private_key;
+    assert!(matches!(Node::from_identity("lab", mixed), Err(Error::Identity)));
+    let restored = Node::from_identity("lab", node.identity_material())?;
+    assert_eq!(restored.anchor(), node.anchor());
+    restored.pair(peer.anchor(), [Scope::host("h")])?;
+    restored.restore_version("h", 8)?;
+    assert_eq!(restored.restore_version("h", 7), Err(Error::Replay));
+    assert_eq!(restored.restore_version("other", 9), Err(Error::Denied));
+    assert_eq!(restored.check_version("h", 8, false), Err(Error::Replay));
+    Ok(())
+}

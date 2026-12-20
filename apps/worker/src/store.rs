@@ -7,13 +7,18 @@ use ring::hmac;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use subtle::ConstantTimeEq;
 
 pub struct Store {
     conn: Connection,
     journal_key: hmac::Key,
     owner: String,
+    peer_progress: Arc<PeerProgress>,
 }
 
 /// 一条逐项审批快照。id 是 owner 面的复合编号 "agent/request"。
@@ -48,17 +53,62 @@ pub struct TransferRecord {
     pub committing: bool,
 }
 
+/// Public pairing metadata. The local mesh private keys stay in protected
+/// files under NYORU_HOME and never enter this table or a sync update.
+pub struct PeerRecord {
+    pub workspace: String,
+    pub host_id: String,
+    pub peer_device: String,
+    pub credential: bool,
+    pub sync_anchor: Vec<u8>,
+    pub rpc_anchor: Vec<u8>,
+    pub imported_key: bool,
+    pub sync_version: u64,
+    pub rpc_sent: u64,
+    pub rpc_received: u64,
+}
+
+/// A second SQLite connection used by mesh callbacks. RPC sequence numbers
+/// must be committed before a request is offered or dispatched, while the
+/// normal Worker connection may be held by the request handler.
+pub(crate) struct PeerProgress {
+    conn: Mutex<Connection>,
+}
+
+impl PeerProgress {
+    fn open(path: &Path) -> Result<Arc<Self>> {
+        let conn = Connection::open(path.join("workspace.sqlite3"))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(Arc::new(Self {
+            conn: Mutex::new(conn),
+        }))
+    }
+
+    pub(crate) fn save_rpc(&self, sent: bool, value: u64) -> Result<()> {
+        let column = if sent { "rpc_sent" } else { "rpc_received" };
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("PEER_PROGRESS_LOCKED"))?;
+        let changed = conn.execute(
+            &format!("UPDATE peer_pairing SET {column}=?1 WHERE id=1 AND {column}<?1"),
+            [value],
+        )?;
+        ensure!(changed == 1, "PEER_UNPAIRED");
+        Ok(())
+    }
+}
+
 fn verifier(secret: &str) -> String {
     format!("{:x}", Sha256::digest(secret.as_bytes()))
 }
 
 impl Store {
-    pub fn open(home: &Path, owner: String, worker: &str, demo: bool) -> Result<Self> {
+    pub fn open(home: &Path, owner: String, worker: &str) -> Result<Self> {
         let conn = Connection::open(home.join("workspace.sqlite3"))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;
         PRAGMA foreign_keys=ON;
         PRAGMA synchronous=FULL;
-        CREATE TABLE IF NOT EXISTS env(id INTEGER PRIMARY KEY CHECK(id=1),demo INTEGER);
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, profile TEXT NOT NULL, sealed BLOB);
         CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, allowed TEXT NOT NULL, verifier TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -76,13 +126,53 @@ impl Store {
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);
-        CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);")?;
+        CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS peer_pairing(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, host_id TEXT NOT NULL, peer_device TEXT NOT NULL, credential INTEGER NOT NULL, sync_anchor BLOB NOT NULL, rpc_anchor BLOB NOT NULL, imported_key INTEGER NOT NULL DEFAULT 0, sync_version INTEGER NOT NULL DEFAULT 0, rpc_sent INTEGER NOT NULL DEFAULT 0, rpc_received INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL); ")?;
         if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transfers') WHERE name='committing')",
             [],
             |row| row.get::<_, bool>(0),
         )? {
             conn.execute("ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        let peer_imported_key: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='imported_key')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !peer_imported_key {
+            conn.execute(
+                "ALTER TABLE peer_pairing ADD COLUMN imported_key INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let peer_sync_version: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='sync_version')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !peer_sync_version {
+            conn.execute(
+                "ALTER TABLE peer_pairing ADD COLUMN sync_version INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        for column in ["rpc_sent", "rpc_received"] {
+            let exists: bool = conn.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='{column}')"
+                ),
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                conn.execute(
+                    &format!(
+                        "ALTER TABLE peer_pairing ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                    ),
+                    [],
+                )?;
+            }
         }
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
@@ -104,16 +194,17 @@ impl Store {
             )?;
             conn.execute_batch("PRAGMA foreign_keys=ON")?;
         }
-        conn.execute("INSERT OR IGNORE INTO env VALUES(1,?1)", [demo])?;
-        ensure!(
-            conn.query_row("SELECT demo FROM env", [], |r| r.get::<_, bool>(0))? == demo,
-            "Choose a separate data directory for demo mode"
-        );
+        let peer_progress = PeerProgress::open(home)?;
         Ok(Self {
             conn,
             owner,
             journal_key: hmac::Key::new(hmac::HMAC_SHA256, worker.as_bytes()),
+            peer_progress,
         })
+    }
+
+    pub(crate) fn peer_progress(&self) -> Arc<PeerProgress> {
+        self.peer_progress.clone()
     }
 
     pub fn authenticate(&self, token: &str, web: bool, req: &Value) -> Result<Actor> {
@@ -166,8 +257,7 @@ impl Store {
         } else {
             let id = as_id(&req["id"])?;
             ensure!(
-                id != "owner" && !id.starts_with("web-") && !id.starts_with("ext-")
-                    && id != "demo",
+                id != "owner" && !id.starts_with("web-") && !id.starts_with("ext-"),
                 "INVALID_ARGUMENT"
             );
             let mode = text_field(req, "mode", 12)?;
@@ -592,6 +682,58 @@ impl Store {
             }
         }
         Ok(records)
+    }
+    pub fn peer_get(&self) -> Result<Option<PeerRecord>> {
+        self.conn
+            .query_row(
+                "SELECT workspace,host_id,peer_device,credential,sync_anchor,rpc_anchor,imported_key,sync_version,rpc_sent,rpc_received
+                 FROM peer_pairing WHERE id=1",
+                [],
+                |row| {
+                    Ok(PeerRecord {
+                        workspace: row.get(0)?,
+                        host_id: row.get(1)?,
+                        peer_device: row.get(2)?,
+                        credential: row.get(3)?,
+                        sync_anchor: row.get(4)?,
+                        rpc_anchor: row.get(5)?,
+                        imported_key: row.get(6)?,
+                        sync_version: row.get(7)?,
+                        rpc_sent: row.get(8)?,
+                        rpc_received: row.get(9)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+    pub fn peer_save(&self, peer: &PeerRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO peer_pairing(id,workspace,host_id,peer_device,credential,sync_anchor,rpc_anchor,imported_key,sync_version,rpc_sent,rpc_received,created)
+             VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(id) DO UPDATE SET workspace=excluded.workspace,host_id=excluded.host_id,
+             peer_device=excluded.peer_device,credential=excluded.credential,sync_anchor=excluded.sync_anchor,
+             rpc_anchor=excluded.rpc_anchor,imported_key=excluded.imported_key,sync_version=excluded.sync_version,
+             rpc_sent=excluded.rpc_sent,rpc_received=excluded.rpc_received,created=excluded.created",
+            params![
+                peer.workspace,
+                peer.host_id,
+                peer.peer_device,
+                peer.credential,
+                peer.sync_anchor,
+                peer.rpc_anchor,
+                peer.imported_key,
+                peer.sync_version,
+                peer.rpc_sent,
+                peer.rpc_received,
+                unix(),
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn peer_delete(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM peer_pairing WHERE id=1", [])?;
+        Ok(())
     }
     pub fn insert(&self, host: &Host, sealed: Option<Vec<u8>>) -> Result<()> {
         // A subsequent snapshot, even a newer one, cannot restore a deleted identity.

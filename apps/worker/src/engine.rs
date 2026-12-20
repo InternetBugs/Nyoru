@@ -35,10 +35,9 @@ pub struct Workspace {
     stopping: bool,
     in_flight: usize,
     sessions: Vec<Session>,
-    demo: bool,
     receipts: VecDeque<(String, String, Value)>,
     /// 录像（Q41/Q12）与设备密钥同根：NYORU_HOME/recordings。
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     /// 活动中的本地端口转发（Worker 重启后由档案恢复则不自动重建，
     /// live=false 由 UI 展示，用户可手动删除）。
     forwards: Vec<ForwardEntry>,
@@ -186,11 +185,11 @@ const KNOWN_OPS: &[&str] = &[
     "forget_host", "import_scan", "import_commit",
     // 身份与授权
     "agents", "grant", "web_login", "revoke", "approve_memory",
-    // 恢复、片段、演示、录像、转发、提醒、审批
+    // 恢复、片段、录像、转发、提醒、审批
     "recovery_list", "recovery_set", "recovery_intake", "recovery_confirm",
     "recovery_accept", "recovery_grant", "recovery_claim",
     "snippet_list", "snippet_save", "snippet_delete",
-    "demo", "dismiss", "shutdown",
+    "dismiss", "shutdown",
     "recording_list", "recording_read", "recording_delete", "recording_start",
     "forward_add", "forward_list", "forward_remove",
     "reverse_add", "reverse_list", "reverse_remove",
@@ -407,11 +406,10 @@ impl Workspace {
     pub fn new(
         store: Store,
         snippets: Snippets,
-        demo: bool,
         device: Arc<Device>,
         home: PathBuf,
     ) -> Result<Self> {
-        let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
+        let peer_progress = store.peer_progress();
         let mut transfers = HashMap::new();
         for record in store.transfers()? {
             match FileTransfer::from_record(&record) {
@@ -426,8 +424,28 @@ impl Workspace {
                 }
             }
         }
+        let peers = match store.peer_get()? {
+            Some(record) => match crate::peer::Peers::restore(
+                &home,
+                device.clone(),
+                record,
+                peer_progress.clone(),
+            ) {
+                Ok(peers) => peers,
+                Err(error) => {
+                    eprintln!("discarding invalid persisted pairing: {error}");
+                    store.peer_delete()?;
+                    crate::peer::clear_persisted(&home)?;
+                    crate::peer::Peers::new(peer_progress.clone())
+                }
+            },
+            None => {
+                crate::peer::clear_persisted(&home)?;
+                crate::peer::Peers::new(peer_progress.clone())
+            }
+        };
         Ok(Self {
-            peers: crate::peer::Peers::new(),
+            peers,
             device,
             snippets,
             stopping: false,
@@ -436,8 +454,7 @@ impl Workspace {
                 store,
                 keys: HashMap::new(),
             },
-            sessions,
-            demo,
+            sessions: vec![],
             receipts: VecDeque::new(),
             home,
             forwards: vec![],
@@ -472,7 +489,7 @@ impl Workspace {
         )
     }
     fn identity(&self, actor: &Actor) -> Value {
-        json!({"id":actor.id,"instance_id":actor.id,"owner":actor.owner,"role":if actor.owner{"owner"}else if actor.approve{"approve"}else if actor.write{"operate"}else{"observe"},"local":actor.local,"demo":self.demo,"version":env!("CARGO_PKG_VERSION")})
+        json!({"id":actor.id,"instance_id":actor.id,"owner":actor.owner,"role":if actor.owner{"owner"}else if actor.approve{"approve"}else if actor.write{"operate"}else{"observe"},"local":actor.local,"version":env!("CARGO_PKG_VERSION")})
     }
     async fn local(&mut self, actor: &Actor, req: &Value, op: &str, ms: u64) -> Result<Value> {
         self.update(ms);
@@ -480,7 +497,7 @@ impl Workspace {
         match op {
             "shutdown" if actor.local => {
                 ensure!(
-                    self.in_flight == 0 && self.sessions.iter().all(|s| s.ended() || s.is_demo()),
+                    self.in_flight == 0 && self.sessions.iter().all(Session::ended),
                     "WORKSPACE_BUSY"
                 );
                 self.stopping = true;
@@ -493,12 +510,11 @@ impl Workspace {
                 let hosts = self.catalog.list(actor, req)?;
                 let mut sessions = self.visible(actor);
                 sessions.as_array_mut().unwrap().retain(|s| {
-                    (s["demo"] == true && req["query"].as_str().unwrap_or_default().is_empty())
-                        || hosts
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|h| h["id"] == s["host_id"])
+                    hosts
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|h| h["id"] == s["host_id"])
                 });
                 Ok(json!({"hosts":hosts,"sessions":sessions}))
             }
@@ -657,16 +673,12 @@ impl Workspace {
                 self.snippets.delete(id)?;
                 Ok(json!({"deleted":true}))
             }
-            "demo" if actor.owner => {
-                self.sessions.retain(|s| !s.is_demo());
-                self.add(Session::demo(ms), actor)
-            }
             "dismiss" if actor.owner => {
                 let id = as_id(&req["session_id"])?;
                 ensure!(
                     self.sessions
                         .iter()
-                        .any(|s| s.id == id && (s.ended() || s.is_demo())),
+                        .any(|s| s.id == id && s.ended()),
                     "HOST_BUSY"
                 );
                 self.sessions.retain(|s| s.id != id);
@@ -683,21 +695,9 @@ impl Workspace {
                 if op == "session" {
                     return Ok(s.info(actor));
                 }
-                let acting;
-                let actor = if let Some(role) = req.get("demo_as") {
-                    ensure!(s.is_demo() && actor.owner && role == "codex", "FORBIDDEN");
-                    acting = Actor::lab("codex");
-                    &acting
-                } else {
-                    actor
-                };
                 if matches!(op, "handoff" | "share") {
                     let to = as_id(&req["to"])?;
-                    if s.is_demo() {
-                        ensure!(to == "codex" || to == "owner", "RECIPIENT_DENIED");
-                    } else {
-                        db.recipient(to, &s.host, op == "handoff")?;
-                    }
+                    db.recipient(to, &s.host, op == "handoff")?;
                 }
                 s.act(actor, req, op, ms).await
             }
@@ -1053,7 +1053,6 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
     let peer = op.starts_with("peer_");
     if peer {
         ensure!(actor.local && !from_peer, "FORBIDDEN");
-        ensure!(!w.demo, "DEMO_ONLY");
     }
     // The target Worker authorizes and executes the inner request. Polling a
     // remote terminal must not journal every read on the viewing device.
@@ -1220,7 +1219,6 @@ async fn outside(
             ),
         "FORBIDDEN"
     );
-    ensure!(!state.lock().await.demo, "DEMO_ONLY");
     match op {
         "file_transfer_start"
         | "file_transfer_chunk"

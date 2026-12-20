@@ -139,7 +139,8 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 |---|---|---|
 | 系统密钥库 | 通过（Windows） | `tests/integration/keychain.py` · 随机隔离主机凭据写入 Windows 系统凭据管理器，锁定后无口令解锁，Worker 与 Daemon 重启后恢复，移除主机时删除条目。Linux Secret Service 未运行时应记录 BLOCK，不能当作失败后明文回退。 |
 | 跨网络显式中继 | 通过（仓库内原型） | `cargo test -p nyoru-mesh` · 直连不可用后显式使用 RelayServer 完成同步，RPC 继续端到端 TLS，Relay 只配对并转发字节。 |
-| 大文件分块传输 | 通过（隔离 SSH） | `tests/integration/large_transfer.py` · 5 MiB 乱序上传、确认范围查询、分块下载、最终 SHA-256、取消临时文件、启动后版本冲突和路径逃逸。Web 文件面已切换到同一分块接口，单次业务上限为 512 MiB。 |
+| 大文件分块传输 | 通过（隔离 SSH） | `tests/integration/large_transfer.py` · 5 MiB 乱序上传、Worker 重启后按原 transfer_id 恢复确认范围并补齐、分块下载、最终 SHA-256、取消临时文件、启动后版本冲突和路径逃逸。Web 文件面已切换到同一分块接口，单次业务上限为 512 MiB。 |
+| Worker 重启后的配对恢复 | 通过（隔离双 Worker） | `tests/integration/peers.py` · 复用本机 mesh 证书和私钥、恢复对端 sync/RPC 锚点、持久化 RPC 收发序号并通过单边 Worker 重启后继续调用、确认监听地址重置、凭据保持锁定、恢复后可完成受限同步、撤销后配对和导入凭据不回归。 |
 
 ### Windows 自用包与 Linux 公网实测（2026-12-20）
 
@@ -147,7 +148,7 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - 原失败记录中接收端等候 10 秒后退出，发送端在第 14 秒接入。NYR2 区分等待配对和 TLS 数据交换，使用随机挑战验证票据并按角色配对。已轮换旧票据，文件权限为 root 所有、0600，systemd 通过 LoadCredential 注入。旧版与 NYR2 不能混用。
 - [公网联动脚本](../tests/integration/public_relay.py) 在两端使用隔离工作区，两次通过。主机资料单独发送时 Linux 拒绝无凭据登录。第二次接收开始 14 秒后 Windows 发送选中的临时密钥，双方收据一致。受限 RPC 仅能看到一台主机，管理请求被拒。Linux Worker 经回环反向转发连接临时 SSH 夹具，两次回答在同一终端各执行一次。撤销 Agent 后 RPC 被拒，撤销配对后导入凭据锁定。服务器正式工作区没有保留测试配对。
 - Windows 另用临时密钥验证真实 OpenSSH SFTP。服务器临时监听仅绑定回环，限制为隔离目录中的 SFTP，Windows 经 SSH 本地转发连接。系统密钥库锁定后再次解锁成功。乱序上传 5 MiB 加 137 字节，在一个分块确认后关闭隧道，离线查询已确认范围。重新建立隧道后仅补齐其余分块，Linux sha256sum 与 Windows 下载结果均匹配原文件。已清理临时服务、文件和 Windows 凭据条目。
-- [大文件回归](../tests/integration/large_transfer.py) 补验开始时指定的 SHA-256 不允许在提交时替换。Web 逐块读取上传文件并增量计算校验值，下载使用分块 Blob。通过 Web 类型检查、构建、Windows 便携包内容核对、普通与演示工作区隔离、关窗后后台存活测试。
+- [大文件回归](../tests/integration/large_transfer.py) 补验开始时指定的 SHA-256 不允许在提交时替换。Web 逐块读取上传文件并增量计算校验值，下载使用分块 Blob。通过 Web 类型检查、构建、Windows 便携包内容核对、桌面工作区隔离、关窗后后台存活测试。
 
 两个归档位于本机 release/self-8bf3470。程序源码为 8bf3470，Windows 自用启动脚本更新至 c1a017a。四个 EXE 与实测程序一致。在独立环境实际启动 Personal.cmd 并核对了自用工作区路径和本机所有者身份。
 
@@ -159,5 +160,7 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 ### 仍未验收的范围
 
 - Windows 的系统密钥库结果仅适用于本次桌面会话。Linux 桌面和 macOS 暂缓。
-- 公网中继仅验证一条真实路径。NAT 穿透、跨网直连、多网络切换、长时间断线和容量仍待验证。配对依赖当前 Worker，重启后需要重新配对。
-- 续传验证使用 Worker API，在已确认分块之间断开隧道。未验证写入过程中丢包、界面自动续传、接近 512 MiB 上限和磁盘空间不足。传输状态仅保留在 Worker 内存中，Worker 重启后需重新发起并核对未提交的临时文件。
+- 公网中继仅验证一条真实路径。NAT 穿透、跨网直连、多网络切换、长时间断线和容量仍待验证。配对恢复已在隔离双 Worker 中验证，Linux 桌面和 macOS 继续暂缓。
+- 续传已验证 Worker 重启后恢复 SQLite 中的传输合同和确认范围。未验证写入过程中丢包、界面自动续传、接近 512 MiB 上限和磁盘空间不足。远端临时文件仍需保留，Worker 退出会结束普通 SSH 会话，凭据不会随配对恢复自动解锁。
+
+本次增量包位于 `release/Nyoru-0.1.0-linux-x86_64-server-restart.tar.gz`，SHA-256 为 `c5f24cb6b8b6c76ce1d6b727a4122145c04faa41792c8685d8847933fe032c90`。该包已部署到 `43.129.181.246` 的 `/opt/nyoru`，服务端数据目录 `/var/lib/nyoru` 未清空，Worker、Daemon 和 Relay 重启后均为 active。

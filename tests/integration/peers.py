@@ -6,6 +6,7 @@ target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/peers.py
 
 import asyncio
 from contextlib import AsyncExitStack
+import argparse
 import os
 from pathlib import Path
 import sys
@@ -15,7 +16,7 @@ from uuid import uuid4
 # Reuse the isolated fixture, CLI stdin transport and exact PTY dialogue checks.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from e2e import Failure, ROOT, Runtime, WAIT, check, dialogue, observe, rpc
+from e2e import Failure, ROOT, Runtime, WAIT, check, dialogue, observe, rpc, stop
 
 
 BIND = "127.0.0.1:0"
@@ -23,7 +24,7 @@ FORBIDDEN = {"FORBIDDEN"}
 
 
 async def local(node, op, **args):
-    if (op.startswith("peer_") and op != "peer_info") or op == "web_login":
+    if (op.startswith("peer_") and op != "peer_info") or op in {"web_login", "shutdown", "unlock"}:
         args.setdefault("request_id", uuid4().hex)
     return await rpc(node.owner, op, **args)
 
@@ -39,8 +40,56 @@ async def start(node):
         while not (node.home / endpoint).exists():
             check(node.daemon.returncode is None, "Daemon stopped during startup")
             await asyncio.sleep(0.04)
-    who = await local(node, "whoami")
-    check(who["owner"] and who["local"] and not who["demo"], "unexpected local identity")
+    async with asyncio.timeout(WAIT):
+        while True:
+            check(node.worker.returncode is None and node.daemon.returncode is None,
+                  "service stopped during restart")
+            try:
+                who = await local(node, "whoami")
+                break
+            except Failure:
+                await asyncio.sleep(0.05)
+    check(who["owner"] and who["local"], "unexpected local identity")
+
+
+async def restart(node):
+    await local(node, "shutdown")
+    await asyncio.wait_for(node.worker.wait(), WAIT)
+    await stop(node.daemon)
+    await start(node)
+
+
+async def restart_worker_only(node):
+    await stop(node.worker)
+    await node.start_worker()
+    async with asyncio.timeout(WAIT):
+        while True:
+            check(node.daemon.returncode is None, "daemon stopped during Worker-only restart")
+            try:
+                who = await local(node, "whoami")
+                break
+            except Failure:
+                await asyncio.sleep(0.05)
+    check(who["owner"] and who["local"], "unexpected local identity after Worker-only restart")
+
+
+async def restart_pair(w, l, host_id):
+    before = {}
+    for node in (w, l):
+        info = await local(node, "peer_info")
+        before[node] = (info["invite"]["sync"], info["invite"]["rpc"])
+    await restart(w)
+    await restart(l)
+    for node, peer in ((w, l), (l, w)):
+        info = await local(node, "peer_info")
+        check(info["initialized"] and info["paired"] and info["host_id"] == host_id,
+              "Worker restart did not restore the pairing record")
+        check(info["invite"]["sync"] == before[node][0]
+              and info["invite"]["rpc"] == before[node][1],
+              "Worker restart generated a new mesh identity")
+        check(info["sync_addr"] is None and info["rpc_addr"] is None,
+              "Worker restart unexpectedly restored a listener")
+    print("PASS  Worker restart restores the paired mesh identities and scope")
 
 
 async def pair(w, l, host_id):
@@ -83,6 +132,24 @@ async def reject_duplicates(w, l, target, other):
     print("PASS  Version replay, conflicting profile and out-of-scope credential rejected")
 
 
+async def sync_after_restart(w, l, target):
+    initial = await local(l, "hosts")
+    listener = await local(l, "peer_listen", kind="sync", bind=BIND)
+    await local(w, "peer_send", addr=listener["addr"], host_id=target,
+                version=1, denied={"PEER_REPLAY"})
+    check((await local(l, "peer_info"))["last_sync"].get("code") == "PEER_REPLAY",
+          "Worker restart did not restore the sync replay fence")
+    listener = await local(l, "peer_listen", kind="sync", bind=BIND)
+    await local(w, "peer_send", addr=listener["addr"], host_id=target,
+                version=3, denied=FORBIDDEN)
+    status = await local(l, "peer_info")
+    check(status["last_sync"].get("code") == "DUPLICATE_ID",
+          "restored pairing accepted an already-present host snapshot")
+    check(await local(l, "hosts") == initial,
+          "restored pairing changed the catalog during a duplicate sync")
+    print("PASS  Restored pairing can reconnect and safely reject a duplicate snapshot")
+
+
 async def provision(w, l, fixture):
     address = {"host": "127.0.0.1", "port": fixture["port"]}
     pin = (await local(w, "probe", **address))["fingerprint"]
@@ -105,12 +172,16 @@ async def provision(w, l, fixture):
     await pair(w, l, target)
     await sync(w, l, target, True)
     await reject_duplicates(w, l, target, other)
+    await restart_pair(w, l, target)
+    await sync_after_restart(w, l, target)
     profiles = {h["id"]: h for h in await local(l, "hosts")}
     check(set(profiles) == {other, target} and not profiles[other]["unlocked"]
-          and profiles[target]["unlocked"] and not profiles[target]["protected"],
-          "credential selection or storage mode mismatch")
+          and not profiles[target]["unlocked"] and not profiles[target]["protected"],
+          "credential selection or restart lock state mismatch")
     check(all(profiles[target][key] == val for key, val in profile.items()),
           "SSH endpoint, pin or login identity changed")
+    await local(l, "unlock", host_id=target,
+                auth={"kind": "key", "pem": fixture["client_private_key"]})
     print("PASS  One unlocked SSH key imported, unchecked control remained locked")
     return target, other
 
@@ -138,6 +209,11 @@ async def exercise(w, l, target, other):
     who = await rpc(remote, "whoami")
     check(who["id"] == "peer-agent" and not who["owner"] and not who["local"],
           "RPC did not use the restricted execution-node Agent")
+    await restart_worker_only(w)
+    who = await rpc(remote, "whoami")
+    check(who["id"] == "peer-agent" and not who["owner"] and not who["local"],
+          "RPC did not reconnect after a one-sided Worker restart")
+    print("PASS  One-sided Worker restart preserves RPC sequence progress")
     hosts = await rpc(remote, "hosts")
     check([h["id"] for h in hosts] == [target], "RPC escaped the selected host")
     check(await local(w, "events") == previous_events, "peer reads flooded the activity log")
@@ -179,12 +255,20 @@ async def exercise(w, l, target, other):
                 denied={"PEER_FAILED", "FORBIDDEN"})
     await local(w, "peer_revoke")
     await local(w, "peer_rpc", addr=addr, request={"op": "whoami"}, denied={"PEER_UNPAIRED"})
+    await restart(w)
+    await restart(l)
+    check(not (await local(w, "peer_info"))["paired"]
+          and not (await local(l, "peer_info"))["paired"],
+          "revoked pairing returned after Worker restart")
     print("PASS  Agent and pairing revocations enforced, imported key locked")
 
 
 async def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/debug")
+    options = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
-    binaries = {name: ROOT / "target/debug" / (name + suffix)
+    binaries = {name: options.bin_dir.resolve() / (name + suffix)
                 for name in ("nyoru", "nyoru-worker", "nyorud")}
     check(all(path.is_file() for path in binaries.values()), "missing target/debug binary")
     with tempfile.TemporaryDirectory(prefix="nyoru-peers-") as temp:

@@ -6,7 +6,7 @@ mod relay;
 mod tls;
 mod wire;
 
-pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE};
+pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE, RpcDirection, RpcProgress};
 pub use relay::{RelayServer, RelayTicket};
 
 #[cfg(test)]
@@ -94,6 +94,13 @@ pub struct Credential {
     pub bytes: Zeroizing<Vec<u8>>,
 }
 
+/// The certificate and PKCS#8 private key for one local mesh identity.
+/// Callers must keep the private key in a local protected file.
+pub struct IdentityMaterial {
+    pub certificate: Vec<u8>,
+    pub private_key: Zeroizing<Vec<u8>>,
+}
+
 /// A single, explicitly selected host snapshot. No automatic credential lookup.
 pub struct Update {
     pub host_id: String,
@@ -157,7 +164,7 @@ enum Pairing {
     Rpc(rpc::RpcPeer),
 }
 
-/// Ephemeral identity for one workspace and one peer. Share via Arc, not by cloning keys.
+/// One identity for one workspace and peer. Share via Arc.
 pub struct Node {
     workspace: String,
     identity: tls::Identity,
@@ -172,13 +179,47 @@ impl Node {
         if !valid_id(&workspace) {
             return Err(Error::Invalid);
         }
-        Ok(Self {
+        Ok(Self::with_identity(workspace, tls::Identity::generate()?))
+    }
+
+    fn with_identity(workspace: String, identity: tls::Identity) -> Self {
+        Self {
             workspace,
-            identity: tls::Identity::generate()?,
+            identity,
             peer: OnceLock::new(),
             revoked: watch::channel(false).0,
             versions: Mutex::default(),
-        })
+        }
+    }
+
+    /// Restore a local identity. The caller must still install the verified peer.
+    pub fn from_identity(workspace: impl Into<String>, material: IdentityMaterial) -> Result<Self> {
+        let workspace = workspace.into();
+        if !valid_id(&workspace) {
+            return Err(Error::Invalid);
+        }
+        let identity = tls::Identity::from_material(material.certificate, material.private_key)?;
+        Ok(Self::with_identity(workspace, identity))
+    }
+
+    /// Export the exact local identity so a higher layer can persist it in a
+    /// protected, local-only file.
+    pub fn identity_material(&self) -> IdentityMaterial {
+        IdentityMaterial {
+            certificate: self.identity.anchor().to_vec(),
+            private_key: Zeroizing::new(self.identity.private_key().to_vec()),
+        }
+    }
+
+    /// Restore the receive-side version fence before accepting network data.
+    pub fn restore_version(&self, id: &str, version: u64) -> Result<()> {
+        if !self.peer()?.scopes.contains_key(id) {
+            return Err(Error::Denied);
+        }
+        if version > 0 {
+            self.check_version(id, version, true)?;
+        }
+        Ok(())
     }
 
     /// Public DER certificate. Exchange over an independently authenticated channel.

@@ -7,7 +7,7 @@ use tokio_rustls::{
         ClientConfig, CommonState, RootCertStore, ServerConfig,
         client::Resumption,
         crypto::ring,
-        pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName},
         server::WebPkiClientVerifier,
         sign::{CertifiedKey, SingleCertAndKey},
         version::TLS13,
@@ -25,25 +25,42 @@ const ALPN: &[u8] = b"nyoru-mesh/1";
 pub(crate) struct Identity {
     cert: CertificateDer<'static>,
     resolver: Arc<SingleCertAndKey>,
+    private_key: Zeroizing<Vec<u8>>,
 }
 
 impl Identity {
     pub fn generate() -> Result<Self> {
         let generated = rcgen::generate_simple_self_signed(vec![NAME.to_owned()])
             .map_err(|_| Error::Identity)?;
-        let cert = generated.cert.der().clone();
         let key_pair = Zeroizing::new(generated.signing_key);
-        let key = PrivatePkcs8KeyDer::from(key_pair.serialized_der());
-        let signer = ring::sign::any_supported_type(&key.into()).map_err(|_| Error::Identity)?;
+        Self::from_material(
+            generated.cert.der().to_vec(),
+            Zeroizing::new(key_pair.serialized_der().to_vec()),
+        )
+    }
+
+    pub fn from_material(certificate: Vec<u8>, private_key: Zeroizing<Vec<u8>>) -> Result<Self> {
+        if !(1..=4096).contains(&certificate.len()) || !(1..=4096).contains(&private_key.len()) {
+            return Err(Error::Identity);
+        }
+        let cert = CertificateDer::from(certificate);
+        let key = PrivateKeyDer::try_from(private_key.as_slice()).map_err(|_| Error::Identity)?;
+        let signer = ring::sign::any_supported_type(&key).map_err(|_| Error::Identity)?;
         let certified = CertifiedKey::new(vec![cert.clone()], signer);
+        certified.keys_match().map_err(|_| Error::Identity)?;
         Ok(Self {
             cert,
             resolver: Arc::new(certified.into()),
+            private_key,
         })
     }
 
     pub fn anchor(&self) -> &[u8] {
         self.cert.as_ref()
+    }
+
+    pub fn private_key(&self) -> &[u8] {
+        self.private_key.as_ref()
     }
 
     pub fn pair(&self, anchor: &[u8]) -> Result<MutualTls> {

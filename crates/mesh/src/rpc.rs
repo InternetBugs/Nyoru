@@ -20,7 +20,20 @@ const DEADLINE: Duration = Duration::from_secs(30);
 pub const MAX_RPC_REQUEST: usize = 256 * 1024;
 pub const MAX_RPC_RESPONSE: usize = 1024 * 1024;
 
+pub enum RpcDirection {
+    Sent,
+    Received,
+}
+
+/// Progress belongs to one pairing. Persist before offering or dispatching a request.
+pub struct RpcProgress {
+    pub sent: u64,
+    pub received: u64,
+    pub save: Box<dyn Fn(RpcDirection, u64) -> Result<()> + Send + Sync>,
+}
+
 pub(super) struct RpcPeer {
+    progress: Option<RpcProgress>,
     tls: tls::MutualTls,
     // At most one active call in each direction. No unbounded replay cache.
     sent: Mutex<u64>,
@@ -30,14 +43,23 @@ pub(super) struct RpcPeer {
 impl Node {
     /// Configure a fresh Node exclusively for RPC with the verified DER anchor.
     pub fn pair_rpc(&self, anchor: &[u8]) -> Result<()> {
+        self.pair_rpc_with_progress(anchor, None)
+    }
+
+    pub fn pair_rpc_with_progress(
+        &self,
+        anchor: &[u8],
+        progress: Option<RpcProgress>,
+    ) -> Result<()> {
         self.ensure_active()?;
         if self.peer.get().is_some() {
             return Err(Error::AlreadyPaired);
         }
         let rpc = RpcPeer {
             tls: self.identity.pair_protocol(anchor, ALPN)?,
-            sent: Mutex::new(0),
-            received: Mutex::new(0),
+            sent: Mutex::new(progress.as_ref().map_or(0, |p| p.sent)),
+            received: Mutex::new(progress.as_ref().map_or(0, |p| p.received)),
+            progress,
         };
         self.peer
             .set(Pairing::Rpc(rpc))
@@ -68,6 +90,9 @@ impl Node {
             self.ensure_active()?;
             let mut socket = peer.tls.connect(addr).await?;
             *seq = seq.checked_add(1).ok_or(Error::Invalid)?;
+            if let Some(progress) = &peer.progress {
+                (progress.save)(RpcDirection::Sent, *seq)?;
+            }
             offer(&mut socket, &self.workspace, *seq, bytes.len()).await?;
             self.ensure_active()?;
             started = true;
@@ -104,6 +129,9 @@ impl Node {
             let tcp = crate::relay::connect(ticket, crate::relay::Role::RpcCall).await?;
             let mut socket = peer.tls.connect_stream(tcp).await?;
             *seq = seq.checked_add(1).ok_or(Error::Invalid)?;
+            if let Some(progress) = &peer.progress {
+                (progress.save)(RpcDirection::Sent, *seq)?;
+            }
             offer(&mut socket, &self.workspace, *seq, bytes.len()).await?;
             self.ensure_active()?;
             started = true;
@@ -203,6 +231,9 @@ impl Node {
             wire::respond(&mut socket, check).await?;
             let request = read_body(&mut socket, len).await?;
             self.ensure_active()?;
+            if let Some(progress) = &peer.progress {
+                (progress.save)(RpcDirection::Received, seq)?;
+            }
             *last = seq;
             let reply = Zeroizing::new(handler(request).await?);
             self.ensure_active()?;

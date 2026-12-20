@@ -1,6 +1,6 @@
 # Worker 手动配对与受限 RPC
 
-仅限非演示模式的本机 owner。沿用 Worker 的 JSON 请求信封和去重机制。除 `peer_info` 外，每个外层请求都带新的 `request_id`。每端只维护一组临时配对，固定一个测试主机 ID。重启后重新配对。
+仅限本机 owner。沿用 Worker 的 JSON 请求信封和去重机制。除 `peer_info` 外，每个外层请求都带新的 `request_id`。每端只维护一组配对，固定一个测试主机 ID。Worker 重启后恢复配对身份和对端锚点，监听地址与独占状态重置。
 
 | 操作 | 参数 | 成功时的 data |
 |---|---|---|
@@ -22,6 +22,14 @@
 3. L 本机用 `grant` 创建只授权该主机的 `observe` 或 `operate` Agent。L 调用 `peer_listen`，传 `kind:"rpc"`、`bind` 和此 Agent 的 `agent_token`。令牌仅交给 L，不能使用 owner 或 `web_login` 令牌。
 4. W 调用 `peer_rpc`，传 RPC 端口的 `addr` 和 `request:{"op":"whoami"}`。打开会话使用 `request:{"op":"open","host_id":"H","request_id":"open-1"}`。写操作的内层请求也要有独立的业务请求 ID。出现 `RESULT_UNKNOWN` 后查原操作状态，禁止自动重发。
 5. 双方分别 `peer_revoke`。跨机部署只绑定明确的私网或 VPN 接口，防火墙仅放行对端。本机测试用回环和动态端口。
+
+## Worker 重启恢复
+
+配对成功后，Worker 在本机 SQLite 保存工作区、主机范围、对端设备 ID、对端 sync/RPC 锚点和凭据许可。两组本机 mesh 证书与私钥保存在 NYORU_HOME 下的受保护文件中，不进入主机同步、Relay 或 Agent API。
+
+重启时会复用原本机证书和私钥，并重新安装对端锚点。`peer_info` 会继续显示已配对，`sync_addr` 和 `rpc_addr` 会为空，必须由用户再次调用 `peer_listen`。已同步的明文凭据仍保持锁定，用户需要显式解锁。`peer_revoke` 会删除配对记录、本机 mesh 身份文件和曾由对端导入的内存凭据。
+
+RPC 的发送和接收序号也会在本机 SQLite 中持久化。发送序号在请求进入网络前落盘，接收序号在请求交给应用层前落盘。这样一侧 Worker 单独重启后仍能继续连接运行中的对端，不会把旧序号重新发送成 `PEER_REPLAY`。如果网络交付已经开始但结果无法确认，仍返回 `RESULT_UNKNOWN`，不会自动重发。
 
 ## 显式中继路径
 

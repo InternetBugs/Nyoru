@@ -3,14 +3,21 @@ use crate::{
     Actor, Credentials, Host, as_id, catalog,
     engine::{self, Shared, Workspace},
     invalid, text_field,
+    store::{PeerProgress, PeerRecord},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nyoru_mesh::{Error as MeshError, Listener, Node, RelayTicket, Scope, Update};
+use nyoru_mesh::{
+    Error as MeshError, IdentityMaterial, Listener, Node, RelayTicket, RpcDirection, RpcProgress,
+    Scope, Update,
+};
+use nyoru_protocol::create_private;
 use serde_json::{Value, json};
 use std::{
+    fs,
     net::SocketAddr,
-    sync::{Arc, Weak},
+    path::Path,
+    sync::{Arc, Mutex as StdMutex, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -18,9 +25,53 @@ use zeroize::Zeroizing;
 
 type WeakState = Weak<Mutex<Workspace>>;
 
-#[derive(Default)]
+const SYNC_CERT: &str = "peer-sync.cert";
+const SYNC_KEY: &str = "peer-sync.key";
+const RPC_CERT: &str = "peer-rpc.cert";
+const RPC_KEY: &str = "peer-rpc.key";
+
+fn peer_file(home: &Path, name: &str) -> std::path::PathBuf {
+    home.join(name)
+}
+
+pub(crate) fn clear_persisted(home: &Path) -> Result<()> {
+    for name in [SYNC_CERT, SYNC_KEY, RPC_CERT, RPC_KEY] {
+        let path = peer_file(home, name);
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn save_identity(home: &Path, cert_name: &str, key_name: &str, node: &Node) -> Result<()> {
+    let material = node.identity_material();
+    create_private(&peer_file(home, cert_name), &material.certificate)?;
+    if let Err(error) = create_private(&peer_file(home, key_name), material.private_key.as_ref()) {
+        let _ = fs::remove_file(peer_file(home, cert_name));
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn load_identity(home: &Path, cert_name: &str, key_name: &str) -> Result<IdentityMaterial> {
+    Ok(IdentityMaterial {
+        certificate: fs::read(peer_file(home, cert_name))?,
+        private_key: fs::read(peer_file(home, key_name))?.into(),
+    })
+}
+
 pub struct Peers {
     link: Option<Link>,
+    progress: Arc<PeerProgress>,
+}
+
+#[derive(Default)]
+struct RpcCounters {
+    sent: u64,
+    received: u64,
 }
 
 struct Link {
@@ -28,6 +79,9 @@ struct Link {
     device: Arc<engine::Device>,
     sync: Arc<Node>,
     rpc: Arc<Node>,
+    peer_sync_anchor: Vec<u8>,
+    peer_rpc_anchor: Vec<u8>,
+    sync_version: u64,
     host_id: Option<String>,
     peer_device: Option<String>,
     credential: bool,
@@ -36,6 +90,7 @@ struct Link {
     last_sync: Value,
     imported_key: bool,
     exclusive: Option<Exclusive>,
+    rpc_progress: Arc<StdMutex<RpcCounters>>,
 }
 
 /// Holder of the strict host-level exclusive that the paired peer adjudicates
@@ -55,8 +110,40 @@ impl Drop for Link {
 }
 
 impl Peers {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(progress: Arc<PeerProgress>) -> Self {
+        Self {
+            link: None,
+            progress,
+        }
+    }
+
+    fn rpc_progress(
+        progress: &Arc<PeerProgress>,
+        counters: Arc<StdMutex<RpcCounters>>,
+    ) -> Result<RpcProgress> {
+        let (sent, received) = {
+            let counters = counters
+                .lock()
+                .map_err(|_| anyhow!("PEER_PROGRESS_LOCKED"))?;
+            (counters.sent, counters.received)
+        };
+        let store = progress.clone();
+        let state = counters.clone();
+        Ok(RpcProgress {
+            sent,
+            received,
+            save: Box::new(move |direction, value| {
+                store
+                    .save_rpc(matches!(direction, RpcDirection::Sent), value)
+                    .map_err(|_| MeshError::Transport)?;
+                let mut counters = state.lock().map_err(|_| MeshError::Transport)?;
+                match direction {
+                    RpcDirection::Sent => counters.sent = value,
+                    RpcDirection::Received => counters.received = value,
+                }
+                Ok(())
+            }),
+        })
     }
 
     fn paired(&self) -> Result<&Link> {
@@ -92,6 +179,112 @@ impl Peers {
         })
     }
 
+    fn record(&self) -> Result<PeerRecord> {
+        let link = self.paired()?;
+        let rpc_progress = link
+            .rpc_progress
+            .lock()
+            .map_err(|_| anyhow!("PEER_PROGRESS_LOCKED"))?;
+        Ok(PeerRecord {
+            workspace: link.workspace.clone(),
+            host_id: link.host_id.clone().ok_or_else(|| anyhow!("PEER_UNPAIRED"))?,
+            peer_device: link
+                .peer_device
+                .clone()
+                .ok_or_else(|| anyhow!("PEER_UNPAIRED"))?,
+            credential: link.credential,
+            sync_anchor: link.peer_sync_anchor.clone(),
+            rpc_anchor: link.peer_rpc_anchor.clone(),
+            imported_key: link.imported_key,
+            sync_version: link.sync_version,
+            rpc_sent: rpc_progress.sent,
+            rpc_received: rpc_progress.received,
+        })
+    }
+
+    fn persist_identities(&self, home: &Path) -> Result<()> {
+        let link = self.paired()?;
+        save_identity(home, SYNC_CERT, SYNC_KEY, &link.sync)?;
+        if let Err(error) = save_identity(home, RPC_CERT, RPC_KEY, &link.rpc) {
+            let _ = fs::remove_file(peer_file(home, SYNC_CERT));
+            let _ = fs::remove_file(peer_file(home, SYNC_KEY));
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore(
+        home: &Path,
+        device: Arc<engine::Device>,
+        record: PeerRecord,
+        progress: Arc<PeerProgress>,
+    ) -> Result<Self> {
+        ensure!(valid_pair_id(&record.workspace) && valid_pair_id(&record.host_id), "INVALID_ARGUMENT");
+        ensure!(
+            record.peer_device.len() == 64
+                && record
+                    .peer_device
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "INVALID_ARGUMENT"
+        );
+        ensure!(
+            valid_anchor(&record.sync_anchor)
+                && valid_anchor(&record.rpc_anchor)
+                && record.sync_anchor != record.rpc_anchor,
+            "INVALID_ARGUMENT"
+        );
+        let sync = Arc::new(
+            Node::from_identity(record.workspace.clone(), load_identity(home, SYNC_CERT, SYNC_KEY)?)
+                .map_err(mesh_error)?,
+        );
+        let rpc = Arc::new(
+            Node::from_identity(record.workspace.clone(), load_identity(home, RPC_CERT, RPC_KEY)?)
+                .map_err(mesh_error)?,
+        );
+        let mut scope = Scope::host(&record.host_id);
+        if record.credential {
+            scope = scope.with_credential(&record.host_id);
+        }
+        sync.pair(&record.sync_anchor, [scope]).map_err(mesh_error)?;
+        sync.restore_version(&record.host_id, record.sync_version)
+            .map_err(mesh_error)?;
+        let rpc_counters = Arc::new(StdMutex::new(RpcCounters {
+            sent: record.rpc_sent,
+            received: record.rpc_received,
+        }));
+        rpc.pair_rpc_with_progress(
+            &record.rpc_anchor,
+            Some(Self::rpc_progress(&progress, rpc_counters.clone())?),
+        )
+        .map_err(mesh_error)?;
+        Ok(Self {
+            link: Some(Link {
+                workspace: record.workspace,
+                device,
+                sync,
+                rpc,
+                peer_sync_anchor: record.sync_anchor.clone(),
+                peer_rpc_anchor: record.rpc_anchor.clone(),
+                sync_version: record.sync_version,
+                host_id: Some(record.host_id),
+                peer_device: Some(record.peer_device),
+                credential: record.credential,
+                sync_addr: None,
+                rpc_addr: None,
+                last_sync: Value::Null,
+                imported_key: record.imported_key,
+                exclusive: None,
+                rpc_progress: rpc_counters,
+            }),
+            progress,
+        })
+    }
+
+    fn clear(&mut self) {
+        self.link.take();
+    }
+
     fn pair(&mut self, req: &Value) -> Result<Value> {
         let link = self.link.as_mut().ok_or_else(|| anyhow!("PEER_UNPAIRED"))?;
         ensure!(link.host_id.is_none(), "PEER_ALREADY_PAIRED");
@@ -120,17 +313,17 @@ impl Peers {
             "FORBIDDEN"
         );
         let id = as_id(&req["host_id"])?;
-        ensure!(id != crate::session::DEMO_HOST, "FORBIDDEN");
         let credential = wants_key(req)?;
         let mut scope = Scope::host(id);
         if credential {
             scope = scope.with_credential(id);
         }
         // A partial pairing must never leave an operable channel.
-        if let Err(error) = link
-            .sync
-            .pair(&sync, [scope])
-            .and_then(|_| link.rpc.pair_rpc(&rpc))
+        let rpc_progress = Self::rpc_progress(&self.progress, link.rpc_progress.clone())?;
+        if let Err(error) = link.sync.pair(&sync, [scope]).and_then(|_| {
+            link.rpc
+                .pair_rpc_with_progress(&rpc, Some(rpc_progress))
+        })
         {
             self.link = None;
             return Err(mesh_error(error));
@@ -138,6 +331,8 @@ impl Peers {
         link.host_id = Some(id.to_owned());
         link.credential = credential;
         link.peer_device = Some(peer_device.to_owned());
+        link.peer_sync_anchor = sync;
+        link.peer_rpc_anchor = rpc;
         Ok(self.info())
     }
 
@@ -167,6 +362,18 @@ impl Peers {
 fn wants_key(req: &Value) -> Result<bool> {
     req.get("credential")
         .map_or(Ok(false), |v| v.as_bool().ok_or_else(invalid))
+}
+
+fn valid_pair_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+fn valid_anchor(anchor: &[u8]) -> bool {
+    !anchor.is_empty() && anchor.len() <= 4096
 }
 
 fn address(req: &Value, field: &str) -> Result<SocketAddr> {
@@ -224,6 +431,9 @@ pub async fn handle(
                 device: w.device.clone(),
                 sync,
                 rpc,
+                peer_sync_anchor: vec![],
+                peer_rpc_anchor: vec![],
+                sync_version: 0,
                 host_id: None,
                 peer_device: None,
                 credential: false,
@@ -232,20 +442,42 @@ pub async fn handle(
                 last_sync: Value::Null,
                 imported_key: false,
                 exclusive: None,
+                rpc_progress: Arc::new(StdMutex::new(RpcCounters::default())),
             });
             Ok(w.peers.info())
         }
-        "peer_pair" => state.lock().await.peers.pair(req),
+        "peer_pair" => {
+            let mut w = state.lock().await;
+            let result = w.peers.pair(req)?;
+            let record = w.peers.record()?;
+            if let Err(error) = w
+                .peers
+                .persist_identities(&w.home)
+                .and_then(|_| w.catalog.store.peer_save(&record))
+            {
+                w.peers.clear();
+                let _ = clear_persisted(&w.home);
+                let _ = w.catalog.store.peer_delete();
+                return Err(error);
+            }
+            Ok(result)
+        }
         "peer_revoke" => {
             let mut w = state.lock().await;
-            if let Some(link) = w.peers.link.take() {
-                if link.imported_key
-                    && let Some(id) = &link.host_id
-                {
-                    w.catalog.keys.remove(id);
-                }
-                drop(link);
+            let imported_host = if let Some(link) = w.peers.link.as_ref()
+                && link.imported_key
+                && let Some(id) = &link.host_id
+            {
+                Some(id.clone())
+            } else {
+                None
+            };
+            if let Some(id) = imported_host {
+                w.catalog.keys.remove(&id);
             }
+            w.peers.clear();
+            w.catalog.store.peer_delete()?;
+            clear_persisted(&w.home)?;
             Ok(json!({"revoked":true}))
         }
         "peer_send" => send(state, req).await,
@@ -532,15 +764,35 @@ async fn apply_update(weak: WeakState, node: Arc<Node>, update: Update) -> std::
     if !Arc::ptr_eq(&link.sync, &node) {
         return Err(MeshError::Revoked);
     }
+    let version = update.version;
     let result = import(&mut w, update);
-    let link = w.peers.link.as_mut().unwrap();
-    link.last_sync = match result {
-        Ok(data) => {
-            link.imported_key |= data["credential"] == true;
-            nyoru_protocol::ok(data)
-        }
+    let imported = result
+        .as_ref()
+        .is_ok_and(|data| data["credential"] == true);
+    let last_sync = match result {
+        Ok(data) => nyoru_protocol::ok(data),
         Err(err) => crate::safe_error(err),
     };
+    if imported {
+        if let Some(link) = w.peers.link.as_mut() {
+            link.imported_key = true;
+        }
+        let record = w.peers.record().map_err(|_| MeshError::Protocol)?;
+        w.catalog
+            .store
+            .peer_save(&record)
+            .map_err(|_| MeshError::Protocol)?;
+    }
+    if let Some(link) = w.peers.link.as_mut() {
+        link.sync_version = link.sync_version.max(version);
+    }
+    let record = w.peers.record().map_err(|_| MeshError::Protocol)?;
+    w.catalog
+        .store
+        .peer_save(&record)
+        .map_err(|_| MeshError::Protocol)?;
+    let link = w.peers.link.as_mut().unwrap();
+    link.last_sync = last_sync;
     if link.last_sync["ok"] == true {
         Ok(())
     } else {
@@ -850,7 +1102,6 @@ fn allowed_request(link: &Link, req: &Value) -> bool {
         .is_some_and(|id| id.as_str() != link.host_id.as_deref())
         || [
             "viewer",
-            "demo_as",
             "token",
             "agent_token",
             "worker_token",
