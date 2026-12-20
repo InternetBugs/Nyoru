@@ -1,5 +1,5 @@
 use crate::{
-    Actor, as_id, invalid,
+    Actor, Credentials, as_id, invalid,
     catalog::{self, Catalog, Host},
     safe_error,
     session::Session,
@@ -456,6 +456,9 @@ impl Workspace {
                 );
                 stop_forwards(&mut self.forwards, id);
                 stop_forwards(&mut self.reverse_forwards, id);
+                if db.host(id)?.keychain {
+                    nyoru_vault::platform_remove(id)?;
+                }
                 db.delete(id)?;
                 self.catalog.keys.remove(id);
                 self.sessions.retain(|s| s.host != id);
@@ -520,6 +523,7 @@ impl Workspace {
                         fingerprint: String::new(),
                         tags: String::new(),
                         protected: false,
+                        keychain: false,
                         group: None,
                         jump: vec![],
                     };
@@ -1130,15 +1134,31 @@ async fn outside(
             ensure!(host.jump.len() <= 16, "INVALID_ARGUMENT");
             let mut cred = catalog::credential(req)?;
             let mut sealed = None;
+            let system_keychain = host.keychain;
+            ensure!(
+                !system_keychain
+                    || req["vault_passphrase"].as_str().is_none_or(str::is_empty),
+                "INVALID_ARGUMENT"
+            );
             if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
                 let (c, b) = catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
                 cred = c;
                 sealed = Some(b);
                 host.protected = true;
+                host.keychain = false;
             }
             let mut w = state.lock().await;
             validate_jump(&w.catalog.store, &host.id, &host.jump)?;
-            w.catalog.store.insert(&host, sealed)?;
+            if system_keychain {
+                let serialized = Zeroizing::new(serde_json::to_vec(&cred)?);
+                nyoru_vault::platform_store(&host.id, &serialized)?;
+            }
+            if let Err(error) = w.catalog.store.insert(&host, sealed) {
+                if system_keychain {
+                    let _ = nyoru_vault::platform_remove(&host.id);
+                }
+                return Err(error);
+            }
             w.catalog.keys.insert(host.id.clone(), cred);
             Ok(host.public(actor, true))
         }
@@ -1160,7 +1180,14 @@ async fn outside(
                     host = state.lock().await.catalog.store.set_fingerprint(id, fp)?;
                 }
             }
-            let cred = if host.protected {
+            let cred = if host.keychain {
+                let bytes = nyoru_vault::platform_load(id)?
+                    .ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
+                let cred: Credentials = serde_json::from_slice(&bytes)
+                    .map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
+                catalog::validate_credential(&cred).map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
+                cred
+            } else if host.protected {
                 let bytes = state.lock().await.catalog.store.sealed(id)?;
                 catalog::unlock(
                     bytes,
@@ -2825,6 +2852,7 @@ fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
             fingerprint: fingerprint.to_owned(),
             tags: tags.to_owned(),
             protected: false,
+            keychain: false,
             group,
             jump,
         },

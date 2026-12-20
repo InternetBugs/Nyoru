@@ -21,6 +21,9 @@ const HEADER_BUDGET: usize = 1024;
 // Pin both directions to the same budget, independent of CPU speed at creation.
 const WORK_FACTOR: u8 = 17;
 const UNLOCK_FAILED: &str = "凭据解锁失败，口令错误或文件无效";
+const KEYRING_SERVICE: &str = "Nyoru SSH credentials v1";
+const KEYRING_USER_PREFIX: &str = "credential/";
+const MAX_KEYRING_BYTES: usize = 512 * 1024;
 
 fn secret(passphrase: &str) -> Result<SecretString> {
     ensure!(passphrase.len() <= MAX_PASSPHRASE_BYTES, "解锁口令过长");
@@ -84,4 +87,60 @@ pub fn is_sealed(cipher: &[u8]) -> bool {
     }
     let prefix = &cipher[..cipher.len().min(HEADER_BUDGET)];
     Decryptor::new_buffered(prefix).is_ok_and(|header| header.is_scrypt())
+}
+
+/// A platform credential store is optional. The caller must surface an error
+/// from this function as "not configured" and must not silently fall back to a
+/// plaintext file or an application-managed copy.
+pub fn platform_store_available() -> bool {
+    keyring::Entry::store_status().is_ok()
+}
+
+fn keyring_entry(id: &str) -> Result<keyring::Entry> {
+    ensure!(valid_keyring_id(id), "系统密钥库条目标识无效");
+    keyring::Entry::new(KEYRING_SERVICE, &format!("{KEYRING_USER_PREFIX}{id}"))
+        .map_err(|_| anyhow!("KEYCHAIN_UNAVAILABLE"))
+}
+
+fn valid_keyring_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Store one selected credential in the operating system credential store.
+/// The value is binary because it is the private credential JSON, never a UI
+/// token or a host profile.
+pub fn platform_store(id: &str, bytes: &[u8]) -> Result<()> {
+    ensure!(bytes.len() <= MAX_KEYRING_BYTES, "凭据内容过大");
+    let entry = keyring_entry(id)?;
+    entry
+        .set_secret(bytes)
+        .map_err(|_| anyhow!("KEYCHAIN_WRITE_FAILED"))
+}
+
+/// Read one selected credential from the operating system credential store.
+/// Missing entries are reported separately so the caller can keep the host
+/// locked and explain that the store no longer contains the credential.
+pub fn platform_load(id: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let entry = keyring_entry(id)?;
+    match entry.get_secret() {
+        Ok(bytes) => {
+            ensure!(bytes.len() <= MAX_KEYRING_BYTES, "凭据内容过大");
+            Ok(Some(Zeroizing::new(bytes)))
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(anyhow!("KEYCHAIN_READ_FAILED")),
+    }
+}
+
+/// Remove a selected credential. Forgetting a host should remove its platform
+/// entry as well, while a missing entry is already in the desired state.
+pub fn platform_remove(id: &str) -> Result<()> {
+    let entry = keyring_entry(id)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(anyhow!("KEYCHAIN_DELETE_FAILED")),
+    }
 }

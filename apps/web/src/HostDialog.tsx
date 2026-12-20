@@ -10,10 +10,11 @@ export function HostDialog({call,t,close,host,done,hosts=[]}:Shared&{host?:Host;
   const [verified,verify]=useState(!!host)
   const [auth,setAuth]=useState('password')
   const [vault,protect]=useState(!!host?.protected)
+  const [systemKeychain,useSystemKeychain]=useState(!!host?.keychain)
   const [connect,open]=useState(true)
   const [jump,setJump]=useState<string[]>(host?.jump?[...host.jump].reverse():[])
   const {busy,error,run}=useRun(t)
-  const locked=!!host?.protected
+  const locked=!!host&&(!!host.protected||!!host.keychain)
   const pinned=!!fingerprint
   const chainChanged=host?!host.jump||host.jump.length!==jump.length||host.jump.some((id,i)=>id!==[...jump].reverse()[i]):false
   const chain=(<div className="jump-edit"><b>{t('跳板链（可选）','Jump chain (optional)')}</b>
@@ -36,7 +37,7 @@ export function HostDialog({call,t,close,host,done,hosts=[]}:Shared&{host?:Host;
     if(!verified)throw new Error(t('先通过独立渠道确认主机指纹','Verify the fingerprint independently first'))
     const credentials=locked?undefined:auth==='key'?{kind:'key',pem:get('pem'),passphrase:get('passphrase')||undefined}:{kind:auth, secret:get('secret')}
     const record=host?{host_id:host.id,fingerprint}:{name:get('name').trim()||address.trim(),host:address.trim(),port:Number(port),username:get('username').trim(),fingerprint,tags:get('tags').trim(),jump:[...jump].reverse()}
-    const result=await call<Host>(host?'unlock':'add_host',{...record,auth:credentials,vault_passphrase:vault?get('vault'):undefined})
+    const result=await call<Host>(host?'unlock':'add_host',{...record,auth:credentials,system_keychain:systemKeychain,vault_passphrase:vault&&!systemKeychain?get('vault'):undefined})
     await done(result,connect)
   }
   return <Dialog t={t} title={host?t('解锁主机','Unlock host')+' · '+host.name:t('新建 SSH 连接','New SSH connection')} close={()=>!busy&&close()}>
@@ -56,8 +57,11 @@ export function HostDialog({call,t,close,host,done,hosts=[]}:Shared&{host?:Host;
         {!locked&&<><div className="segments">{['password','key'].map(key=><button key={key} type="button" aria-pressed={auth===key} onClick={()=>setAuth(key)}>{key==='key'?<><KeyRound/>{t('私钥','Private key')}</>:<><LockKeyhole/>{t('密码','Password')}</>}</button>)}</div>
           {auth==='key'?<><label>{t('私钥内容','Private key')}<textarea spellCheck={false} required name="pem" rows={4} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"/></label><label>{t('私钥口令（可选）','Key passphrase (optional)')}<input type="password" name="passphrase" autoComplete="new-password"/></label></>:<label>{t('SSH 密码','SSH password')}<input required type="password" name="secret" autoComplete="new-password"/></label>}</>}
         {host&&chain}
-        {!host&&<label className="check"><input type="checkbox" checked={vault} onChange={e=>protect(e.target.checked)}/>{t('用独立口令加密保存凭据','Save credentials with a vault passphrase')}</label>}
-        {vault?<label>{t('保管口令','Vault passphrase')}<input name="vault" type="password" required minLength={8} placeholder={t('至少 8 个字符，无法找回','At least 8 characters. No recovery.')} autoComplete="new-password"/></label>:<small>{t('主机资料保存在本机。凭据只在后台内存中保留，锁定或后台退出后需重新输入。','Host details stay on this device. Credentials are cleared on lock or Worker exit.')}</small>}
+        {!host&&<>
+          <label className="check"><input type="checkbox" checked={vault} disabled={systemKeychain} onChange={e=>protect(e.target.checked)}/>{t('用独立口令加密保存凭据','Save credentials with a vault passphrase')}</label>
+          <label className="check"><input type="checkbox" checked={systemKeychain} disabled={vault} onChange={e=>useSystemKeychain(e.target.checked)}/>{t('保存到系统密钥库（Windows 凭据管理器或 Linux Secret Service）','Save in the system credential store')}</label>
+        </>}
+        {vault&&!systemKeychain?<label>{t('保管口令','Vault passphrase')}<input name="vault" type="password" required minLength={8} placeholder={t('至少 8 个字符，无法找回','At least 8 characters. No recovery.')} autoComplete="new-password"/></label>:systemKeychain?<small>{t('凭据交给操作系统密钥库管理。密钥库不可用或条目缺失时，主机保持锁定。','The operating system manages this credential. The host stays locked if the store is unavailable or the entry is missing.')}</small>:<small>{t('主机资料保存在本机。凭据只在后台内存中保留，锁定或后台退出后需重新输入。','Host details stay on this device. Credentials are cleared on lock or Worker exit.')}</small>}
         <label className="check"><input type="checkbox" checked={connect} onChange={e=>open(e.target.checked)}/>{t('立即打开终端','Open a terminal now')}</label>
       </>}
       {error}<footer><button type="button" disabled={busy} onClick={close}>{t('取消','Cancel')}</button><button disabled={busy||(pinned&&!verified)} className="primary">{busy?<Spin/>:pinned?<Check/>:<ArrowRight/>}{!pinned?t('读取指纹','Read fingerprint'):host?t('解锁','Unlock'):t('保存主机','Save host')}</button></footer>

@@ -22,6 +22,10 @@ pub struct Host {
     pub fingerprint: String,
     pub tags: String,
     pub protected: bool,
+    /// 凭据由本机操作系统密钥库保存。该字段只属于本机档案，发送同步
+    /// 快照前必须清除，避免把对端误标成已配置。
+    #[serde(default)]
+    pub keychain: bool,
     /// 可选主机分组，缺省 null。group 层记忆按它聚合可见性。
     #[serde(default)]
     pub group: Option<String>,
@@ -90,6 +94,7 @@ impl Host {
             fingerprint: fingerprint.to_owned(),
             tags: tags.to_owned(),
             protected: false,
+            keychain: req["system_keychain"].as_bool().unwrap_or(false),
             group,
             jump,
         })
@@ -178,14 +183,37 @@ impl Catalog {
     }
     pub fn config(&self, actor: &Actor, req: &Value) -> Result<Config> {
         let id = as_id(&req["host_id"])?;
+        let (cols, rows) = crate::session::size(req)?;
+        self.config_for(actor, id, cols, rows)
+    }
+    pub fn config_for(&self, actor: &Actor, id: &str, cols: u16, rows: u16) -> Result<Config> {
         ensure!(actor.can_host(id) && actor.write, "FORBIDDEN");
         let host = self.store.host(id)?;
         let credential = self
             .keys
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-        let (cols, rows) = crate::session::size(req)?;
         Ok(host.ssh(credential, cols, rows))
+    }
+
+    /// Worker 启动时尝试恢复明确选择系统密钥库的凭据。平台密钥库
+    /// 不存在、未登录或条目被删除时保持锁定，不能改用明文文件。
+    pub fn restore_platform_credentials(&mut self) -> Result<()> {
+        for host in self.store.list_hosts()? {
+            if !host.keychain || host.protected || self.keys.contains_key(&host.id) {
+                continue;
+            }
+            let Ok(Some(bytes)) = nyoru_vault::platform_load(&host.id) else {
+                continue;
+            };
+            let Ok(credential) = serde_json::from_slice::<Credentials>(&bytes) else {
+                continue;
+            };
+            if validate_credential(&credential).is_ok() {
+                self.keys.insert(host.id, credential);
+            }
+        }
+        Ok(())
     }
     /// 从请求取 (host_id, cols, rows)：终端与 exec 沿跳板链连接时共用。
     fn geometry(&self, req: &Value) -> Result<(String, u16, u16)> {

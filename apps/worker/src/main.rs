@@ -145,6 +145,12 @@ fn safe_error(e: anyhow::Error) -> Value {
         "UNLOCK_FAILED" => "口令无效或凭据无法解密",
         "SEAL_FAILED" => "凭据加密失败，请检查保管口令",
         "CREDENTIAL_REQUIRED" => "请先在执行设备上解锁或提供凭据",
+        "KEYCHAIN_UNAVAILABLE" => "系统密钥库不可用，凭据保持锁定",
+        "KEYCHAIN_MISSING" => "系统密钥库中没有这条凭据，凭据保持锁定",
+        "KEYCHAIN_INVALID" => "系统密钥库中的凭据无效，凭据保持锁定",
+        "KEYCHAIN_READ_FAILED" => "系统密钥库读取失败，凭据保持锁定",
+        "KEYCHAIN_WRITE_FAILED" => "系统密钥库写入失败，凭据没有保存",
+        "KEYCHAIN_DELETE_FAILED" => "系统密钥库删除失败，主机资料没有移除",
         "FINGERPRINT_CHANGED" => "主机指纹不一致，已停止登录。请独立核实",
         "FINGERPRINT_UNSET" => "主机尚未配置指纹，已停止登录。请先独立核实，再在解锁时写入",
         "SSH_AUTH" => "SSH 身份验证未通过，请检查登录账号与凭据",
@@ -155,7 +161,10 @@ fn safe_error(e: anyhow::Error) -> Value {
         "SFTP_TOO_LARGE" => "文件超出大小限制",
         "SFTP_FILE_EXISTS" => "远程文件已存在，未覆盖",
         "SFTP_CONFLICT" => "远程文件已被并发修改，保存被拒绝。请读取最新版本后再写入",
-        "FILE_TOO_LARGE" => "文件超出 2 MiB 传输上限",
+        "FILE_TOO_LARGE" => "文件超出当前传输上限",
+        "TRANSFER_INCOMPLETE" => "分块尚未全部确认，文件没有提交",
+        "TRANSFER_HASH_MISMATCH" => "文件校验失败，文件没有提交",
+        "SFTP_CHUNK_TOO_LARGE" => "传输分块超过大小限制",
         "NOT_EMPTY" => "目录不为空，不能删除。请先移除其中的内容",
         "DEMO_ONLY" => "隔离演示不连接真实主机",
         "PRIVATE" => "私密终端不可分享，请另开一个会话",
@@ -197,13 +206,15 @@ async fn main() -> Result<()> {
         args.demo,
     )?;
     let device = Arc::new(engine::Device::open(&home)?);
-    let workspace = Arc::new(Mutex::new(Workspace::new(
+    let mut initial = Workspace::new(
         store,
         snippets::Snippets::open(&home)?,
         args.demo,
         device,
         home.clone(),
-    )));
+    );
+    initial.catalog.restore_platform_credentials()?;
+    let workspace = Arc::new(Mutex::new(initial));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
     let stop = Arc::new(tokio::sync::Notify::new());

@@ -76,3 +76,25 @@ fn rejects_plaintext_and_public_key_files() {
         assert_eq!(format!("{error:#}"), UNLOCK_FAILED);
     }
 }
+
+#[test]
+fn platform_entry_id_validation_does_not_accept_routing_strings() {
+    assert!(valid_keyring_id("host-01.test"));
+    assert!(!valid_keyring_id(""));
+    assert!(!valid_keyring_id("host/../other"));
+    assert!(!valid_keyring_id("host with space"));
+}
+
+#[test]
+fn platform_round_trip_is_isolated_when_the_os_store_is_available() {
+    if !platform_store_available() {
+        return;
+    }
+    let id = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let bytes = b"synthetic-credential-bytes\0";
+    platform_store(&id, bytes).unwrap();
+    let restored = platform_load(&id).unwrap().unwrap();
+    assert_eq!(restored.as_slice(), bytes);
+    platform_remove(&id).unwrap();
+    assert!(platform_load(&id).unwrap().is_none());
+}
