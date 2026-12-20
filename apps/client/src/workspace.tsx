@@ -12,7 +12,7 @@ import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, HostSessions, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
-import { controllerLabel, hostTarget, sessionLabel } from "./model";
+import { controllerLabel, hostTarget, sessionLabel, type HostSummary } from "./model";
 import { TerminalPane, terminalTools } from "./terminal";
 import { Preferences, setupTray } from "./preferences";
 import { fontSize, trayReady } from "./settings";
@@ -27,11 +27,13 @@ const inspecting = () => inspector() && !focused() && !!selected();
 const navigation = () => sidebar() && !focused() && (!inspecting() || windowSize().width >= 1080);
 const contentWidth = () => windowSize().width - 16 - (navigation() ? 232 : 0) - (inspecting() ? 232 : 0);
 const stackPanes = () => contentWidth() < (windowSize().height < 650 ? 580 : 780);
+type LibraryFilter = "all" | "active" | "handoff";
+const libraryFilter = signal<LibraryFilter>("all");
 
 function TitleBar() {
-  const title = () => activeSession()?.name ?? (peer() ? "对端工作区" : "主机与会话");
+  const title = () => activeSession()?.name ?? (peer() ? "对端主机库" : "主机库");
   const subtitle = () => activeSession() ? sessionLabel(activeSession()!, identity() ?? undefined) :
-    (identity()?.demo ? "演示工作区 · 仅使用虚构数据" : peer() ? "远端 · " + identity()?.id : "内置 SSH 客户端");
+    (identity()?.demo ? "演示工作区 · 仅使用虚构数据" : peer() ? "远端 · " + identity()?.id : "SSH 连接与会话");
   return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center gap-3 border-b border-[#282d49] bg-[#111326] px-4">
     <Image src={logo} class="h-7 w-7" />
     <View class="w-28 shrink-0 gap-0.5">
@@ -52,11 +54,7 @@ function TitleBar() {
       <Action small label="返回本机" disabled={busy()} onPress={() => void run(() => switchDevice())} />
     </If>
     <View class="flex-1" />
-    <If when={!!selected()}>
-      <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
-      <Action small quiet label={focused() ? "退出专注模式" : "专注模式"} onPress={() => focused.set(!focused())} />
-      <Action small quiet label="详情" hint="会话详情" selected={inspector() && !focused()} onPress={() => { inspector.set(!inspector()); focused.set(false); }} />
-    </If>
+    <If when={focused()}><Action small quiet label="退出专注模式" onPress={() => focused.set(false)} /></If>
     <View class="w-4" />
     <Each of={["minimize", "maximize", "close"] as const}>{kind =>
       <View desktop={{ windowControl: kind() }} role="button" accessibilityLabel={{ minimize: "最小化", maximize: "最大化", close: "关闭窗口" }[kind()]}
@@ -82,9 +80,12 @@ function Sidebar() {
   const filter = signal("");
   const hosts = computed(() => workspace().hosts.filter(h => [h.name, hostTarget(h), h.tags].join(" ").toLowerCase().includes(filter().trim().toLowerCase())));
   const unread = () => waiting() + dueSoon().length;
+  const activeCount = () => workspace().sessions.filter(s => s.status === "live").length;
+  const handoffCount = () => workspace().sessions.filter(s => s.status === "live" && !!s.recipient).length;
+  const home = () => !selected();
   return <View class="w-56 shrink-0 gap-3 rounded-lg bg-[#1d2039] p-3">
     <View class="flex-row items-center justify-between">
-      <Title text={peer() ? "对端工作区" : "主机与会话"} />
+      <Title text={peer() ? "对端主机库" : home() ? "主机库" : "主机与会话"} />
       <Action small quiet label="重新加载" disabled={busy()} onPress={() => void bootstrap()} />
     </View>
     <If when={identity()?.demo}><Note text="演示工作区 · 仅使用虚构数据" /></If>
@@ -95,34 +96,46 @@ function Sidebar() {
       <Action accent id="new-ssh" label="＋  新建 SSH 连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
     </If>
     <Scroll class="min-h-0 flex-1" testID="navigation"><View class="gap-2">
-      <Text class="mt-2 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
-      <Each of={workspace().sessions} key={s => s.session_id}>{s =>
-        <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer gap-1 rounded-md px-2 py-2 " + (selected() === s().session_id ? "bg-[#393459]" : "hover:bg-[#282c47]")}
-          onPress={() => selectSession(s().session_id)}>
-          <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
-          <Text class={s().can_write ? "text-xs text-[#85e5cb]" : "text-xs text-[#a7b0cd]"} style={{ numberOfLines: 1 }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
-        </View>}
-      </Each>
-      <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
-      <View class="mt-2 flex-row items-center justify-between">
-        <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
-        <If when={!peer() && !identity()?.demo}><View class="flex-row gap-1">
-          <Action label="导入" small quiet onPress={() => showPanel("import")} />
-        </View></If>
-      </View>
-      <If when={!!workspace().hosts.length}>
-        <Input class={fieldClass} value={filter()} placeholder="搜索名称、地址、标签" onChange={e => filter.set(e.value)} />
+      <If when={!!workspace().sessions.length || !home()}>
+        <View class="gap-1">
+          <Text class="mt-2 px-3 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
+          <Each of={workspace().sessions} key={s => s.session_id}>{s =>
+            <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer gap-1 rounded-md px-2 py-2 " + (selected() === s().session_id ? "bg-[#393459]" : "hover:bg-[#282c47]")}
+              onPress={() => selectSession(s().session_id)}>
+              <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
+              <Text class={s().can_write ? "text-xs text-[#85e5cb]" : "text-xs text-[#a7b0cd]"} style={{ numberOfLines: 1 }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
+            </View>}
+          </Each>
+          <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
+        </View>
       </If>
-      <Each of={hosts()} key={h => h.id}>{h =>
-        <View class="flex-row items-center gap-1">
-          <View role="button" testID={"host-" + h().id} class="flex-1 cursor-pointer gap-1 rounded-md px-2 py-2 hover:bg-[#282c47]" onPress={() => openHost(h())}>
-            <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
-            <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? (peer() ? "对端已授权" : hostTarget(h())) : "已锁定"}</Text>
-          </View>
-          <If when={!peer()}><Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} /></If>
-        </View>}
-      </Each>
-      <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
+      <If when={home()}>
+        <Text class="mt-2 px-3 text-xs font-semibold text-[#9da7c7]">主机视图</Text>
+        <SidebarItem label="全部主机" badge={workspace().hosts.length || undefined} selected={libraryFilter() === "all"} onPress={() => libraryFilter.set("all")} />
+        <SidebarItem label="活跃会话" badge={activeCount() || undefined} selected={libraryFilter() === "active"} onPress={() => libraryFilter.set("active")} />
+        <SidebarItem label="待接手" badge={handoffCount() || undefined} selected={libraryFilter() === "handoff"} onPress={() => libraryFilter.set("handoff")} />
+      </If>
+      <If when={!home()}>
+        <View class="mt-2 flex-row items-center justify-between">
+          <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
+          <If when={!peer() && !identity()?.demo}><View class="flex-row gap-1">
+            <Action label="导入" small quiet onPress={() => showPanel("import")} />
+          </View></If>
+        </View>
+        <If when={!!workspace().hosts.length}>
+          <Input class={fieldClass} value={filter()} placeholder="搜索名称、地址、标签" onChange={e => filter.set(e.value)} />
+        </If>
+        <Each of={hosts()} key={h => h.id}>{h =>
+          <View class="flex-row items-center gap-1">
+            <View role="button" testID={"host-" + h().id} class="flex-1 cursor-pointer gap-1 rounded-md px-2 py-2 hover:bg-[#282c47]" onPress={() => openHost(h())}>
+              <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
+              <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? (peer() ? "对端已授权" : hostTarget(h())) : "已锁定"}</Text>
+            </View>
+            <If when={!peer()}><Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} /></If>
+          </View>}
+        </Each>
+        <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
+      </If>
       <If when={!peer() && !!identity()?.local}>
         <View class="mt-3 gap-1 border-t border-[#303650] pt-3">
           <Text class="px-3 text-xs font-semibold text-[#9da7c7]">工作区工具</Text>
@@ -176,6 +189,9 @@ function Toolbar() {
     <Text class="text-xs text-[#c1b2ff]">{activeSession() ? "控制者  " + controllerLabel(activeSession()!, identity() ?? undefined) : ""}</Text>
     <If when={!!activeFrame()?.note && contentWidth() >= 710}><Text class="max-w-[210px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
     <View class="flex-1" />
+    <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
+    <Action small quiet label="专注模式" onPress={() => focused.set(true)} />
+    <Action small quiet label="详情" hint="会话详情" selected={inspector() && !focused()} onPress={() => { inspector.set(!inspector()); focused.set(false); }} />
     <If when={identity()?.local && activeFrame()?.kind === "ssh" && !activeFrame()?.private}>
       <Action id="recordings" small label={activeSession()?.recording ? "录制中" : "录像"} selected={activeSession()?.recording} onPress={() => showPanel("recordings")} />
     </If>
@@ -227,44 +243,107 @@ function SessionDialog() {
   </Panel>;
 }
 
-function Welcome() {
-  const endpoint = signal("");
-  const quick = () => { if (!busy() && online() && !modal()) connectSsh(endpoint()); };
-  const recent = computed(() => workspace().sessions.filter(s => s.status === "live").slice(0, 3));
-  return <View class="min-w-0 flex-1 items-center justify-center rounded-lg bg-[#0d1020] px-8">
-    <View class="w-full max-w-[500px] gap-4">
-      <View class="flex-row items-center gap-3">
-        <Image src={logo} class="h-12 w-12" />
-        <View class="flex-1 gap-1">
-          <Text class="text-2xl font-semibold text-[#f2f3ff]">{peer() ? "对端 SSH 会话" : "连接 SSH 服务器"}</Text>
-          <Note text={peer() || identity()?.demo ? "选择已授权的主机，或接回正在运行的会话。" : "输入服务器地址，或从侧栏选择已保存的主机。"} />
-        </View>
+const hostTileClasses = ["bg-[#40376c]", "bg-[#254e67]", "bg-[#6a4933]", "bg-[#315d4d]", "bg-[#5d426d]"];
+
+function HostCard(p: { host: HostSummary; index: number }) {
+  const live = workspace().sessions.find(s => s.host_id === p.host.id && s.status === "live");
+  const state = live?.can_write ? "你在控制" : live?.recipient ? "待接手" : live ? "活跃会话" : p.host.unlocked ? "已保存" : "已锁定";
+  return <View class="min-w-[245px] flex-1 flex-row items-center gap-2 rounded-lg border border-[#303650] bg-[#191d35] p-3 hover:bg-[#222744]">
+    <View role="button" testID={"host-" + p.host.id} onPress={() => openHost(p.host)} class="min-w-0 flex-1 cursor-pointer flex-row items-center gap-3">
+      <View class={"h-11 w-11 shrink-0 items-center justify-center rounded-xl " + hostTileClasses[p.index % hostTileClasses.length]}>
+        <Text class="text-lg font-semibold text-[#f4f2ff]">{p.host.name.slice(0, 1).toUpperCase()}</Text>
       </View>
-      <If when={!peer() && !identity()?.demo}>
+      <View class="min-w-0 flex-1 gap-0.5">
+        <Text class="text-sm font-semibold text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{p.host.name}</Text>
+        <Text class="text-xs text-[#aab1ce]" style={{ numberOfLines: 1 }}>{hostTarget(p.host)}</Text>
+        <Text class={state === "你在控制" ? "text-xs text-[#85e5cb]" : state === "待接手" ? "text-xs text-[#f1cf87]" : "text-xs text-[#8f99b8]"}>{state}</Text>
+      </View>
+      <Text class="text-lg text-[#9da7c7]">›</Text>
+    </View>
+    <If when={!peer()}><Action small quiet label="•••" hint={"管理 " + p.host.name} id={"manage-" + p.host.id} onPress={() => showPanel("host", p.host.id)} /></If>
+  </View>;
+}
+
+function HostLibrary() {
+  const search = signal("");
+  const group = signal("");
+  const groups = computed(() => [...new Set(workspace().hosts.map(h => h.group?.trim()).filter((value): value is string => !!value))]);
+  const candidates = computed(() => {
+    const q = search().trim().toLowerCase();
+    const live = new Set(workspace().sessions.filter(s => s.status === "live").map(s => s.host_id));
+    const handoff = new Set(workspace().sessions.filter(s => s.status === "live" && !!s.recipient).map(s => s.host_id));
+    return workspace().hosts.filter(host => {
+      if (libraryFilter() === "active" && !live.has(host.id)) return false;
+      if (libraryFilter() === "handoff" && !handoff.has(host.id)) return false;
+      if (group() && (host.group?.trim() ?? "未分组") !== group()) return false;
+      return !q || [host.name, hostTarget(host), host.tags, host.group].join(" ").toLowerCase().includes(q);
+    });
+  });
+  const quick = () => {
+    const value = search().trim();
+    if (!value || busy() || !online() || modal()) return;
+    const exact = workspace().hosts.filter(h => h.name.toLowerCase() === value.toLowerCase() || hostTarget(h).toLowerCase() === value.toLowerCase());
+    if (exact.length === 1 && !value.includes("@") && !value.includes(":") && !value.startsWith("ssh://")) openHost(exact[0]);
+    else connectSsh(value);
+  };
+  const title = () => libraryFilter() === "active" ? "活跃会话" : libraryFilter() === "handoff" ? "待接手" : "主机库";
+  return <Scroll class="min-w-0 flex-1 rounded-lg bg-[#0d1020]" testID="host-library">
+    <View class="gap-5 p-5">
+      <View class="flex-row items-end gap-3">
+        <View class="min-w-0 flex-1 gap-1">
+          <Text class="text-2xl font-semibold text-[#f2f3ff]">{title()}</Text>
+          <Note text={peer() ? "选择已授权的主机，或接回正在运行的 SSH 会话。" : "查找已保存的主机，或直接输入服务器地址。"} />
+        </View>
+        <If when={!peer() && !identity()?.demo}><Action accent label="＋ 新建 SSH 连接" onPress={() => connectSsh()} disabled={!online() || busy()} /></If>
+      </View>
+      <View class="gap-2 rounded-lg border border-[#303650] bg-[#191d35] p-3">
         <View class="flex-row items-center gap-2">
-          <Input testID="quick-ssh" autoFocus autoCorrect={false} autoCapitalize="none" autoComplete="off" value={endpoint()} maxLength={400}
-            placeholder="用户名@主机:端口" accessibilityLabel="SSH 地址" class={fieldClass + " h-11 flex-1"}
-            pasteMaxSize={0} onChange={e => endpoint.set(e.value)} onSubmit={quick} submitBehavior="submit" />
-          <Action label="连接" accent disabled={!online() || busy()} onPress={quick} />
+          <View class="min-w-0 flex-1">
+            <Input testID="quick-ssh" autoFocus={!workspace().hosts.length} autoCorrect={false} autoCapitalize="none" autoComplete="off" value={search()} maxLength={400}
+              placeholder="搜索主机，或输入 用户名@主机:端口" accessibilityLabel="搜索主机或 SSH 地址" class={fieldClass + " h-10 w-full"}
+              pasteMaxSize={0} onChange={e => search.set(e.value)} onSubmit={quick} submitBehavior="submit" />
+          </View>
+          <Action label="连接" accent disabled={!online() || busy() || !search().trim()} onPress={quick} />
         </View>
         <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-xs text-[#949fbe]">默认端口 22  ·  首次连接请核对主机指纹</Text>
+          <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1">
+            <Text class="text-xs text-[#c1b2ff]">连接 SSH 服务器</Text>
+            <Text class="text-xs text-[#949fbe]">· 默认端口 22 · 首次连接请核对主机指纹</Text>
+          </View>
           <Action small quiet label="高级连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
         </View>
-      </If>
-      <If when={!!recent().length}>
-        <View class="mt-1 gap-1 border-t border-[#282d49] pt-3">
-          <Title text="继续会话" />
-          <Each of={recent()} key={r => r.session_id}>{r => <View testID={"resume-" + r().session_id} role="button"
-            class="cursor-pointer flex-row items-center gap-3 rounded-md px-2 py-2 hover:bg-[#202440]" onPress={() => selectSession(r().session_id)}>
-            <View class="h-2 w-2 rounded-full bg-[#85e5cb]" />
-            <Text class="flex-1 text-sm text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{r().name}</Text>
-            <Note text={sessionLabel(r(), identity() ?? undefined)} />
+      </View>
+      <View class="gap-2">
+        <View class="flex-row items-center gap-2">
+          <Text class="text-sm font-semibold text-[#e5e7fd]">分组</Text>
+          <Text class="text-xs text-[#8f99b8]">{groups().length + 1}</Text>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          <View role="button" testID="group-all" onPress={() => { group.set(""); libraryFilter.set("all"); }}
+            class={(group() === "" && libraryFilter() === "all" ? "border-[#c1b2ff] bg-[#292451]" : "border-[#303650] bg-[#191d35]") + " min-w-[140px] flex-1 cursor-pointer rounded-lg border p-3"}>
+            <Text class="text-sm font-semibold text-[#f2f3ff]">全部主机</Text>
+            <Text class="text-xs text-[#9da7c7]">{workspace().hosts.length} 台主机</Text>
+          </View>
+          <Each of={groups()}>{name => <View role="button" testID={"group-" + name()} onPress={() => { group.set(name()); libraryFilter.set("all"); }}
+            class={(group() === name() ? "border-[#c1b2ff] bg-[#292451]" : "border-[#303650] bg-[#191d35]") + " min-w-[140px] flex-1 cursor-pointer rounded-lg border p-3"}>
+            <Text class="text-sm font-semibold text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{name()}</Text>
+            <Text class="text-xs text-[#9da7c7]">{workspace().hosts.filter(h => (h.group?.trim() ?? "未分组") === name()).length} 台主机</Text>
           </View>}</Each>
         </View>
-      </If>
+      </View>
+      <View class="gap-2">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-sm font-semibold text-[#e5e7fd]">主机</Text>
+          <Text class="text-xs text-[#8f99b8]">{candidates().length}</Text>
+          <If when={!peer() && !identity()?.demo}><Action label="导入" small quiet onPress={() => showPanel("import")} /></If>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          <Each of={candidates()} key={host => host.id}>{host => <HostCard host={host()} index={workspace().hosts.indexOf(host())} />}</Each>
+          <If when={!candidates().length}><View class="w-full rounded-lg border border-dashed border-[#414865] p-8"><Note text={search() ? "没有匹配的主机" : "还没有符合条件的主机"} /></View></If>
+        </View>
+      </View>
     </View>
-  </View>;
+  </Scroll>;
 }
 
 export function WorkspaceShell() {
@@ -304,7 +383,7 @@ export function WorkspaceShell() {
             <Each of={streams()}>{s => <TerminalPane stream={s()} />}</Each>
           </View>
         </If>
-        <If when={!selected()}><Welcome /></If>
+        <If when={!selected()}><HostLibrary /></If>
       </View>
       <If when={inspecting()}><Inspector /></If>
     </View>
