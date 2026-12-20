@@ -63,7 +63,7 @@ await app.press("发送");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 2"));
 console.log("STEP answer");
 await app.press("返回本机");
-await app.waitFor("text:打开 PowerShell");
+await app.waitFor("id:quick-ssh");
 console.log("STEP local");
 '''.replace("ADDRESS", listener["addr"]).replace("TARGET", target))
     e2e.check(not await peers.local(desk, "sessions") and not await peers.local(desk, "hosts"), "local workspace changed")

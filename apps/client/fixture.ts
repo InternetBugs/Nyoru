@@ -2,7 +2,7 @@ import { open } from "nsh/test";
 import type { Frame, RpcArgs } from "./src/model";
 
 export function sample(id = "demo", owner = true): Frame {
-  return { session_id: id, host_id: "test-host", name: "测试终端 " + id, epoch: 1, seq: 2, status: "live",
+  return { session_id: id, host_id: "test-host", kind: "ssh", name: "测试终端 " + id, epoch: 1, seq: 2, status: "live",
     controller: owner ? "owner" : "muse", can_write: owner, cols: 80, rows: 24, events: [],
     screen: "中文 é", ansi: "\x1b[31m中文\x1b[0m é", reset: true, gap: false, alt: false };
 }
@@ -25,9 +25,9 @@ export async function fixture(sessions: Frame[] = [], respond?: (op: string, r: 
           case "whoami": data = { id: "owner", owner: true, local: true, role: "owner", version: "test" }; break;
           case "hosts": data = []; break;
           case "sessions": data = sessions; break;
-          case "local_open": case "open": {
+          case "open": {
             const item = sample("term" + (sessions.length + 1));
-            if (r.op === "local_open") { item.kind = "local"; item.private = true; }
+            item.host_id = String(r.host_id);
             sessions.push(item);
             data = item;
             break;

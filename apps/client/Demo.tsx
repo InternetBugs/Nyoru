@@ -9,12 +9,12 @@ const hosts = ["Blog", "Staging"].map((name, i) => ({
   id: "demo-" + i, name, username: "demo", host: name.toLowerCase() + ".example.test", unlocked: true, port: 22,
 }));
 const sessions: Frame[] = [];
-function session(index: number, local = false) {
+function session(index: number) {
   const host = hosts[index];
-  const name = local ? "本地演示" : host.name;
-  const frame: Frame = { session_id: "demo-session-" + sessions.length, host_id: local ? "local" : host.id,
-    name, kind: local ? "local" : "ssh", status: "live", epoch: 1, seq: 1, cols: 100, rows: 30,
-    controller: "owner", can_write: true, private: local, screen: name + " · 仅模拟按键回显\r\n$ ", ansi: "",
+  const name = host.name;
+  const frame: Frame = { session_id: "demo-session-" + sessions.length, host_id: host.id,
+    name, kind: "ssh", status: "live", epoch: 1, seq: 1, cols: 100, rows: 30,
+    controller: "owner", can_write: true, private: false, screen: name + " · 仅模拟按键回显\r\n$ ", ansi: "",
     events: [], reset: true, gap: false, alt: false };
   sessions.push(frame);
   return frame;
@@ -36,7 +36,6 @@ useTransport({
     if (op === "whoami") return ok({ id: "owner", owner: true, role: "owner", local: false, demo: true });
     if (op === "hosts") return ok(hosts);
     if (op === "sessions") return ok(sessions);
-    if (op === "local_open") return ok(session(0, true));
     if (op === "open") return ok(session(hosts.findIndex(h => h.id === request.host_id)));
     const f = sessions.find(item => item.session_id === session_id);
     if (!f) return denied();

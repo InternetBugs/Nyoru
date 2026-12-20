@@ -1,13 +1,16 @@
 import { expect, test } from "nsh/test";
 import { fixture, sample } from "./fixture";
 
-test("opens a local PTY and writes through the native terminal", async () => {
-  const { app, requests, writes } = await fixture();
-  expect(app.texts()).toContain("选择一个终端");
-  await app.press("PowerShell");
+test("opens a saved SSH host and writes through the native terminal", async () => {
+  const { app, requests, writes } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ id: "test-host", name: "Dev", unlocked: true }] };
+  });
+  expect(app.texts()).toContain("连接 SSH 服务器");
+  await app.press("id:host-test-host");
   await app.waitFor("text:实时观察");
   expect(app.texts()).toContain("序列 2");
-  expect(app.count("id:handoff")).toBe(0);
+  expect(app.count("id:handoff")).toBe(1);
+  expect(requests.find(r => r.op === "open")?.host_id).toBe("test-host");
   await app.type("id:tty-term1", "你好");
   await app.keyboard.press("enter");
   expect(writes().map(r => r.data).join("")).toBe("你好\r");
@@ -123,13 +126,13 @@ test("alternates navigation and inspector on a narrow display and restores both 
   await app.press("分屏");
   await app.press("详情");
   expect(app.count("text:会话信息")).toBe(1);
-  expect(app.count("text:本地终端")).toBe(0);
+  expect(app.count("id:navigation")).toBe(0);
   await app.setViewport(1220, 780);
-  expect(app.count("text:本地终端")).toBe(1);
+  expect(app.count("id:navigation")).toBe(1);
   expect(app.count("text:会话信息")).toBe(1);
   await app.setViewport(840, 540);
   await app.press("侧栏");
   expect(app.count("text:会话信息")).toBe(0);
-  expect(app.count("text:本地终端")).toBe(1);
+  expect(app.count("id:navigation")).toBe(1);
   expect(requests.some(r => r.op === "close" || r.op === "input")).toBe(false);
 });

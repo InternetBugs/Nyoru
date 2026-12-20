@@ -6,7 +6,7 @@ import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 type Extension = { id: string; name: string; enabled: boolean; allowed_ops: string[] };
 const groups = [
   { name: "查询", ops: ["whoami", "status", "prepare", "hosts", "sessions", "tasks", "session", "operation", "events", "memory", "resources"] },
-  { name: "会话", ops: ["open", "exec", "input", "resize", "takeover", "claim", "observe", "accept", "heartbeat", "close", "handoff", "share", "unshare", "private", "branch", "local_open", "remember"] },
+  { name: "会话", ops: ["open", "exec", "input", "resize", "takeover", "claim", "observe", "accept", "heartbeat", "close", "handoff", "share", "unshare", "private", "branch", "remember"] },
   { name: "文件", ops: ["file_list", "file_read", "file_write", "file_mkdir", "file_rename", "file_delete", "file_upload", "file_download"] },
   { name: "主机", ops: ["probe", "add_host", "unlock", "lock", "set_host_group", "set_host_jump", "forget_host", "import_scan", "import_commit"] },
 ];

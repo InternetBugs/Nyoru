@@ -19,7 +19,7 @@ import { fontSize, trayReady } from "./settings";
 import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
 import {
   activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
-  dismiss, error, focused, identity, inspector, modal, online, openHost, openLocal, panes, queryResult,
+  dismiss, error, focused, identity, inspector, modal, online, openHost, connectSsh, panes, queryResult,
   peer, refresh, report, run, selectSession, selected, session, showPanel, sidebar, split, status, streams, switchDevice, tabs, workspace,
 } from "./session-state";
 
@@ -67,23 +67,15 @@ function TitleBar() {
   </View>;
 }
 
-function LocalButtons() {
-  return <View class="gap-2">
-    <Action label="PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
-    <View class="flex-row items-center gap-2">
-      <View class="flex-1"><Action label="WSL" onPress={() => openLocal("wsl")} disabled={busy() || !online()} /></View>
-      <View class="flex-1"><Action label="默认 Shell" onPress={() => openLocal("default")} disabled={busy() || !online()} /></View>
-    </View>
-  </View>;
-}
-
 function Sidebar() {
   const filter = signal("");
   const hosts = computed(() => workspace().hosts.filter(h => [h.name, hostTarget(h), h.tags].join(" ").toLowerCase().includes(filter().trim().toLowerCase())));
   return <View class="w-56 shrink-0 gap-3 rounded-lg bg-[#1d2039] p-3">
-    <If when={!peer()}><Title text="本地终端" /><LocalButtons /></If>
+    <If when={!peer() && !identity()?.demo}>
+      <Action accent id="new-ssh" label="＋  新建 SSH 连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
+    </If>
     <If when={peer()}><Title text="对端工作区" /><Note text={identity()?.role === "observe" ? "仅可旁观" : "按对端授予的权限操作"} /></If>
-    <Scroll class="min-h-0 flex-1"><View class="gap-2">
+    <Scroll class="min-h-0 flex-1" testID="navigation"><View class="gap-2">
       <Text class="mt-2 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
       <Each of={workspace().sessions} key={s => s.session_id}>{s =>
         <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer gap-1 rounded-md px-2 py-2 " + (selected() === s().session_id ? "bg-[#393459]" : "hover:bg-[#282c47]")}
@@ -95,9 +87,8 @@ function Sidebar() {
       <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
       <View class="mt-2 flex-row items-center justify-between">
         <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
-        <If when={!peer()}><View class="flex-row gap-1">
+        <If when={!peer() && !identity()?.demo}><View class="flex-row gap-1">
           <Action label="导入" small quiet onPress={() => showPanel("import")} />
-          <Action label="添加" small onPress={() => showPanel("new-host")} />
         </View></If>
       </View>
       <If when={!!workspace().hosts.length}>
@@ -159,7 +150,7 @@ function Toolbar() {
     <If when={identity()?.local && activeFrame()?.kind === "ssh" && !activeFrame()?.private}>
       <Action id="recordings" small label={activeSession()?.recording ? "录制中" : "录像"} selected={activeSession()?.recording} onPress={() => showPanel("recordings")} />
     </If>
-    <If when={activeFrame()?.kind !== "local" && workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
+    <If when={workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
       <If when={!peer()}><Action label="文件" small onPress={() => showPanel("files")} /></If>
       <Action label="记忆" small onPress={() => showPanel("memory")} />
       <If when={!peer()}><Action label="资源" small onPress={() => showPanel("resources")} /></If>
@@ -173,14 +164,14 @@ function Toolbar() {
     <If when={live() && !activeStream()?.writable() && identity()?.owner}>
       <Action label="接管终端" small disabled={busy()} onPress={() => act("takeover")} />
     </If>
-    <If when={live() && identity()?.owner && !activeFrame()?.private && activeFrame()?.kind !== "local"}>
+    <If when={live() && identity()?.owner && !activeFrame()?.private}>
       <Action small label="协作" onPress={() => showPanel("collab")} />
     </If>
     <If when={live() && activeStream()?.writable()}>
-      <If when={!activeFrame()?.private && activeFrame()?.kind !== "local"}>
+      <If when={!activeFrame()?.private}>
         <Action label="交接" id="handoff" small disabled={busy()} onPress={() => showPanel("handoff")} />
       </If>
-      <Action label={activeFrame()?.kind === "local" ? "结束终端" : "断开 SSH"} small quiet disabled={busy()} onPress={() => showPanel("disconnect")} />
+      <Action label="断开 SSH" small quiet disabled={busy()} onPress={() => showPanel("disconnect")} />
     </If>
   </View>;
 }
@@ -208,14 +199,42 @@ function SessionDialog() {
 }
 
 function Welcome() {
-  return <View class="flex-1 items-center justify-center gap-3 rounded-lg bg-[#0d1020] px-8">
-    <Image src={logo} class="mb-2 h-20 w-20" />
-    <Text class="text-2xl font-semibold text-[#f2f3ff]">选择一个终端</Text>
-    <Note text={peer() ? "在侧栏选择已授权的主机或对端会话。" : "打开本地 Shell，或从侧栏接回正在运行的会话。"} />
-    <If when={!peer()}><View class="mt-3 flex-row gap-2">
-      <Action label="打开 PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
-      <Action label="新建 SSH 连接" onPress={() => showPanel("new-host")} disabled={busy() || !online()} />
-    </View></If>
+  const endpoint = signal("");
+  const quick = () => { if (!busy() && online() && !modal()) connectSsh(endpoint()); };
+  const recent = computed(() => workspace().sessions.filter(s => s.status === "live").slice(0, 3));
+  return <View class="min-w-0 flex-1 items-center justify-center rounded-lg bg-[#0d1020] px-8">
+    <View class="w-full max-w-[500px] gap-4">
+      <View class="flex-row items-center gap-3">
+        <Image src={logo} class="h-12 w-12" />
+        <View class="flex-1 gap-1">
+          <Text class="text-2xl font-semibold text-[#f2f3ff]">{peer() ? "对端 SSH 会话" : "连接 SSH 服务器"}</Text>
+          <Note text={peer() || identity()?.demo ? "选择已授权的主机，或接回正在运行的会话。" : "输入服务器地址，或从侧栏选择已保存的主机。"} />
+        </View>
+      </View>
+      <If when={!peer() && !identity()?.demo}>
+        <View class="flex-row items-center gap-2">
+          <Input testID="quick-ssh" autoFocus autoCorrect={false} autoCapitalize="none" autoComplete="off" value={endpoint()} maxLength={400}
+            placeholder="用户名@主机:端口" accessibilityLabel="SSH 地址" class={fieldClass + " h-11 flex-1"}
+            pasteMaxSize={0} onChange={e => endpoint.set(e.value)} onSubmit={quick} submitBehavior="submit" />
+          <Action label="连接" accent disabled={!online() || busy()} onPress={quick} />
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-xs text-[#949fbe]">默认端口 22  ·  首次连接请核对主机指纹</Text>
+          <Action small quiet label="高级连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
+        </View>
+      </If>
+      <If when={!!recent().length}>
+        <View class="mt-1 gap-1 border-t border-[#282d49] pt-3">
+          <Title text="继续会话" />
+          <Each of={recent()} key={r => r.session_id}>{r => <View testID={"resume-" + r().session_id} role="button"
+            class="cursor-pointer flex-row items-center gap-3 rounded-md px-2 py-2 hover:bg-[#202440]" onPress={() => selectSession(r().session_id)}>
+            <View class="h-2 w-2 rounded-full bg-[#85e5cb]" />
+            <Text class="flex-1 text-sm text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{r().name}</Text>
+            <Note text={sessionLabel(r(), identity() ?? undefined)} />
+          </View>}</Each>
+        </View>
+      </If>
+    </View>
   </View>;
 }
 
@@ -233,7 +252,7 @@ export function WorkspaceShell() {
     "ctrl+shift+c": () => { if (!modal()) terminalTools()?.copy(); },
     "ctrl+shift+v": () => { if (!modal()) terminalTools()?.paste(); },
     "ctrl+shift+w": () => { if (!modal() && selected()) closeTab(selected()!); },
-    "ctrl+shift+t": () => { if (!modal()) openLocal("powershell"); },
+    "ctrl+shift+t": () => { if (!modal()) connectSsh(); },
     "ctrl+shift+d": () => { if (!modal()) split(); },
     "ctrl+tab": () => { if (!modal() && tabs().length) selectSession(tabs()[(tabs().indexOf(selected()!) + 1) % tabs().length]); },
     "ctrl+=": () => fontSize.set(Math.min(26, fontSize() + 1)),
@@ -263,7 +282,7 @@ export function WorkspaceShell() {
     <View desktop={{ windowDrag: true }} class="h-8 shrink-0 flex-row items-center gap-3 px-4">
       <View class={online() ? "h-2 w-2 rounded-full bg-[#85e5cb]" : "h-2 w-2 rounded-full bg-[#f1cf87]"} />
       <Text class="text-xs text-[#bbc2db]">{status()}</Text>
-      <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : peer() ? "对端工作区" : "本机工作区"}</Text>
+      <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : peer() ? "对端工作区" : "SSH 工作区"}</Text>
       <Text class="text-xs text-[#939bb8]">{trayReady() ? "关闭窗口后收起到托盘" : "关闭窗口后，后台会话继续运行"}</Text>
       <If when={identity()?.local}><Action small quiet label="设置" onPress={() => showPanel("preferences")} /></If>
     </View>

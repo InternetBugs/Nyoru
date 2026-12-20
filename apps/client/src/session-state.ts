@@ -4,6 +4,7 @@ import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
 import { loadSettings } from "./settings";
+import { parseTarget, type SshTarget } from "./ssh-target";
 
 export const identity = signal<Identity | null>(null);
 export const workspace = signal<Workspace>({ hosts: [], sessions: [] });
@@ -19,6 +20,7 @@ export const online = signal(false);
 export const peer = signal(false);
 export const modal = signal("");
 export const panelHost = signal("");
+export const initialTarget = signal<SshTarget | undefined>(undefined);
 export const streams = signal<SessionStream[]>([]);
 export const activeSession = computed(() => session(selected()));
 export const activeStream = computed(() => streams().find(s => s.id === selected()));
@@ -119,16 +121,34 @@ export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
   modal.set(name);
 }
 
-export function dismiss() { modal.set(""); if (!canQuery()) clearError(); }
+export function dismiss() { modal.set(""); initialTarget.set(undefined); if (!canQuery()) clearError(); }
+
+export function connectSsh(raw = "") {
+  if (busy() || peer() || !online() || modal() || identity()?.demo) return;
+  const target = parseTarget(raw);
+  if (raw.trim() && !target) {
+    report(new Error("请填写主机地址或 用户名@主机:端口。IPv6 地址请加方括号，密码请在核对指纹后填写。"));
+    return;
+  }
+  if (target?.username) {
+    const matches = workspace().hosts.filter(h => h.username === target.username && h.host?.toLowerCase() === target.host.toLowerCase()
+      && (h.port ?? 22) === target.port && !h.jump?.length);
+    if (matches.length === 1) { openHost(matches[0]); return; }
+  }
+  initialTarget.set(target);
+  showPanel("new-host");
+}
+
+// Older Workers can still list local sessions. Never attach to or close them.
+const sshOnly = (s: SessionSummary) => s.kind === "ssh";
 
 async function loadList() {
   const ticket = revision;
-  // prepare filters by SSH host. The independent sessions list also includes local PTYs.
   const rpc = currentRoute();
   const [hosts, sessions] = await Promise.all([rpc<HostSummary[]>("hosts"), rpc<SessionSummary[]>("sessions")])
     .catch(cause => { if (ticket === revision) throw cause; return [[], []] as [HostSummary[], SessionSummary[]]; });
   if (ticket !== revision) return;
-  const fresh = sessions.map(item => {
+  const fresh = sessions.filter(sshOnly).map(item => {
     const prior = session(item.session_id);
     if (prior && (prior.epoch > item.epoch || (prior.epoch === item.epoch && prior.seq > item.seq))) return prior;
     streams().find(s => s.id === item.session_id)?.sync(item);
@@ -190,7 +210,7 @@ export async function switchDevice(remote?: Rpc, device?: string) {
   batch(() => {
     peer.set(!!remote);
     identity.set(me);
-    workspace.set({ hosts, sessions });
+    workspace.set({ hosts, sessions: sessions.filter(sshOnly) });
     online.set(true);
     dismiss();
   });
@@ -201,8 +221,9 @@ export async function switchDevice(remote?: Rpc, device?: string) {
   }
 }
 
-export async function openTerminal(op: "open" | "local_open" | "branch", args: Record<string, unknown>) {
+export async function openTerminal(op: "open" | "branch", args: Record<string, unknown>) {
   const next = await call<SessionSummary>(op, { ...args, cols: 100, rows: 30 });
+  if (!sshOnly(next)) throw new Error("后台没有返回 SSH 会话，请检查服务版本。");
   revision++;
   updateSession(next);
   dismiss();
@@ -219,11 +240,6 @@ export function openHost(host: HostSummary, force = false) {
     return;
   }
   void run(() => openTerminal("open", { host_id: host.id }));
-}
-
-export function openLocal(shell: string) {
-  if (peer()) return;
-  void run(() => openTerminal("local_open", { shell }));
 }
 
 export async function control(stream: SessionStream, op: Control, args = {}, epoch = stream.frame()?.epoch) {

@@ -9,7 +9,7 @@ test("requires independent fingerprint confirmation before saving credentials", 
     if (op === "probe") return { ok: true, data: { fingerprint } };
     if (op === "add_host") return { ok: true, data: { ...host, unlocked: true } };
   });
-  await app.press("添加");
+  await app.press("id:new-ssh");
   await app.type("主机地址", "example.test");
   await app.press("读取指纹");
   expect(app.count("text:保存主机")).toBe(0);

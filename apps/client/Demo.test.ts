@@ -7,7 +7,7 @@ test("runs the demo with no native IPC or real process startup", async () => {
   await app.waitFor("text:演示 · 虚构数据");
   await app.press("id:session-demo-session-0");
   await app.press("接管终端");
-  await app.press("PowerShell");
-  await app.waitFor("text:本地演示");
+  await app.press("id:host-demo-1");
+  await app.waitFor("id:tty-demo-session-1");
   expect(calls).toBe(0);
 });

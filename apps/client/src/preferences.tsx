@@ -63,7 +63,7 @@ export function Preferences() {
     </View>
     <Note text="两种方式都会保留后台会话。收起后，点击托盘图标可恢复窗口。" />
     <Title text="快捷键" />
-    <Note text="Ctrl + Shift + T 新建本地终端　Ctrl + Shift + W 关闭标签　Ctrl + Tab 切换标签　Ctrl + Shift + D 分屏或合并" />
+    <Note text="Ctrl + Shift + T 新建 SSH 连接　Ctrl + Shift + W 关闭标签　Ctrl + Tab 切换标签　Ctrl + Shift + D 分屏或合并" />
     <Note text="Ctrl + F 查找　Ctrl + Shift + C / V 复制或粘贴　Ctrl + 加号 / 减号 临时调整字号　Ctrl + 0 恢复默认字号" />
     <Action accent label="保存桌面设置" disabled={busy()} onPress={save} />
   </Panel>;

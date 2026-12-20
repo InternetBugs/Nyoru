@@ -1,7 +1,7 @@
 import { Picker, Text, View, signal } from "nsh";
 import { call } from "./client";
 import { hostTarget, type HostSummary } from "./model";
-import { busy, dismiss, modal, openHost, openTerminal, panelHost, refresh, run, showPanel, workspace } from "./session-state";
+import { busy, dismiss, initialTarget, modal, openHost, openTerminal, panelHost, refresh, run, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 
 export function currentHost() { return workspace().hosts.find(h => h.id === panelHost()); }
@@ -21,9 +21,10 @@ function Route(p: { id?: string; value: string[]; set: (value: string[]) => void
 
 export function Connect() {
   const host = modal() === "unlock" ? currentHost() : undefined;
-  const address = signal(host?.host ?? "");
-  const port = signal(String(host?.port ?? 22));
-  const username = signal(host?.username ?? "");
+  const targetHint = host ?? initialTarget();
+  const address = signal(targetHint?.host ?? "");
+  const port = signal(String(targetHint?.port ?? 22));
+  const username = signal(targetHint?.username ?? "");
   const name = signal(host?.name ?? "");
   const tags = signal("");
   const route = signal([...(host?.jump ?? [])].reverse());
@@ -47,6 +48,7 @@ export function Connect() {
     if (!result.fingerprint) throw new Error("无法获取主机指纹。");
     fp.set(result.fingerprint);
   });
+  if (!host && initialTarget()) void probe();
   const save = () => run(async () => {
     if (!fp() || !verified()) throw new Error("请先核对主机指纹。");
     const record = host ? { host_id: host.id } : { ...target(), username: username().trim(), name: name().trim() || address().trim(), tags: tags().trim() };

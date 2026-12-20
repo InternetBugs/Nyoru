@@ -86,7 +86,7 @@ export function controllerLabel(session: SessionSummary, identity?: Identity) {
 }
 
 export function hostTarget(host: HostSummary) {
-  if (!host.host) return "本地工作区";
-  return `${host.username ? `${host.username}@` : ""}${host.host}${host.port && host.port !== 22 ? `:${host.port}` : ""}`;
+  if (!host.host) return "SSH 主机";
+  const address = host.host.includes(":") ? "[" + host.host + "]" : host.host;
+  return `${host.username ? `${host.username}@` : ""}${address}${host.port && host.port !== 22 ? `:${host.port}` : ""}`;
 }
-
