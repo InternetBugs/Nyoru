@@ -149,11 +149,11 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - Windows 另用临时密钥验证真实 OpenSSH SFTP。服务器临时监听仅绑定回环，限制为隔离目录中的 SFTP，Windows 经 SSH 本地转发连接。系统密钥库锁定后再次解锁成功。乱序上传 5 MiB 加 137 字节，在一个分块确认后关闭隧道，离线查询已确认范围。重新建立隧道后仅补齐其余分块，Linux sha256sum 与 Windows 下载结果均匹配原文件。已清理临时服务、文件和 Windows 凭据条目。
 - [大文件回归](../tests/integration/large_transfer.py) 补验开始时指定的 SHA-256 不允许在提交时替换。Web 逐块读取上传文件并增量计算校验值，下载使用分块 Blob。通过 Web 类型检查、构建、Windows 便携包内容核对、普通与演示工作区隔离、关窗后后台存活测试。
 
-两个归档位于本机 release/self-8bf3470。程序源码为 8bf3470，Windows 增加了 5df64ca 的 Personal.cmd，四个 EXE 与实测程序一致。
+两个归档位于本机 release/self-8bf3470。程序源码为 8bf3470，Windows 自用启动脚本更新至 c1a017a。四个 EXE 与实测程序一致。在独立环境实际启动 Personal.cmd 并核对了自用工作区路径和本机所有者身份。
 
 | 自用归档 | SHA-256 |
 |---|---|
-| Nyoru-0.1.0-windows-x64-2.zip | 8C62358448F88C3D2BF9630AF242369CC76AEF2F4C4DB2C00AFA52BB88B190D2 |
+| Nyoru-0.1.0-windows-x64-3.zip | D3206C3CB19FE41B301B513D8AE42BE2B7DFA745A5DBC0FB86EF2E618AFCD37C |
 | Nyoru-0.1.0-linux-x86_64-server.tar.gz | E24E17471F41F986FC48ECEBA2167D333977C43DE37A3898455A97977953C9FE |
 
 ### 仍未验收的范围
