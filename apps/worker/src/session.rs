@@ -7,7 +7,6 @@ use nyoru_ssh::Shell;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    future::Future,
     io::Write as IoWrite,
     path::{Path, PathBuf},
     sync::{
@@ -20,33 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 pub const DEMO_HOST: &str = "night-lab";
-pub const LOCAL_HOST: &str = "local";
 const MAX_INPUT: usize = 64 * 1024;
-
-/// 双向 PTY 流。SSH Shell 与本地 PTY 都实现该接口，pump 只依赖这四条纪律：
-/// recv 在 tokio::select! 中可安全取消且返回 None 表示流结束；write 成功仅
-/// 代表已排队；resize 调整尺寸；close 终结进程或连接。
-pub trait Pty: Send + 'static {
-    fn recv(&mut self) -> impl Future<Output = Option<Vec<u8>>> + Send;
-    fn write(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + Send;
-    fn resize(&mut self, cols: u16, rows: u16) -> impl Future<Output = Result<()>> + Send;
-    fn close(&mut self) -> impl Future<Output = Result<()>> + Send;
-}
-
-impl Pty for Shell {
-    fn recv(&mut self) -> impl Future<Output = Option<Vec<u8>>> + Send {
-        Shell::recv(self)
-    }
-    fn write(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + Send {
-        Shell::write(self, data)
-    }
-    fn resize(&mut self, cols: u16, rows: u16) -> impl Future<Output = Result<()>> + Send {
-        Shell::resize(self, cols, rows)
-    }
-    fn close(&mut self) -> impl Future<Output = Result<()>> + Send {
-        Shell::close(self)
-    }
-}
 
 pub fn size(req: &Value) -> Result<(u16, u16)> {
     let cols = req["cols"].as_u64().unwrap_or(120);
@@ -95,7 +68,7 @@ impl Display {
 
 /// The session serializes every input until the I/O task has accepted it. This
 /// leaves no unvalidated queue behind the controller when a takeover completes.
-async fn pump<P: Pty>(mut pty: P, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
+async fn pump(mut pty: Shell, display: Arc<Display>, mut rx: mpsc::Receiver<Instruction>) {
     loop {
         tokio::select! {
             bytes=pty.recv()=>match bytes {
@@ -204,12 +177,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn live(pty: impl Pty, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
+    pub fn live(pty: Shell, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
         Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now, None)
     }
     /// 分支会话：同主机第二条独立 SSH 连接，尺寸沿用父会话，血统记入 parent。
     pub fn branch(
-        pty: impl Pty,
+        pty: Shell,
         host: &Host,
         actor: &Actor,
         cols: u16,
@@ -229,13 +202,9 @@ impl Session {
             Some(parent),
         )
     }
-    /// 本地会话：host 固定为 LOCAL_HOST，can_host 不含该 ID，实际仅 owner 可见。
-    pub fn local(pty: impl Pty, title: &str, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        Self::spawn("local", pty, LOCAL_HOST, title, actor, cols, rows, now, None)
-    }
     fn spawn(
         kind: &'static str,
-        pty: impl Pty,
+        pty: Shell,
         host: &str,
         title: &str,
         actor: &Actor,

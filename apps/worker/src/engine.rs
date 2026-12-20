@@ -174,7 +174,7 @@ const KNOWN_OPS: &[&str] = &[
     // 终端与会话
     "open", "exec", "input", "resize", "takeover", "claim", "observe",
     "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
-    "branch", "local_open", "resources",
+    "branch", "resources",
     // 远程文件
     "file_list", "file_read", "file_write", "file_mkdir", "file_rename",
     "file_delete", "file_upload", "file_download",
@@ -1116,7 +1116,7 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
             | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
             | "file_download" | "file_transfer_start" | "file_transfer_chunk"
             | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-            | "local_open" | "resources" | "branch" | "forward_add"
+            | "resources" | "branch" | "forward_add"
             | "reverse_add" | "backup_export" | "backup_restore"
     ) {
         w.in_flight += 1;
@@ -1213,7 +1213,7 @@ async fn outside(
                     | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
                     | "file_download" | "file_transfer_start" | "file_transfer_chunk"
                     | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-                    | "local_open" | "resources" | "branch"
+                    | "resources" | "branch"
                     | "forward_add"
                     | "reverse_add"
             ),
@@ -1326,19 +1326,6 @@ async fn outside(
             w.catalog.store.host(id)?;
             w.catalog.keys.insert(id.to_string(), cred);
             Ok(host.public(actor, true))
-        }
-        "local_open" => {
-            // 本地会话只属于 owner；不需要 unlock，也不进入 Agent 面。
-            ensure!(actor.owner, "FORBIDDEN");
-            let shell = req["shell"].as_str().unwrap_or("default");
-            let (cols, rows) = crate::session::size(req)?;
-            let (pty, title) = crate::local::open(shell, cols, rows).await?;
-            let mut w = state.lock().await;
-            recheck(&w.catalog.store, reauth, req)?;
-            w.add(
-                Session::local(pty, &title, actor, cols, rows, now(clock)),
-                actor,
-            )
         }
         "open" | "exec" => {
             let id = as_id(&req["host_id"])?;
@@ -2554,7 +2541,7 @@ impl Workspace {
         }
         if matches!(
             op,
-            "input" | "resize" | "remember" | "open" | "local_open" | "file_write"
+            "input" | "resize" | "remember" | "open" | "file_write"
                 | "file_mkdir" | "file_rename" | "file_delete" | "file_upload" | "branch"
         ) {
             while self.receipts.len() >= 512 {

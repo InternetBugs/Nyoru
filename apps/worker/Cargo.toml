@@ -20,7 +20,6 @@ base64 = "0.22"
 subtle = "2"
 ring = "0.17"
 nyoru-vault = {path = "../../crates/vault"}
-portable-pty = "0.9"
 rusqlite = {version = "0.37", features = ["bundled"]}
 sha2 = "0.10"
 zeroize = "1"

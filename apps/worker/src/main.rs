@@ -1,7 +1,6 @@
 //! Runtime owner of the SSH streams. Only accepts authenticated local IPC from nyorud.
 mod catalog;
 mod engine;
-mod local;
 mod peer;
 mod session;
 mod snippets;
