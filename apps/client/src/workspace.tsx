@@ -297,18 +297,21 @@ function Inspector() {
   return (
     <View class="w-64 border-l border-[#27303b] bg-[#111820] p-4">
       <Text class="mb-4 text-xs font-semibold text-[#93a0b4]">会话信息</Text>
-      {workspace().sessions.find((item) => item.session_id === selected()) ? <View>
-        <Text class="text-base font-semibold text-[#edf2ff]">{workspace().sessions.find((item) => item.session_id === selected())!.name}</Text>
-        <Text class="mt-2 text-xs text-[#8b99ac]">状态</Text>
-        <Text class="mt-1 text-sm text-[#85e5cb]">{sessionLabel(workspace().sessions.find((item) => item.session_id === selected())!, identity() ?? undefined)}</Text>
-        <Text class="mt-4 text-xs text-[#8b99ac]">控制者</Text>
-        <Text class="mt-1 text-sm text-[#d6deed]">{controllerLabel(workspace().sessions.find((item) => item.session_id === selected())!, identity() ?? undefined)}</Text>
-        <Text class="mt-4 text-xs text-[#8b99ac]">画面序列</Text>
-        <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.seq ?? workspace().sessions.find((item) => item.session_id === selected())!.seq}</Text>
-        <Text class="mt-4 text-xs text-[#8b99ac]">终端尺寸</Text>
-        <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.cols ?? workspace().sessions.find((item) => item.session_id === selected())!.cols ?? 0} × {frame()?.rows ?? workspace().sessions.find((item) => item.session_id === selected())!.rows ?? 0}</Text>
-        {workspace().sessions.find((item) => item.session_id === selected())!.note && <Text class="mt-4 rounded bg-[#1a2632] p-3 text-xs text-[#c5cfdf]">{workspace().sessions.find((item) => item.session_id === selected())!.note}</Text>}
-      </View> : <Text class="text-sm leading-6 text-[#7e8b9f]">选择左侧的主机或会话，这里会显示控制权、画面序列和交接说明。</Text>}
+      <If when={!!activeSession()}>
+        <View>
+          <Text class="text-base font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
+          <Text class="mt-2 text-xs text-[#8b99ac]">状态</Text>
+          <Text class="mt-1 text-sm text-[#85e5cb]">{sessionLabel(activeSession()!, identity() ?? undefined)}</Text>
+          <Text class="mt-4 text-xs text-[#8b99ac]">控制者</Text>
+          <Text class="mt-1 text-sm text-[#d6deed]">{controllerLabel(activeSession()!, identity() ?? undefined)}</Text>
+          <Text class="mt-4 text-xs text-[#8b99ac]">画面序列</Text>
+          <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.seq ?? activeSession()!.seq}</Text>
+          <Text class="mt-4 text-xs text-[#8b99ac]">终端尺寸</Text>
+          <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.cols ?? activeSession()!.cols ?? 0} × {frame()?.rows ?? activeSession()!.rows ?? 0}</Text>
+          <If when={!!activeSession()?.note}><Text class="mt-4 rounded bg-[#1a2632] p-3 text-xs text-[#c5cfdf]">{activeSession()!.note}</Text></If>
+        </View>
+      </If>
+      <If when={!activeSession()}><Text class="text-sm leading-6 text-[#7e8b9f]">选择左侧的主机或会话，这里会显示控制权、画面序列和交接说明。</Text></If>
     </View>
   );
 }
@@ -362,7 +365,7 @@ export function WorkspaceShell() {
         <View class="mr-3 h-2 w-2 rounded-full bg-[#85e5cb]" />
         <Text class="text-xs text-[#85e5cb]">{status()}</Text>
       </View>
-      {error() && <View class="border-b border-[#633a45] bg-[#2a1c24] px-4 py-2"><Text class="text-sm text-[#ffb6c1]">{error()}</Text></View>}
+      <If when={!!error()}><View class="border-b border-[#633a45] bg-[#2a1c24] px-4 py-2"><Text class="text-sm text-[#ffb6c1]">{error()}</Text></View></If>
       <View class="flex-1 flex-row">
         <Sidebar />
         <View class="flex-1 bg-[#090d13]" accessibilityDescription={`${selected() ?? "none"}:${frame()?.seq ?? 0}`}>
