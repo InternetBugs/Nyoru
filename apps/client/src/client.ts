@@ -11,6 +11,11 @@ const readOperations = new Set([
   "observe",
   "heartbeat",
   "operation",
+  "probe", "memory", "events", "agents", "tasks", "peer_info", "web_status",
+  "file_list", "file_read", "file_download", "file_transfer_status", "import_scan",
+  "snippet_list", "resources", "approval_list", "recovery_list", "forward_list",
+  "reverse_list", "reminder_list", "extension_list", "recording_list", "recording_read",
+  "backup_config_get",
 ]);
 
 export class RpcError extends Error {
@@ -25,12 +30,16 @@ export class RpcError extends Error {
 }
 
 export class NyoruClient {
-  private started = false;
+  // The owner credential stays in Rust. Each window gets a separate Worker lease.
+  private readonly viewer = crypto.randomUUID();
+  private starting?: Promise<string>;
 
   async start() {
-    if (this.started) return;
-    await Nyoru.start();
-    this.started = true;
+    this.starting ??= Nyoru.start().catch((cause) => {
+      this.starting = undefined;
+      throw cause;
+    });
+    return this.starting;
   }
 
   async rpc<T>(op: string, args: RpcArgs = {}) {
@@ -38,17 +47,24 @@ export class NyoruClient {
     const request = {
       ...args,
       op,
+      viewer: this.viewer,
       ...(requestId ? { request_id: requestId } : {}),
     };
-    const raw = await Nyoru.rpc(JSON.stringify(request));
+    let raw: string;
+    try {
+      raw = await Nyoru.rpc(JSON.stringify(request));
+    } catch {
+      this.starting = undefined;
+      throw new RpcError(requestId ? "RESULT_UNKNOWN" : "OFFLINE", "后台连接中断", requestId);
+    }
     let reply: Reply<T>;
     try {
       reply = JSON.parse(raw) as Reply<T>;
     } catch {
-      throw new RpcError("INVALID_REPLY", "后台返回了无法解析的响应", requestId);
+      throw new RpcError(requestId ? "RESULT_UNKNOWN" : "INVALID_REPLY", "后台返回了无法解析的响应", requestId);
     }
-    if (!reply || typeof reply.ok !== "boolean") {
-      throw new RpcError("INVALID_REPLY", "后台返回了无效响应", requestId);
+    if (!reply || typeof reply.ok !== "boolean" || (reply.ok ? !("data" in reply) : !reply.code)) {
+      throw new RpcError(requestId ? "RESULT_UNKNOWN" : "INVALID_REPLY", "后台返回了无效响应", requestId);
     }
     if (!reply.ok) throw new RpcError(reply.code, reply.message, requestId);
     return reply.data;
@@ -66,10 +82,16 @@ export function describeError(error: unknown) {
       return "无法确认操作结果，请先核对当前会话。程序没有自动重试。";
     }
     if (error.code === "CREDENTIAL_REQUIRED") return "这台主机的凭据仍处于锁定状态。";
+    if (error.code === "STALE_CONTROL") return "控制权已变化，已清空待发送的按键。";
+    if (error.code === "STALE_SCREEN") return "画面已更新，请查看后再次确认。";
     if (error.code === "FORBIDDEN" || error.code === "UNAUTHORIZED") return "当前身份没有执行这个操作的权限。";
     if (error.code === "OFFLINE") return "暂时无法连接本地后台。";
     return error.message || error.code;
   }
   return error instanceof Error ? error.message : String(error);
 }
+
+export type Rpc = <T>(op: string, args?: RpcArgs) => Promise<T>;
+export const client = new NyoruClient();
+export const call: Rpc = (op, args) => client.call(op, args);
 
