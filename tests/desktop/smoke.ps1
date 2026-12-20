@@ -46,7 +46,8 @@ function Assert-NyoruPackage {
         $launcher = [IO.File]::ReadAllText((Join-Path $package.FullName 'Demo.cmd'))
         if (-not $launcher.Contains('"%~dp0Nyoru Desktop.exe" --demo')) { throw 'Demo.cmd 演示启动参数不符。' }
         $personal = [IO.File]::ReadAllText((Join-Path $package.FullName 'Personal.cmd'))
-        if (-not $personal.Contains('set "NYORU_HOME=%LOCALAPPDATA%Nyorupersonal"') -or
+        $personalHome = [IO.Path]::Combine('%LOCALAPPDATA%', 'Nyoru', 'personal')
+        if (-not $personal.Contains('set "NYORU_HOME=' + $personalHome + '"') -or
             -not $personal.Contains('start "" "%~dp0Nyoru Desktop.exe"') -or $personal.Contains('--demo')) {
             throw 'Personal.cmd 未指定独立自用工作区。'
         }
