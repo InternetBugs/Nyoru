@@ -680,6 +680,214 @@
         "request_id"
       ],
       "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Start a resumable upload or download. Large files are moved in confirmed chunks",
+      "properties": {
+        "direction": {
+          "description": "Transfer direction: upload or download",
+          "type": "string"
+        },
+        "expected_version": {
+          "description": "Version from file_read. Refuses with SFTP_CONFLICT if the file changed since",
+          "type": "string"
+        },
+        "host_id": {
+          "description": "Authorized host ID returned by hosts or prepare",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "op": {
+          "const": "file_transfer_start",
+          "type": "string"
+        },
+        "overwrite": {
+          "description": "Replace an existing file instead of refusing",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Remote file or directory path",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Unique ID per change. Reuse only for the identical request. Never retry an unknown outcome",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Final SHA-256 digest in lowercase hexadecimal",
+          "type": "string"
+        },
+        "size": {
+          "description": "Exact file size in bytes",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "op",
+        "host_id",
+        "path",
+        "direction",
+        "size",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send one upload chunk or request one download chunk. Query status before an uncertain retry",
+      "properties": {
+        "data_b64": {
+          "description": "Upload chunk encoded as Base64",
+          "type": "string"
+        },
+        "host_id": {
+          "description": "Authorized host ID returned by hosts or prepare",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "length": {
+          "description": "Download chunk length in bytes",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Byte offset of this confirmed chunk",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "file_transfer_chunk",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Unique ID per change. Reuse only for the identical request. Never retry an unknown outcome",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "transfer_id": {
+          "description": "Opaque resumable transfer ID returned by file_transfer_start",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "host_id",
+        "transfer_id",
+        "offset",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read confirmed chunk ranges for a resumable transfer",
+      "properties": {
+        "host_id": {
+          "description": "Authorized host ID returned by hosts or prepare",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "op": {
+          "const": "file_transfer_status",
+          "type": "string"
+        },
+        "transfer_id": {
+          "description": "Opaque resumable transfer ID returned by file_transfer_start",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "host_id",
+        "transfer_id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Verify the final SHA-256 and promote or close a resumable transfer",
+      "properties": {
+        "host_id": {
+          "description": "Authorized host ID returned by hosts or prepare",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "op": {
+          "const": "file_transfer_finish",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Unique ID per change. Reuse only for the identical request. Never retry an unknown outcome",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Final SHA-256 digest in lowercase hexadecimal",
+          "type": "string"
+        },
+        "transfer_id": {
+          "description": "Opaque resumable transfer ID returned by file_transfer_start",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "host_id",
+        "transfer_id",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cancel a resumable transfer and remove its temporary upload",
+      "properties": {
+        "host_id": {
+          "description": "Authorized host ID returned by hosts or prepare",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "op": {
+          "const": "file_transfer_cancel",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "Unique ID per change. Reuse only for the identical request. Never retry an unknown outcome",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "transfer_id": {
+          "description": "Opaque resumable transfer ID returned by file_transfer_start",
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "host_id",
+        "transfer_id",
+        "request_id"
+      ],
+      "type": "object"
     }
   ],
   "title": "Nyoru Agent RPC request"

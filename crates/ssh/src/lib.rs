@@ -14,8 +14,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 mod sftp;
 pub use sftp::{
-    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_read, file_rename,
-    file_write,
+    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_read, file_read_range,
+    file_promote, file_rename, file_sha256, file_stat, file_write, file_write_chunk,
 };
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);

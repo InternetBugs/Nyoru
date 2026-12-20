@@ -31,3 +31,19 @@ target/ssh-fixture-venv/Scripts/python.exe -I tests/integration/e2e.py
 以上覆盖[验收单](../../docs/acceptance.md) A03–A07、B01、B02 的本机部分。重复请求检查使用已收到确认的操作，未模拟丢包。独立 `exec` 可新建连接，持续 PTY 必须保持同一条连接。
 
 另用相同命令运行 [lost_reply.py](lost_reply.py) 验收 B02。测试先在两条 HTTP 连接上分别暂扣重复请求和另一条旧代输入的最后一个字节。首答到达 SSH 后，丢弃原连接的回包，只用原实例查询收据。等本人接管再放行两条已在途的请求，检查旧收据、旧代拒绝和最终两次计数。全程不因丢失回包而重新发送按键。
+
+## 本轮增量检查
+
+系统密钥库在 Windows 桌面会话使用以下命令。它使用随机主机 ID、隔离 Worker 目录和测试 SSH 夹具。平台没有可用密钥库时输出 `BLOCK` 并保持主机锁定。
+
+```powershell
+cmd.exe /d /c "target\ssh-fixture-venv\Scripts\python.exe -I -B tests\integration\keychain.py"
+```
+
+大文件分块传输使用以下命令。它验证 5 MiB 乱序上传、状态查询、下载端校验、取消清理和路径逃逸拒绝。分块写入未知时不重试，恢复依靠 `file_transfer_status` 返回的确认范围。
+
+```powershell
+cmd.exe /d /c "target\ssh-fixture-venv\Scripts\python.exe -I -B tests\integration\large_transfer.py"
+```
+
+中继的加密字节转发由 `cargo test -p nyoru-mesh` 覆盖。该测试使用回环 RelayServer，不能作为公网、NAT 穿透或跨操作系统网络验收证据。

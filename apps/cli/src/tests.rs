@@ -258,6 +258,11 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "file_list",
         "file_read",
         "file_write",
+        "file_transfer_start",
+        "file_transfer_chunk",
+        "file_transfer_status",
+        "file_transfer_finish",
+        "file_transfer_cancel",
     ];
     assert_eq!(tools.len(), expected.len());
     let contract = operations::agent_schema();

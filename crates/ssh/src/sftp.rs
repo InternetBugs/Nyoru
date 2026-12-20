@@ -3,6 +3,7 @@
 
 use anyhow::{Result, anyhow, bail, ensure};
 use russh::ChannelMsg;
+use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 
 use crate::{Config, IO_TIMEOUT, SETUP_TIMEOUT, Session, open, wait_for_success};
@@ -76,6 +77,90 @@ pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<(Ve
     Ok((data, version))
 }
 
+/// Read a bounded range and its version marker on one SFTP connection. The
+/// marker lets a resumable download refuse a file that changed mid-transfer.
+pub async fn file_read_range(
+    config: Config,
+    path: &str,
+    offset: u64,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, Option<String>)> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    let version = version_of(&mut sftp, path).await?;
+    let data = read_range(&mut sftp, path, offset, max_bytes).await?;
+    Ok((data, version))
+}
+
+pub async fn file_stat(config: Config, path: &str) -> Result<Option<(u64, Option<String>)>> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    let stat = sftp.stat(path).await?;
+    Ok(stat.map(|(size, _permissions, mtime)| (size, Some(format!("{mtime}:{size}")))))
+}
+
+/// Write one range without truncating previously confirmed ranges. A fresh
+/// transfer may request truncate_once when its first chunk starts at offset 0.
+pub async fn file_write_chunk(
+    config: Config,
+    path: &str,
+    offset: u64,
+    data: &[u8],
+    truncate_once: bool,
+) -> Result<()> {
+    ensure!(data.len() <= 1024 * 1024, "SFTP_CHUNK_TOO_LARGE");
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    write_chunk(&mut sftp, path, offset, data, truncate_once).await
+}
+
+/// Promote a verified temporary file. Existing destinations are moved to a
+/// unique backup on the same SFTP connection first, so a server that refuses
+/// rename-over-existing still gets an explicit restore attempt on failure.
+/// The two SFTP renames are a best-effort commit sequence, not a cross-server
+/// transaction. The caller treats an interrupted sequence as an unknown write.
+pub async fn file_promote(config: Config, temp: &str, target: &str, backup: &str) -> Result<()> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    if sftp.stat(target).await?.is_some() {
+        rename(&mut sftp, target, backup).await?;
+        if let Err(error) = rename(&mut sftp, temp, target).await {
+            let _ = rename(&mut sftp, backup, target).await;
+            return Err(error);
+        }
+        let _ = remove_existing(&mut sftp, backup).await;
+        Ok(())
+    } else {
+        rename(&mut sftp, temp, target).await
+    }
+}
+
+/// Stream a remote file through SFTP and return its SHA-256 digest without
+/// materializing the whole file in the Worker.
+pub async fn file_sha256(config: Config, path: &str, max_bytes: u64) -> Result<(u64, String, Option<String>)> {
+    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
+    let version = version_of(&mut sftp, path).await?;
+    let handle = sftp.open_remote(path, FX_READ).await?;
+    let mut offset = 0u64;
+    let mut hasher = Sha256::new();
+    loop {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_READ);
+        put_bytes(&mut out, &handle);
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+        match sftp.call(out).await? {
+            Reply::Status(FX_EOF) => break,
+            Reply::Status(code) => return Err(status_error(code)),
+            Reply::Data(chunk) if chunk.is_empty() => break,
+            Reply::Data(chunk) => {
+                offset = offset.saturating_add(chunk.len() as u64);
+                ensure!(offset <= max_bytes, "SFTP_TOO_LARGE");
+                hasher.update(&chunk);
+            }
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+    let _ = sftp.close_handle(&handle).await;
+    Ok((offset, format!("{:x}", hasher.finalize()), version))
+}
+
 /// Create or replace one remote file. A reply means the server confirmed
 /// every chunk; anything else is an unknown outcome for the caller.
 /// Some(expected) refuses the write with SFTP_CONFLICT when the remote
@@ -145,6 +230,23 @@ async fn rename(sftp: &mut Sftp, path: &str, to: &str) -> Result<()> {
     sftp.begin(&mut out, FXP_RENAME);
     put_str(&mut out, path);
     put_str(&mut out, to);
+    sftp.status_ok(out).await
+}
+
+async fn remove_existing(sftp: &mut Sftp, path: &str) -> Result<()> {
+    let Some((_size, permissions, _mtime)) = sftp.stat(path).await? else {
+        return Ok(());
+    };
+    let mut out = Vec::new();
+    sftp.begin(
+        &mut out,
+        if permissions & 0o170000 == 0o040000 {
+            FXP_RMDIR
+        } else {
+            FXP_REMOVE
+        },
+    );
+    put_str(&mut out, path);
     sftp.status_ok(out).await
 }
 
@@ -432,14 +534,22 @@ async fn version_of(sftp: &mut Sftp, path: &str) -> Result<Option<String>> {
 }
 
 async fn read(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    read_range(sftp, path, 0, max_bytes).await
+}
+
+async fn read_range(sftp: &mut Sftp, path: &str, offset: u64, max_bytes: u64) -> Result<Vec<u8>> {
     let handle = sftp.open_remote(path, FX_READ).await?;
     let mut data = Vec::new();
     loop {
+        if data.len() as u64 == max_bytes {
+            break;
+        }
         let mut out = Vec::new();
         sftp.begin(&mut out, FXP_READ);
         put_bytes(&mut out, &handle);
-        out.extend_from_slice(&(data.len() as u64).to_be_bytes());
-        out.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+        out.extend_from_slice(&(offset.saturating_add(data.len() as u64)).to_be_bytes());
+        let request_size = (max_bytes - data.len() as u64).min(CHUNK as u64) as u32;
+        out.extend_from_slice(&request_size.to_be_bytes());
         match sftp.call(out).await? {
             Reply::Status(FX_EOF) => break,
             Reply::Status(code) => return Err(status_error(code)),
@@ -457,6 +567,27 @@ async fn read(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
     // A failed close after a complete read never changes what was read.
     let _ = sftp.close_handle(&handle).await;
     Ok(data)
+}
+
+async fn write_chunk(
+    sftp: &mut Sftp,
+    path: &str,
+    offset: u64,
+    data: &[u8],
+    truncate_once: bool,
+) -> Result<()> {
+    let flags = FX_WRITE | FX_CREAT | if truncate_once { FX_TRUNC } else { 0 };
+    let handle = sftp.open_remote(path, flags).await?;
+    for (index, chunk) in data.chunks(CHUNK).enumerate() {
+        let mut out = Vec::new();
+        sftp.begin(&mut out, FXP_WRITE);
+        put_bytes(&mut out, &handle);
+        out.extend_from_slice(&offset.saturating_add((index * CHUNK) as u64).to_be_bytes());
+        put_bytes(&mut out, chunk);
+        sftp.status_ok(out).await?;
+    }
+    sftp.close_handle(&handle).await?;
+    Ok(())
 }
 
 async fn write(

@@ -132,3 +132,17 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - Q64 指定条目恢复后 SSH 登录通过。`restore_ssh.py` 只导出选定主机，关闭源 Worker，在独立目录恢复并重启。未选主机缺席，锁定时无法登录，备份口令不能解锁新凭据库。使用新的保管口令解锁后，凭恢复的测试私钥登录已核实指纹的 SSH 夹具。未使用系统密钥库。
 - Q120 在 Windows 上运行开发诊断、桌面 `--build-only`、开发服务 `--smoke` 和按范围检查通过。见[开发命令](development.md)。
 - Q116 在 WSL Debian x86_64 用预构建 Web 资源分别构建 v0.1.0 服务端包和桌面包。两份归档均通过 `check-linux-package.sh`，包内程序完成隔离 SSH 交接和 Daemon 重启，标记及 PID 一致。systemd 仅做静态校验，尚未实测服务管理器重启、Linux 图形窗口和 ARM64。
+
+## 里程碑四增量记录（2026-12-20）
+
+| 项目 | 判定 | 证据 |
+|---|---|---|
+| 系统密钥库 | 通过（Windows） | `tests/integration/keychain.py` · 随机隔离主机凭据写入 Windows 系统凭据管理器，锁定后无口令解锁，Worker 与 Daemon 重启后恢复，移除主机时删除条目。Linux Secret Service 未运行时应记录 BLOCK，不能当作失败后明文回退。 |
+| 跨网络显式中继 | 通过（仓库内原型） | `cargo test -p nyoru-mesh` · 直连不可用后显式使用 RelayServer 完成同步，RPC 继续端到端 TLS，Relay 只配对并转发字节。 |
+| 大文件分块传输 | 通过（隔离 SSH） | `tests/integration/large_transfer.py` · 5 MiB 乱序上传、确认范围查询、分块下载、最终 SHA-256、取消临时文件、启动后版本冲突和路径逃逸。Web 文件面已切换到同一分块接口，单次业务上限为 512 MiB。 |
+
+### 里程碑四仍无法证明的项
+
+- 系统密钥库尚未在真实 Linux 图形会话和 macOS Keychain 验证。Windows 结果不能代表所有桌面会话策略。
+- RelayServer 只在本机回环测试。真实公网地址、NAT 穿透、异构网络、Relay 部署认证、容量与断线重连策略仍未验收。
+- 大文件恢复状态目前保存在 Worker 内存中，Worker 退出会丢失传输状态。远端临时分块文件不会被自动提交，需重新发起传输或显式清理。真实网络中途断开、跨 Worker 重启续传和极端磁盘空间条件仍未验收。

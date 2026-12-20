@@ -209,6 +209,57 @@ const EXPECTED_VERSION: Field = Field {
         true,
     )
 };
+const TRANSFER_ID: Field = field(
+    "transfer_id",
+    "Opaque resumable transfer ID returned by file_transfer_start",
+    Kind::Id,
+    false,
+);
+const DIRECTION: Field = field(
+    "direction",
+    "Transfer direction: upload or download",
+    Kind::Text,
+    false,
+);
+const FILE_SIZE: Field = field(
+    "size",
+    "Exact file size in bytes",
+    Kind::Counter,
+    false,
+);
+const OFFSET: Field = field(
+    "offset",
+    "Byte offset of this confirmed chunk",
+    Kind::Counter,
+    false,
+);
+const LENGTH: Field = Field {
+    optional: true,
+    ..field(
+        "length",
+        "Download chunk length in bytes",
+        Kind::Counter,
+        true,
+    )
+};
+const CHUNK_DATA: Field = Field {
+    optional: true,
+    ..field(
+        "data_b64",
+        "Upload chunk encoded as Base64",
+        Kind::Text,
+        true,
+    )
+};
+const SHA256: Field = Field {
+    optional: true,
+    ..field(
+        "sha256",
+        "Final SHA-256 digest in lowercase hexadecimal",
+        Kind::Text,
+        true,
+    )
+};
 const TEXT: Field = field(
     "text",
     "Shareable maintenance note without credentials or private output",
@@ -418,6 +469,36 @@ pub const OPERATIONS: &[Operation] = &[
         "Create or replace one remote file in a single request. This changes remote state",
         Write,
         &[HOST, PATH, FILE_DATA, OVERWRITE, EXPECTED_VERSION],
+    ),
+    op(
+        "file_transfer_start",
+        "Start a resumable upload or download. Large files are moved in confirmed chunks",
+        Write,
+        &[HOST, PATH, DIRECTION, FILE_SIZE, OVERWRITE, EXPECTED_VERSION, SHA256],
+    ),
+    op(
+        "file_transfer_chunk",
+        "Send one upload chunk or request one download chunk. Query status before an uncertain retry",
+        Write,
+        &[HOST, TRANSFER_ID, OFFSET, CHUNK_DATA, LENGTH],
+    ),
+    op(
+        "file_transfer_status",
+        "Read confirmed chunk ranges for a resumable transfer",
+        Read,
+        &[HOST, TRANSFER_ID],
+    ),
+    op(
+        "file_transfer_finish",
+        "Verify the final SHA-256 and promote or close a resumable transfer",
+        Write,
+        &[HOST, TRANSFER_ID, SHA256],
+    ),
+    op(
+        "file_transfer_cancel",
+        "Cancel a resumable transfer and remove its temporary upload",
+        Write,
+        &[HOST, TRANSFER_ID],
     ),
     op(
         "set_host_group",

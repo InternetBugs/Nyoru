@@ -23,3 +23,8 @@ export type AgentRequest =
   | { host_id: string, op: "file_list", path: string }
   | { host_id: string, max_bytes?: number, op: "file_read", path: string }
   | { data: string, expected_version?: string, host_id: string, op: "file_write", overwrite?: boolean, path: string, request_id: string }
+  | { direction: string, expected_version?: string, host_id: string, op: "file_transfer_start", overwrite?: boolean, path: string, request_id: string, sha256?: string, size: number }
+  | { data_b64?: string, host_id: string, length?: number, offset: number, op: "file_transfer_chunk", request_id: string, transfer_id: string }
+  | { host_id: string, op: "file_transfer_status", transfer_id: string }
+  | { host_id: string, op: "file_transfer_finish", request_id: string, sha256?: string, transfer_id: string }
+  | { host_id: string, op: "file_transfer_cancel", request_id: string, transfer_id: string }

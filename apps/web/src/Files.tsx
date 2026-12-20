@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {AlertTriangle,Download,FileText,Folder,FolderOpen,FolderPlus,Pencil,RotateCcw,Save,Trash2,Upload} from 'lucide-react'
-import {DeleteReply,DownloadReply,describe,Fault,MkdirReply,type Host,RenameReply,UploadReply} from './api'
+import {DeleteReply,describe,Fault,MkdirReply,type Host,RenameReply,TransferChunk,TransferStart} from './api'
 import {Dialog,Spin,type Shared} from './ui'
 
 export type FileEntry={name:string;size:number;is_dir:boolean}
@@ -8,7 +8,7 @@ type ReadReply={content?:string;data?:string;version:string}
 type Draft={path:string;version:string;text:string;original:string}
 type Prompt={kind:'mkdir'|'rename';name:string;from?:string}
 type Confirm={path:string;name:string}
-const UPLOAD_LIMIT=2*1024*1024
+const TRANSFER_LIMIT=512*1024*1024
 
 function decodeText(b64:string){
   const binary=atob(b64)
@@ -37,6 +37,12 @@ function human(size:number){
   return (size/1024/1024).toFixed(1)+' MB'
 }
 function joinPath(base:string,name:string){return base==='/'?'/'+name:base+'/'+name}
+async function digest(bytes:Uint8Array){
+  const input=new Uint8Array(bytes.byteLength)
+  input.set(bytes)
+  const hash=await crypto.subtle.digest('SHA-256',input.buffer)
+  return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('')
+}
 
 export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   const unlocked=hosts.filter(h=>h.unlocked)
@@ -52,7 +58,9 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   const explain=(e:unknown)=>e instanceof Fault&&e.code==='CREDENTIAL_REQUIRED'?t('凭据已锁定。请先在执行设备上解锁该主机。','Credentials are locked. Unlock this host on the execution device first.')
     :e instanceof Fault&&e.code==='FORBIDDEN'?t('当前身份没有此主机的文件权限（旁观为只读）。','Your role has no file access to this host. Observe is read-only.')
     :e instanceof Fault&&e.code==='SFTP_TOO_LARGE'?t('文件过大，无法在编辑器中打开。','This file is too large to open in the editor.')
-    :e instanceof Fault&&e.code==='FILE_TOO_LARGE'?t('文件超出 2 MiB 传输上限。','This file exceeds the 2 MiB transfer limit.')
+    :e instanceof Fault&&e.code==='FILE_TOO_LARGE'?t('文件超出当前传输上限。','This file exceeds the current transfer limit.')
+    :e instanceof Fault&&e.code==='TRANSFER_INCOMPLETE'?t('传输尚未完整确认，未提交远端文件。','The transfer is incomplete and was not committed.')
+    :e instanceof Fault&&e.code==='TRANSFER_HASH_MISMATCH'?t('文件校验失败，未提交远端文件。','The file checksum did not match. Nothing was committed.')
     :e instanceof Fault&&e.code==='NOT_EMPTY'?t('目录不为空，不能删除。请先移除其中的内容。','This folder is not empty and cannot be deleted. Remove its contents first.')
     :e instanceof Fault&&e.code==='SFTP_NOT_FOUND'||e instanceof Fault&&e.code==='NOT_FOUND'?t('路径不存在。请返回上级目录后刷新。','Path not found. Go back to the parent folder and refresh.')
     :e instanceof Fault&&e.code==='SFTP_PERMISSION'?t('远程主机拒绝了此文件操作。','The remote host refused this file operation.')
@@ -63,6 +71,10 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
     if(busy||!hostId)return
     setBusy(true);setError('');setNote('')
     try{await action()}catch(e){setError(explain(e))}finally{setBusy(false)}
+  }
+  async function cancelTransferIfSafe(transferId:string|undefined,error:unknown){
+    if(!transferId||error instanceof Fault&&(error.code==='RESULT_UNKNOWN'||error.code==='OFFLINE'))return
+    try{await call('file_transfer_cancel',{host_id:hostId,transfer_id:transferId})}catch{}
   }
   const list=useCallback(()=>{setEntries(undefined);void attempt(async()=>{const r=await call<{entries:FileEntry[]}>('file_list',{host_id:hostId,path:dir});setEntries([...r.entries].sort((a,b)=>a.is_dir===b.is_dir?a.name.localeCompare(b.name):a.is_dir?-1:1))})},[hostId,dir,call,t])
   useEffect(()=>{void list()},[list])
@@ -89,23 +101,62 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   }
   function download(entry:FileEntry){
     void attempt(async()=>{
-      const r=await call<DownloadReply>('file_download',{host_id:hostId,path:joinPath(dir,entry.name)})
-      const url=URL.createObjectURL(new Blob([decodeBytes(r.content_b64)]))
-      const a=document.createElement('a')
-      a.href=url
-      a.download=entry.name
-      a.click()
-      URL.revokeObjectURL(url)
-      setNote(t('已下载 ','Downloaded ')+entry.name)
+      if(entry.size>TRANSFER_LIMIT)throw new Fault('FILE_TOO_LARGE',t('文件超出当前传输上限。','This file exceeds the current transfer limit.'))
+      let transferId:string|undefined
+      let finished=false
+      try{
+        const started=await call<TransferStart>('file_transfer_start',{host_id:hostId,path:joinPath(dir,entry.name),direction:'download',size:entry.size})
+        transferId=started.transfer_id
+        const chunks:Uint8Array[]=[]
+        const chunkSize=Math.min(started.chunk_size,512*1024)
+        for(let offset=0;offset<entry.size;offset+=chunkSize){
+          const length=Math.min(chunkSize,entry.size-offset)
+          const piece=await call<TransferChunk>('file_transfer_chunk',{host_id:hostId,transfer_id:transferId,offset,length})
+          if(!piece.data_b64)throw new Fault('TRANSFER_INCOMPLETE',t('下载分块没有返回内容。','The download chunk contained no data.'))
+          chunks.push(decodeBytes(piece.data_b64))
+          setNote(t('已下载 ','Downloaded ')+entry.name+' · '+Math.min(entry.size,offset+length)+' / '+entry.size)
+        }
+        const bytes=new Uint8Array(entry.size)
+        let at=0
+        for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length}
+        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:await digest(bytes)})
+        finished=true
+        const url=URL.createObjectURL(new Blob([bytes]))
+        const a=document.createElement('a')
+        a.href=url
+        a.download=entry.name
+        a.click()
+        URL.revokeObjectURL(url)
+        setNote(t('已下载 ','Downloaded ')+entry.name)
+      }catch(error){
+        if(!finished)await cancelTransferIfSafe(transferId,error)
+        throw error
+      }
     })
   }
   function upload(file:File){
     void attempt(async()=>{
-      if(file.size>UPLOAD_LIMIT)throw new Fault('FILE_TOO_LARGE',t('文件超出 2 MiB 传输上限。','This file exceeds the 2 MiB transfer limit.'))
+      if(file.size>TRANSFER_LIMIT)throw new Fault('FILE_TOO_LARGE',t('文件超出当前传输上限。','This file exceeds the current transfer limit.'))
       const bytes=new Uint8Array(await file.arrayBuffer())
-      await call<UploadReply>('file_upload',{host_id:hostId,path:joinPath(dir,file.name),content_b64:encodeBytes(bytes)})
-      setNote(t('已上传 ','Uploaded ')+file.name)
-      list()
+      let transferId:string|undefined
+      let finished=false
+      try{
+        const started=await call<TransferStart>('file_transfer_start',{host_id:hostId,path:joinPath(dir,file.name),direction:'upload',size:bytes.length,overwrite:true})
+        transferId=started.transfer_id
+        const chunkSize=Math.min(started.chunk_size,512*1024)
+        for(let offset=0;offset<bytes.length;offset+=chunkSize){
+          const chunk=bytes.subarray(offset,Math.min(bytes.length,offset+chunkSize))
+          await call<TransferChunk>('file_transfer_chunk',{host_id:hostId,transfer_id:transferId,offset,data_b64:encodeBytes(chunk)})
+          setNote(t('已上传 ','Uploaded ')+file.name+' · '+Math.min(bytes.length,offset+chunk.length)+' / '+bytes.length)
+        }
+        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:await digest(bytes)})
+        finished=true
+        setNote(t('已上传 ','Uploaded ')+file.name)
+        list()
+      }catch(error){
+        if(!finished)await cancelTransferIfSafe(transferId,error)
+        throw error
+      }
     })
   }
   function openFile(path:string){

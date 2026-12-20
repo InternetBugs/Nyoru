@@ -45,6 +45,9 @@ pub struct Workspace {
     /// 活动中的反向端口转发（-R）。与 forwards 同口径：重启后档案在、
     /// 服务端监听失效，live=false 由 UI 展示。
     reverse_forwards: Vec<ForwardEntry>,
+    /// Resumable file transfers. The remote upload is held in a unique
+    /// temporary path until the final hash and version checks pass.
+    transfers: HashMap<String, FileTransfer>,
 }
 /// 单条转发：后台 pump 任务 + 停止开关。删除时先 stop 后回收任务。
 struct ForwardEntry {
@@ -52,6 +55,25 @@ struct ForwardEntry {
     host_id: String,
     task: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
+}
+
+const TRANSFER_LIMIT: u64 = 512 * 1024 * 1024;
+const TRANSFER_CHUNK_LIMIT: usize = 512 * 1024;
+
+struct FileTransfer {
+    host_id: String,
+    path: String,
+    temp_path: Option<String>,
+    upload: bool,
+    size: u64,
+    version: Option<String>,
+    overwrite: bool,
+    expected_sha256: Option<String>,
+    ranges: Vec<(u64, u64)>,
+    /// Serialize remote I/O for one transfer. The workspace lock is released
+    /// during SSH calls, so this gate prevents two first chunks, finish and
+    /// cancel from racing on the same temporary path.
+    gate: Arc<Mutex<()>>,
 }
 
 fn now(clock: Instant) -> u64 {
@@ -86,6 +108,8 @@ const KNOWN_OPS: &[&str] = &[
     // 远程文件
     "file_list", "file_read", "file_write", "file_mkdir", "file_rename",
     "file_delete", "file_upload", "file_download",
+    "file_transfer_start", "file_transfer_chunk", "file_transfer_status",
+    "file_transfer_finish", "file_transfer_cancel",
     // 主机与连接
     "probe", "add_host", "unlock", "lock", "set_host_group", "set_host_jump",
     "forget_host", "import_scan", "import_commit",
@@ -327,6 +351,7 @@ impl Workspace {
             home,
             forwards: vec![],
             reverse_forwards: vec![],
+            transfers: HashMap::new(),
         }
     }
     fn add(&mut self, s: Session, actor: &Actor) -> Result<Value> {
@@ -882,6 +907,7 @@ fn effect(op: &str) -> bool {
             | "file_list"
             | "file_read"
             | "file_download"
+            | "file_transfer_status"
             | "import_scan"
             | "snippet_list"
             | "resources"
@@ -997,7 +1023,9 @@ async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) 
         op,
         "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
             | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-            | "file_download" | "local_open" | "resources" | "branch" | "forward_add"
+            | "file_download" | "file_transfer_start" | "file_transfer_chunk"
+            | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
+            | "local_open" | "resources" | "branch" | "forward_add"
             | "reverse_add" | "backup_export" | "backup_restore"
     ) {
         w.in_flight += 1;
@@ -1092,7 +1120,9 @@ async fn outside(
                 op,
                 "open" | "exec" | "file_list" | "file_read" | "file_write"
                     | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-                    | "file_download" | "local_open" | "resources" | "branch"
+                    | "file_download" | "file_transfer_start" | "file_transfer_chunk"
+                    | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
+                    | "local_open" | "resources" | "branch"
                     | "forward_add"
                     | "reverse_add"
             ),
@@ -1100,6 +1130,11 @@ async fn outside(
     );
     ensure!(!state.lock().await.demo, "DEMO_ONLY");
     match op {
+        "file_transfer_start"
+        | "file_transfer_chunk"
+        | "file_transfer_status"
+        | "file_transfer_finish"
+        | "file_transfer_cancel" => file_transfer(state, actor, req, op, reauth).await,
         // probe：无 jump 直连探测；有 jump 时沿链逐跳探测到目标，
         // 返回目标指纹与实际经过的路径（含跳板与目标）。
         "probe" => {
@@ -1770,6 +1805,402 @@ async fn pump(
     forwarder.disconnect().await;
 }
 
+#[derive(Clone)]
+struct TransferSnapshot {
+    host_id: String,
+    path: String,
+    temp_path: Option<String>,
+    upload: bool,
+    size: u64,
+    version: Option<String>,
+    overwrite: bool,
+    expected_sha256: Option<String>,
+    ranges: Vec<(u64, u64)>,
+    gate: Arc<Mutex<()>>,
+}
+
+async fn file_transfer(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    op: &str,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    ensure!(!actor.approve, "FORBIDDEN");
+    match op {
+        "file_transfer_start" => transfer_start(state, actor, req, reauth).await,
+        "file_transfer_chunk" => transfer_chunk(state, actor, req, reauth).await,
+        "file_transfer_status" => transfer_status(state, actor, req, reauth).await,
+        "file_transfer_finish" => transfer_finish(state, actor, req, reauth).await,
+        "file_transfer_cancel" => transfer_cancel(state, actor, req, reauth).await,
+        _ => bail!("UNKNOWN_OPERATION"),
+    }
+}
+
+async fn transfer_start(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let host_id = as_id(&req["host_id"])?;
+    let path = checked_path(text_field(req, "path", 4096)?)?.to_owned();
+    let direction = text_field(req, "direction", 8)?;
+    ensure!(matches!(direction, "upload" | "download"), "INVALID_ARGUMENT");
+    let size = req["size"].as_u64().ok_or_else(invalid)?;
+    ensure!(size <= TRANSFER_LIMIT, "FILE_TOO_LARGE");
+    let expected_version = req["expected_version"].as_str().map(str::to_owned);
+    let expected_sha256 = transfer_hash(req, "sha256")?;
+    let overwrite = req["overwrite"].as_bool().unwrap_or(false);
+    let config = state
+        .lock()
+        .await
+        .catalog
+        .config_for(actor, host_id, 80, 24)?;
+    let id = Uuid::new_v4().simple().to_string();
+
+    if direction == "upload" {
+        let current = nyoru_ssh::file_stat(config, &path)
+            .await
+            .map_err(|e| file_failure("file_transfer_start", e))?;
+        if let Some(expected) = expected_version.as_deref() {
+            ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == Some(expected), "SFTP_CONFLICT");
+        } else if current.is_some() {
+            ensure!(overwrite, "SFTP_FILE_EXISTS");
+        }
+        if size == 0 {
+            let config = state
+                .lock()
+                .await
+                .catalog
+                .config_for(actor, host_id, 80, 24)?;
+            nyoru_ssh::file_write_chunk(
+                config,
+                &transfer_temp_path(&path, &id),
+                0,
+                &[],
+                true,
+            )
+            .await
+            .map_err(|e| file_failure("file_transfer_start", e))?;
+        }
+        let transfer = FileTransfer {
+            host_id: host_id.to_owned(),
+            path: path.clone(),
+            temp_path: Some(transfer_temp_path(&path, &id)),
+            upload: true,
+            size,
+            version: current.and_then(|(_, version)| version),
+            overwrite,
+            expected_sha256,
+            ranges: vec![],
+            gate: Arc::new(Mutex::new(())),
+        };
+        let mut w = state.lock().await;
+        recheck(&w.catalog.store, reauth, req)?;
+        w.transfers.insert(id.clone(), transfer);
+        return Ok(json!({
+            "transfer_id": id,
+            "direction": "upload",
+            "size": size,
+            "chunk_size": TRANSFER_CHUNK_LIMIT,
+        }));
+    }
+
+    let Some((remote_size, version)) = nyoru_ssh::file_stat(config, &path)
+        .await
+        .map_err(|e| file_failure("file_transfer_start", e))?
+    else {
+        bail!("NOT_FOUND")
+    };
+    ensure!(remote_size <= TRANSFER_LIMIT, "FILE_TOO_LARGE");
+    ensure!(size == remote_size, "SFTP_CONFLICT");
+    if let Some(expected) = expected_version.as_deref() {
+        ensure!(version.as_deref() == Some(expected), "SFTP_CONFLICT");
+    }
+    let transfer = FileTransfer {
+        host_id: host_id.to_owned(),
+        path,
+        temp_path: None,
+        upload: false,
+        size: remote_size,
+        version,
+        overwrite: false,
+        expected_sha256,
+        ranges: vec![],
+        gate: Arc::new(Mutex::new(())),
+    };
+    let mut w = state.lock().await;
+    recheck(&w.catalog.store, reauth, req)?;
+    w.transfers.insert(id.clone(), transfer);
+    Ok(json!({
+        "transfer_id": id,
+        "direction": "download",
+        "size": remote_size,
+        "version": w.transfers[&id].version,
+        "chunk_size": TRANSFER_CHUNK_LIMIT,
+    }))
+}
+
+async fn transfer_chunk(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let id = as_id(&req["transfer_id"])?;
+    let offset = req["offset"].as_u64().ok_or_else(invalid)?;
+    let first = transfer_snapshot(state, actor, id).await?;
+    let _gate = first.gate.lock().await;
+    let snapshot = transfer_snapshot(state, actor, id).await?;
+    if snapshot.upload {
+        let raw = text_field(req, "data_b64", 800_000)?;
+        let data = BASE64.decode(raw).map_err(|_| invalid())?;
+        ensure!(!data.is_empty() && data.len() <= TRANSFER_CHUNK_LIMIT, "INVALID_ARGUMENT");
+        let end = offset.checked_add(data.len() as u64).ok_or_else(invalid)?;
+        ensure!(end <= snapshot.size, "INVALID_ARGUMENT");
+        if range_covered(&snapshot.ranges, offset, end) {
+            return Ok(transfer_progress(id, &snapshot, true));
+        }
+        let config = state
+            .lock()
+            .await
+            .catalog
+            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        nyoru_ssh::file_write_chunk(
+            config,
+            snapshot.temp_path.as_deref().ok_or_else(invalid)?,
+            offset,
+            &data,
+            snapshot.ranges.is_empty() && offset == 0,
+        )
+        .await
+        .map_err(|e| file_failure("file_transfer_chunk", e))?;
+        let mut w = state.lock().await;
+        recheck(&w.catalog.store, reauth, req)?;
+        let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
+        add_range(&mut transfer.ranges, offset, end);
+        return Ok(transfer_progress(id, &snapshot_with_ranges(transfer), false));
+    }
+
+    let length = req["length"]
+        .as_u64()
+        .filter(|n| (1..=(TRANSFER_CHUNK_LIMIT as u64)).contains(n))
+        .ok_or_else(invalid)?;
+    let end = offset.checked_add(length).ok_or_else(invalid)?;
+    ensure!(end <= snapshot.size, "INVALID_ARGUMENT");
+    let config = state
+        .lock()
+        .await
+        .catalog
+        .config_for(actor, &snapshot.host_id, 80, 24)?;
+    let (data, version) = nyoru_ssh::file_read_range(config, &snapshot.path, offset, length)
+        .await
+        .map_err(|e| file_failure("file_transfer_chunk", e))?;
+    ensure!(data.len() as u64 == length, "SFTP_CONFLICT");
+    ensure!(version == snapshot.version, "SFTP_CONFLICT");
+    let mut w = state.lock().await;
+    recheck(&w.catalog.store, reauth, req)?;
+    let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
+    add_range(&mut transfer.ranges, offset, end);
+    Ok(json!({
+        "transfer_id": id,
+        "offset": offset,
+        "size": data.len(),
+        "data_b64": BASE64.encode(data),
+        "confirmed": transfer.ranges,
+        "complete": ranges_complete(&transfer.ranges, transfer.size),
+    }))
+}
+
+async fn transfer_status(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let id = as_id(&req["transfer_id"])?;
+    let first = transfer_snapshot(state, actor, id).await?;
+    let _gate = first.gate.lock().await;
+    let snapshot = transfer_snapshot(state, actor, id).await?;
+    let w = state.lock().await;
+    recheck(&w.catalog.store, reauth, req)?;
+    Ok(transfer_progress(id, &snapshot, false))
+}
+
+async fn transfer_finish(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let id = as_id(&req["transfer_id"])?;
+    let first = transfer_snapshot(state, actor, id).await?;
+    let _gate = first.gate.lock().await;
+    let snapshot = transfer_snapshot(state, actor, id).await?;
+    ensure!(ranges_complete(&snapshot.ranges, snapshot.size), "TRANSFER_INCOMPLETE");
+    let expected_hash = transfer_hash(req, "sha256")?.or(snapshot.expected_sha256.clone())
+        .ok_or_else(invalid)?;
+    let config = state
+        .lock()
+        .await
+        .catalog
+        .config_for(actor, &snapshot.host_id, 80, 24)?;
+    let hash_path = snapshot.temp_path.as_deref().unwrap_or(&snapshot.path);
+    let (size, digest, _) = nyoru_ssh::file_sha256(config, hash_path, TRANSFER_LIMIT)
+        .await
+        .map_err(|e| file_failure("file_transfer_finish", e))?;
+    ensure!(size == snapshot.size && digest == expected_hash, "TRANSFER_HASH_MISMATCH");
+
+    if snapshot.upload {
+        let config = state
+            .lock()
+            .await
+            .catalog
+            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        let current = nyoru_ssh::file_stat(config, &snapshot.path)
+            .await
+            .map_err(|e| file_failure("file_transfer_finish", e))?;
+        ensure!(
+            current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(),
+            "SFTP_CONFLICT"
+        );
+        if current.is_some() {
+            ensure!(snapshot.overwrite, "SFTP_FILE_EXISTS");
+        }
+        let config = state
+            .lock()
+            .await
+            .catalog
+            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        let temp = snapshot.temp_path.as_deref().ok_or_else(invalid)?;
+        let backup = format!("{temp}.backup");
+        nyoru_ssh::file_promote(config, temp, &snapshot.path, &backup)
+            .await
+            .map_err(|e| file_failure("file_transfer_finish", e))?;
+    } else {
+        let config = state
+            .lock()
+            .await
+            .catalog
+            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        let current = nyoru_ssh::file_stat(config, &snapshot.path)
+            .await
+            .map_err(|e| file_failure("file_transfer_finish", e))?;
+        ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(), "SFTP_CONFLICT");
+    }
+    let mut w = state.lock().await;
+    recheck(&w.catalog.store, reauth, req)?;
+    w.transfers.remove(id);
+    Ok(json!({"transfer_id":id,"size":snapshot.size,"sha256":expected_hash,"complete":true}))
+}
+
+async fn transfer_cancel(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let id = as_id(&req["transfer_id"])?;
+    let first = transfer_snapshot(state, actor, id).await?;
+    let _gate = first.gate.lock().await;
+    let snapshot = transfer_snapshot(state, actor, id).await?;
+    if snapshot.upload {
+        let config = state
+            .lock()
+            .await
+            .catalog
+            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        match nyoru_ssh::file_delete(config, snapshot.temp_path.as_deref().ok_or_else(invalid)?).await {
+            Ok(()) => {}
+            Err(error) if error.to_string() == "NOT_FOUND" => {}
+            Err(error) => return Err(file_failure("file_transfer_cancel", error)),
+        }
+    }
+    let mut w = state.lock().await;
+    recheck(&w.catalog.store, reauth, req)?;
+    w.transfers.remove(id);
+    Ok(json!({"transfer_id":id,"cancelled":true}))
+}
+
+async fn transfer_snapshot(state: &Shared, actor: &Actor, id: &str) -> Result<TransferSnapshot> {
+    let w = state.lock().await;
+    let transfer = w.transfers.get(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
+    ensure!(actor.can_host(&transfer.host_id) && actor.write, "FORBIDDEN");
+    Ok(snapshot_from_transfer(transfer))
+}
+
+fn snapshot_from_transfer(transfer: &FileTransfer) -> TransferSnapshot {
+    TransferSnapshot {
+        host_id: transfer.host_id.clone(),
+        path: transfer.path.clone(),
+        temp_path: transfer.temp_path.clone(),
+        upload: transfer.upload,
+        size: transfer.size,
+        version: transfer.version.clone(),
+        overwrite: transfer.overwrite,
+        expected_sha256: transfer.expected_sha256.clone(),
+        ranges: transfer.ranges.clone(),
+        gate: transfer.gate.clone(),
+    }
+}
+
+fn snapshot_with_ranges(transfer: &FileTransfer) -> TransferSnapshot {
+    snapshot_from_transfer(transfer)
+}
+
+fn transfer_progress(id: &str, transfer: &TransferSnapshot, already_confirmed: bool) -> Value {
+    json!({
+        "transfer_id": id,
+        "offset": transfer.ranges.iter().map(|(_, end)| *end).max().unwrap_or(0),
+        "size": transfer.size,
+        "confirmed": transfer.ranges,
+        "complete": ranges_complete(&transfer.ranges, transfer.size),
+        "already_confirmed": already_confirmed,
+    })
+}
+
+fn transfer_hash(req: &Value, field: &str) -> Result<Option<String>> {
+    let Some(raw) = req.get(field).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let value = raw.as_str().ok_or_else(invalid)?;
+    ensure!(value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()), "INVALID_ARGUMENT");
+    Ok(Some(value.to_ascii_lowercase()))
+}
+
+fn transfer_temp_path(path: &str, id: &str) -> String {
+    path.rsplit_once('/').map_or_else(
+        || format!(".nyoru-{id}.part"),
+        |(dir, _)| format!("{dir}/.nyoru-{id}.part"),
+    )
+}
+
+fn range_covered(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
+    ranges.iter().any(|(left, right)| *left <= start && *right >= end)
+}
+
+fn add_range(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    let mut next = vec![];
+    let mut start = start;
+    let mut end = end;
+    for (left, right) in ranges.drain(..) {
+        if right < start || left > end {
+            next.push((left, right));
+        } else {
+            start = start.min(left);
+            end = end.max(right);
+        }
+    }
+    next.push((start, end));
+    next.sort_unstable();
+    *ranges = next;
+}
+
+fn ranges_complete(ranges: &[(u64, u64)], size: u64) -> bool {
+    size == 0 || ranges.iter().any(|(start, end)| *start == 0 && *end >= size)
+}
+
 /// 新增文件 op 的路径校验：必须是根内相对路径。拒绝 ".." 路段、
 /// 绝对路径（POSIX 与 Windows 盘符），防止把请求映射到主机根的其他位置。
 fn checked_path(path: &str) -> Result<&str> {
@@ -1802,6 +2233,7 @@ fn file_failure(op: &str, e: anyhow::Error) -> anyhow::Error {
     } else if matches!(
         op,
         "file_write" | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
+            | "file_transfer_chunk" | "file_transfer_finish" | "file_transfer_cancel"
     ) {
         anyhow::anyhow!("RESULT_UNKNOWN")
     } else {

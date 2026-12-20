@@ -16,6 +16,9 @@ export type RenameReply = { renamed: boolean }
 export type DeleteReply = { deleted: boolean }
 export type UploadReply = { written: number }
 export type DownloadReply = { content_b64: string; size: number }
+export type TransferStart = { transfer_id:string; direction:'upload'|'download'; size:number; version?:string; chunk_size:number }
+export type TransferChunk = { transfer_id:string; offset:number; size:number; data_b64?:string; confirmed:[number,number][]; complete:boolean; already_confirmed?:boolean }
+export type TransferStatus = { transfer_id:string; offset:number; size:number; confirmed:[number,number][]; complete:boolean; already_confirmed?:boolean }
 // 会话录像（Q41/Q12）：只录输出帧，输入从不落盘。
 export type RecordingMeta = {
   session_id:string; host_id:string; host_label:string; started:number; ended:number
@@ -66,6 +69,7 @@ const reads: Record<string, true> = {
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
   peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
   reverse_list: true,
+  file_transfer_status: true,
   reminder_list: true,
   extension_list: true,
   recording_list: true, recording_read: true,
