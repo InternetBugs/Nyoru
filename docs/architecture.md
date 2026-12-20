@@ -1,6 +1,6 @@
 # 系统架构与工程边界
 
-Windows 桌面 → 本地 Daemon → 设备网络 → Linux Daemon → 独立 Session Worker → SSH 主机。Web 和 Muse 连接获准的 HTTPS 入口。本地 Codex 通过 MCP 适配器使用本机 Daemon。所有路径汇合到执行节点的授权检查。
+Windows 桌面经本机 Daemon 连接 Worker。Worker 用内置 SSH 库直接连接目标主机。跨设备时，经配对通道把受限操作送到执行设备的 Worker。Web 和 Muse 连接获准的 HTTPS 入口。本地 Codex 通过 MCP 适配器使用本机 Daemon。所有路径汇合到执行节点的授权检查。
 
 ## 进程与依赖
 
@@ -11,7 +11,7 @@ Windows 桌面 → 本地 Daemon → 设备网络 → Linux Daemon → 独立 Se
 | Q107 | 单仓库。Cargo Workspace 管理 Rust，pnpm Workspace 管理前端。按首个使用者需要建包。 |
 | Q108 | 模块化单体。按进程生命周期拆 Desktop、Daemon 和 Worker。CLI 与 MCP 可共用二进制，Linux 包内含 Web 静态资源。 |
 | Q109 | 桌面客户端采用 Native Shell（NSH）作为正式界面运行时。桌面和 Web 共享业务模型、协议、权限语义及可复用的客户端状态，桌面使用 NSH 的原生窗口和控件，Web 使用 Web 目标。平台能力经 Rust 扩展提供，不以共享九成视图组件为目标。 |
-| Q110 | 桌面客户端使用 NSH TSX 和 Rust 原生运行时，Web 端继续使用 React、TypeScript 和 Vite。终端状态沿用 Rust `screen` 核心，桌面渲染器按 NSH 能力实现。其他 UI 依赖按目标平台验证后选择。 |
+| Q110 | 桌面客户端使用 NSH TSX 和 Rust 原生运行时，Web 端使用 React、TypeScript 和 Vite。Worker 持有 SSH 远端 PTY，Rust `screen` 核心保留画面状态，桌面使用 `nsh/base` 的 `Terminal` 处理增量输出和输入。 |
 | Q111 | 本地 IPC 采用 Windows Named Pipe 或 Unix Domain Socket，核实对端系统身份。Web 走 HTTPS 与 WebSocket，远程 API 走 HTTPS，节点间候选 iroh/QUIC。 |
 | Q112 | 公开类型与存储模型分离。以公开类型生成接口描述和 SDK，检查敏感字段。MCP 工具说明单独优化。 |
 
