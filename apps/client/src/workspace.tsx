@@ -1,6 +1,6 @@
 import { Image, Notifications, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Access, ActivityLog, Collaboration, Inbox } from "./access";
-import { waiting } from "./alerts";
+import { dueSoon, waiting } from "./alerts";
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
@@ -8,6 +8,7 @@ import { Pairing } from "./pairing";
 import { Recordings } from "./recordings";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
+import { Reminders, Tunnels } from "./host-tools";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
 import { TerminalPane, fontSize, terminalTools } from "./terminal";
 import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
@@ -18,6 +19,7 @@ import {
 } from "./session-state";
 
 function TitleBar() {
+  const unread = () => waiting() + dueSoon().length;
   return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center pl-4">
     <Image src={logo} class="mr-2 h-6 w-6" />
     <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
@@ -30,7 +32,7 @@ function TitleBar() {
     </If>
     <If when={!peer()}><Action small quiet label="片段" onPress={() => showPanel("snippets")} /></If>
     <If when={!peer() && !!identity()?.local}>
-      <Action small quiet id="inbox" label={waiting() ? "收件箱 · " + waiting() : "收件箱"} selected={!!waiting()} onPress={() => showPanel("inbox")} />
+      <Action small quiet id="inbox" label={unread() ? "收件箱 · " + unread() : "收件箱"} selected={!!unread()} onPress={() => showPanel("inbox")} />
       <Action small quiet label="授权" onPress={() => showPanel("access")} />
       <Action small quiet label="活动" onPress={() => showPanel("log")} />
       <If when={!identity()?.demo}><Action small quiet id="devices" label="设备" onPress={() => showPanel("devices")} /></If>
@@ -205,7 +207,7 @@ function Welcome() {
 
 export function WorkspaceShell() {
   void bootstrap();
-  cleanup(Notifications.on("press", e => { if (!peer() && !modal() && e.id === "nyoru-inbox") showPanel("inbox"); }));
+  cleanup(Notifications.on("press", e => { if (!peer() && !modal() && (e.id === "nyoru-inbox" || e.id === "nyoru-due")) showPanel("inbox"); }));
   const timer = setInterval(() => {
     if (!identity() || !online()) void bootstrap();
     else if (!busy()) void refresh().catch(cause => { online.set(false); report(cause); });
@@ -251,6 +253,8 @@ export function WorkspaceShell() {
     </View>
     <If when={modal() === "devices"}><Pairing /></If>
     <If when={modal() === "recordings"}><Recordings /></If>
+    <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>
+    <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>

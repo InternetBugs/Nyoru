@@ -1,6 +1,6 @@
 import { Scroll, Text, View, signal } from "nsh";
 import { call, RpcError } from "./client";
-import { incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
+import { dueSoon, incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
 import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 
@@ -116,6 +116,11 @@ export function Inbox() {
     });
   }
   return <Panel wide title="收件箱">
+    <View class="flex-row items-center justify-between">
+      <Title text={"七天内到期或已过期 · " + dueSoon().length} />
+      <Action small label="到期提醒" disabled={busy()} onPress={() => showPanel("reminders")} />
+    </View>
+    <Each of={dueSoon()}>{r => <Note warning text={new Date(r().due * 1000).toISOString().slice(0, 10) + " · " + r().title} />}</Each>
     <View class="flex-row items-center justify-between"><Title text="待接手的终端" /><Action small label="刷新收件箱" disabled={busy()} onPress={() => void run(load)} /></View>
     <If when={!incomingSessions().length}><Note text="没有待接手的终端。" /></If>
     <Each of={incomingSessions()}>{s => <View class="gap-2">

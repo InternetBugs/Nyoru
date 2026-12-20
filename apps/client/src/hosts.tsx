@@ -135,6 +135,8 @@ export function ManageHost() {
       <If when={host.unlocked}><Action label="文件" onPress={() => showPanel("files", host.id)} /></If>
       <Action label="记忆" onPress={() => showPanel("memory", host.id)} />
       <If when={host.unlocked}><Action label="资源" onPress={() => showPanel("resources", host.id)} /></If>
+      <Action label="端口转发" onPress={() => showPanel("tunnels", host.id)} />
+      <Action label="到期提醒" onPress={() => showPanel("reminders", host.id)} />
     </View>
     <Field label="分组 ID，留空清除" value={group()} set={group.set} />
     <Action label="更新分组" disabled={busy() || group() === (host.group ?? "")} onPress={() => void change("set_host_group", { group: group().trim() || null })} />
