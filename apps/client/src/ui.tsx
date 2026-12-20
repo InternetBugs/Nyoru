@@ -43,7 +43,8 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
   cleanup(() => { if (requestClose === close) requestClose = undefined; });
   keymap.bind("escape", close, { when: "always", overFocused: true });
   return <Dialog animation="none" accessibilityLabel={p.title} closeOnEscape={false} closeOnBackdropPress={false}
-    closeOnSwipe={false} onCancel={close} backdropClass="bg-[#050716bb]">
+    closeOnSwipe={false} onCancel={close} backdropClass="bg-[#050716bb]" class="items-center justify-center"
+    style={{ width: windowSize().width, height: windowSize().height }}>
     <View class="overflow-hidden rounded-xl border border-[#383f60] bg-[#191d35]" style={{ width: Math.min(windowSize().width - 36, p.wide ? 860 : 540), maxHeight: windowSize().height - 40 }}>
       <View class="h-14 shrink-0 flex-row items-center border-b border-[#303650] px-5">
         <Text class="flex-1 text-base font-semibold text-[#f2f3ff]">{p.title}</Text>

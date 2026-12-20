@@ -115,3 +115,21 @@ test("keeps focus in local dialogs and returns bare Escape to the shell", async 
   await app.keyboard.press("escape");
   expect(writes().map(r => r.data)).toEqual(["\x1b"]);
 });
+
+test("alternates navigation and inspector on a narrow display and restores both at full width", async () => {
+  const { app, requests } = await fixture([sample("left"), sample("right")], undefined, { width: 840 });
+  await app.setViewport(840, 540);
+  await app.press("id:session-left");
+  await app.press("分屏");
+  await app.press("详情");
+  expect(app.count("text:会话信息")).toBe(1);
+  expect(app.count("text:本地终端")).toBe(0);
+  await app.setViewport(1220, 780);
+  expect(app.count("text:本地终端")).toBe(1);
+  expect(app.count("text:会话信息")).toBe(1);
+  await app.setViewport(840, 540);
+  await app.press("侧栏");
+  expect(app.count("text:会话信息")).toBe(0);
+  expect(app.count("text:本地终端")).toBe(1);
+  expect(requests.some(r => r.op === "close" || r.op === "input")).toBe(false);
+});

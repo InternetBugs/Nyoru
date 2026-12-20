@@ -23,13 +23,22 @@ import {
   peer, refresh, report, run, selectSession, selected, session, showPanel, sidebar, split, status, streams, switchDevice, tabs, workspace,
 } from "./session-state";
 
+const inspecting = () => inspector() && !focused() && !!selected();
+const navigation = () => sidebar() && !focused() && (!inspecting() || windowSize().width >= 1080);
+const contentWidth = () => windowSize().width - 16 - (navigation() ? 232 : 0) - (inspecting() ? 232 : 0);
+const stackPanes = () => contentWidth() < (windowSize().height < 650 ? 580 : 780);
+
 function TitleBar() {
   const unread = () => waiting() + dueSoon().length;
   return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center pl-4">
     <Image src={logo} class="mr-2 h-6 w-6" />
     <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
     <If when={identity()?.demo}><Text class="mr-2 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
-    <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
+    <Action small quiet label="侧栏" selected={navigation()} onPress={() => {
+      const show = !navigation();
+      if (show && windowSize().width < 1080) inspector.set(false);
+      sidebar.set(show); focused.set(false);
+    }} />
     <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
     <If when={peer()}>
       <Text class="mx-2 max-w-[150px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{"远端 · " + identity()?.id}</Text>
@@ -134,7 +143,7 @@ function Inspector() {
       <Note text={"终端尺寸  " + s().cols + " × " + s().rows} />
       <If when={s().private}><Note text="私密会话" /></If>
       <If when={!!s().note}><View selectable><Text class="mt-2 text-sm text-[#f1cf87]">{s().note}</Text></View></If>
-      <Each of={activeFrame()?.events.slice(-8).reverse()}>{event => <Note text={event().actor + " · " + event().op} />}</Each>
+      <Each of={activeFrame()?.events.slice(-8).reverse()}>{event => <Note text={(event().actor.startsWith("owner@") ? "本人" : event().actor) + " · " + event().op} />}</Each>
     </View>}</If>
   </View></Scroll>;
 }
@@ -145,7 +154,7 @@ function Toolbar() {
   const act = (op: "claim" | "accept" | "takeover") => { const s = activeStream(); if (s) void control(s, op); };
   return <View class="min-h-[34px] shrink-0 flex-row flex-wrap items-center gap-2 px-1">
     <Text class="text-xs text-[#c1b2ff]">{activeSession() ? "控制者  " + controllerLabel(activeSession()!, identity() ?? undefined) : ""}</Text>
-    <If when={!!activeFrame()?.note}><Text class="max-w-[240px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
+    <If when={!!activeFrame()?.note && contentWidth() >= 710}><Text class="max-w-[210px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
     <View class="flex-1" />
     <If when={identity()?.local && activeFrame()?.kind === "ssh" && !activeFrame()?.private}>
       <Action id="recordings" small label={activeSession()?.recording ? "录制中" : "录像"} selected={activeSession()?.recording} onPress={() => showPanel("recordings")} />
@@ -239,17 +248,17 @@ export function WorkspaceShell() {
       <Action small quiet label="知道了" onPress={clearError} />
     </View></If>
     <View class="min-h-0 flex-1 flex-row gap-2 px-2">
-      <If when={sidebar() && !focused()}><Sidebar /></If>
+      <If when={navigation()}><Sidebar /></If>
       <View class="min-w-0 flex-1 gap-1">
         <If when={!!selected()}>
           <If when={!focused()}><TabBar /><Toolbar /></If>
-          <View class={"min-h-0 flex-1 gap-2 " + (windowSize().width < 1100 ? "flex-col" : "flex-row")}>
+          <View class={"min-h-0 flex-1 gap-2 " + (stackPanes() ? "flex-col" : "flex-row")}>
             <Each of={streams()}>{s => <TerminalPane stream={s()} />}</Each>
           </View>
         </If>
         <If when={!selected()}><Welcome /></If>
       </View>
-      <If when={inspector() && !focused() && !!selected()}><Inspector /></If>
+      <If when={inspecting()}><Inspector /></If>
     </View>
     <View desktop={{ windowDrag: true }} class="h-8 shrink-0 flex-row items-center gap-3 px-4">
       <View class={online() ? "h-2 w-2 rounded-full bg-[#85e5cb]" : "h-2 w-2 rounded-full bg-[#f1cf87]"} />
