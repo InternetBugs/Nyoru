@@ -183,9 +183,10 @@ Windows x64，NSH 0.10.1。使用临时工作区、随机回环端口、一次�
 
 | 范围 | 证据与判定 |
 |---|---|
-| 客户端与 Worker | `pnpm check:nsh`、`pnpm test:nsh`（43 项）、`pnpm build:nsh`、Worker 3 项单测通过。Web 类型检查与构建通过。原生界面测试覆盖快捷键、分屏、弹窗、剪贴板、历史查找、权限、文件冲突和结果不明时暂停输入。 |
+| 客户端与 Worker | `pnpm check:nsh`、`pnpm test:nsh`（48 项）、`pnpm build:nsh`、Worker 3 项单测通过。Web 类型检查与构建通过。原生界面测试覆盖快捷键、分屏、弹窗、剪贴板、历史查找、权限、文件冲突和结果不明时暂停输入。 |
 | SSH 专用入口 | [旧请求回归](../tests/integration/local.py)验证旧本地终端请求被拒绝。[首次连接](../tests/desktop/native_connect.py)从空工作区输入地址、核对指纹、登录、关闭并重启原生窗口，确认相同 SSH 进程和两次回答各一次。 |
-| 交接、录像和编辑 | [SSH 交接](../tests/desktop/native_ssh.py)验证 Windows 原生终端直接按键、本人接管、只读回放、SFTP 保存复查、交接和迟到输入拒绝。Muse HTTP 与 Codex MCP 身份由夹具模拟。 |
+| 会话选择 | [主机入口](../apps/client/Ssh.test.ts)验证优先返回最近的个人会话，只有共享会话时可取消、旁观或另开连接。[对端权限](../apps/client/Pairing.test.ts)验证只读身份可查看已授权的会话，界面不提供独立登录。 |
+| 交接、录像和编辑 | [SSH 交接](../tests/desktop/native_ssh.py)从主机入口查看 Agent 的原会话，验证 Windows 原生终端直接按键、本人接管、只读回放、SFTP 保存复查、交接和迟到输入拒绝。交接后该主机仍只有最初的一条 SSH 会话。Muse HTTP 与 Codex MCP 身份由夹具模拟。 |
 | 分块传输 | [传输验收](../tests/desktop/native_transfer.py)使用独立测试入口，在真实 SFTP 上上传和下载 1,048,713 字节。每个方向三块，首块后暂停、查询进度再继续。远端和下载文件均与原始字节一致。系统文件选择器另用模拟测试。 |
 | 设备与权限 | [双 Worker](../tests/desktop/native_peer.py)核对带设备身份的邀请和受限 Agent，SSH 仅开在执行端，返回时本机工作区不变。[三设备恢复](../tests/desktop/native_recovery.py)验证单份确认不足、第二端确认、签发后由指定设备接入。签发调用走本机 CLI，凭证通过测试内存交付。 |
 | 转发与备份 | [管理功能](../tests/desktop/native_admin.py)验证关闭窗口后正反向转发仍可传输字节。两台主机仅导出一台，恢复到空工作区后使用恢复的凭据成功登录 SSH。 |
