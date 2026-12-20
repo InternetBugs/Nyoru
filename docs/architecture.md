@@ -10,16 +10,16 @@ Windows 桌面 → 本地 Daemon → 设备网络 → Linux Daemon → 独立 Se
 | Q49 | Daemon 独立于桌面。窗口退出、更新或崩溃不结束后台。 |
 | Q107 | 单仓库。Cargo Workspace 管理 Rust，pnpm Workspace 管理前端。按首个使用者需要建包。 |
 | Q108 | 模块化单体。按进程生命周期拆 Desktop、Daemon 和 Worker。CLI 与 MCP 可共用二进制，Linux 包内含 Web 静态资源。 |
-| Q109 | 桌面 Tauri 2 与 Web 共享工作区和终端组件，目标共享九成业务界面。托盘、文件访问和窗口操作经平台适配。 |
-| Q110 | React、TypeScript、Vite、xterm.js。按需选用 Tailwind、Radix、shadcn/ui、Zustand、TanStack Query 与 Virtual、CodeMirror 6、Lucide、i18next。 |
+| Q109 | 桌面客户端采用 Native Shell（NSH）作为正式界面运行时。桌面和 Web 共享业务模型、协议、权限语义及可复用的客户端状态，桌面使用 NSH 的原生窗口和控件，Web 使用 Web 目标。平台能力经 Rust 扩展提供，不以共享九成视图组件为目标。 |
+| Q110 | 桌面客户端使用 NSH TSX 和 Rust 原生运行时，Web 端继续使用 React、TypeScript 和 Vite。终端状态沿用 Rust `screen` 核心，桌面渲染器按 NSH 能力实现。其他 UI 依赖按目标平台验证后选择。 |
 | Q111 | 本地 IPC 采用 Windows Named Pipe 或 Unix Domain Socket，核实对端系统身份。Web 走 HTTPS 与 WebSocket，远程 API 走 HTTPS，节点间候选 iroh/QUIC。 |
 | Q112 | 公开类型与存储模型分离。以公开类型生成接口描述和 SDK，检查敏感字段。MCP 工具说明单独优化。 |
 
 ### 责任分配
 
-- `apps/` 放进程入口和适配层。Desktop 只消费允许的操作，不直接读取数据库和密钥库。
+- `apps/` 放进程入口和适配层。`apps/client` 是 NSH 客户端入口，桌面只消费允许的操作，不直接读取数据库和密钥库。`apps/desktop` 保留为迁移前的 Tauri 兼容入口，新的桌面开发命令不再使用它。
 - `crates/` 放业务模型、会话、协议、存储、同步和权限。Daemon 管理授权、策略、收件箱和本机数据。Worker 持有 SSH 和屏幕，最后一次校验输入权。每个会话仅有一个最终裁决者。
-- `packages/` 放共享工作区、终端视图、客户端 SDK 和本地化资源。操作经统一接口，浏览器不加载私钥。
+- `packages/` 放共享工作区模型、客户端 SDK 和本地化资源。NSH 客户端和浏览器操作经统一接口，浏览器不加载私钥。终端渲染器按 NSH 的原生能力单独实现。
 - `tests/` 组织模拟场景、协议契约和平台验收。以上为规划目录。
 
 ## 交付与升级
@@ -39,4 +39,4 @@ Windows 桌面 → 本地 Daemon → 设备网络 → Linux Daemon → 独立 Se
 
 管理服务与 Worker 各自托管，Linux 必须实测独立服务单元不会随管理服务一起停止。管理服务失联时保留终端，冻结新输入。重新附着先认证进程、校验会话清单、同步最新策略，再恢复订阅和租约。不能证实所有权就提示重连，避免创建冒充旧状态的终端。
 
-参考 [Cargo 工作区](https://doc.rust-lang.org/cargo/reference/workspaces.html)、[Tauri 前端](https://v2.tauri.app/start/frontend/)、[更新验签](https://v2.tauri.app/plugin/updater/) 和 [systemd 进程清理](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)。
+参考 [Cargo 工作区](https://doc.rust-lang.org/cargo/reference/workspaces.html)、[NSH](https://nsh.dev/zh-CN/) 和 [systemd 进程清理](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)。
