@@ -32,19 +32,16 @@ const libraryFilter = signal<LibraryFilter>("all");
 
 function TitleBar() {
   const title = () => activeSession()?.name ?? (peer() ? "对端主机库" : "主机库");
-  const subtitle = () => activeSession() ? sessionLabel(activeSession()!, identity() ?? undefined) :
-    (identity()?.demo ? "演示工作区 · 仅使用虚构数据" : peer() ? "远端 · " + identity()?.id : "SSH 连接与会话");
   return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center gap-3 border-b border-[#282d49] bg-[#111326] px-4">
     <Image src={logo} class="h-7 w-7" />
-    <View class="w-28 shrink-0 gap-0.5">
+    <View class="w-28 shrink-0">
       <Text class="text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
-      <Text class="text-[10px] text-[#8f99b8]">SSH 客户端</Text>
     </View>
     <If when={identity()?.demo}><Text class="shrink-0 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
-    <View class="min-w-0 flex-1 gap-0.5">
+    <View class="min-w-0 flex-1">
       <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{title()}</Text>
-      <Text class="text-xs text-[#9da7c7]" style={{ numberOfLines: 1 }}>{subtitle()}</Text>
     </View>
+    <If when={peer()}><Text class="shrink-0 text-xs text-[#f1cf87]">{"远端 · " + identity()?.id}</Text></If>
     <If when={!navigation()}><Action small quiet label="打开导航" onPress={() => {
       const show = !navigation();
       if (show && windowSize().width < 1080) inspector.set(false);
