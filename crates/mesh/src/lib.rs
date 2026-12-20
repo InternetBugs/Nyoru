@@ -275,7 +275,7 @@ impl Node {
         let mut revoked = self.revoked.subscribe();
         let deadline = Instant::now() + IO_TIMEOUT;
         let propose = async {
-            let tcp = relay::connect(ticket).await?;
+            let tcp = relay::connect(ticket, relay::Role::SyncSend).await?;
             let mut socket = peer.tls.connect_stream(tcp).await?;
             header.propose(&mut socket).await?;
             Ok::<_, Error>(socket)
@@ -348,7 +348,7 @@ impl Node {
         let peer = self.peer()?;
         let mut revoked = self.revoked.subscribe();
         let transfer = async {
-            let tcp = relay::connect(ticket).await?;
+            let tcp = relay::connect(ticket, relay::Role::SyncReceive).await?;
             self.receive_connection(peer, tcp).await
         };
         let (mut socket, update) = tokio::select! {

@@ -101,7 +101,7 @@ impl Node {
         let call = async {
             let mut seq = peer.sent.lock().await;
             self.ensure_active()?;
-            let tcp = crate::relay::connect(ticket).await?;
+            let tcp = crate::relay::connect(ticket, crate::relay::Role::RpcCall).await?;
             let mut socket = peer.tls.connect_stream(tcp).await?;
             *seq = seq.checked_add(1).ok_or(Error::Invalid)?;
             offer(&mut socket, &self.workspace, *seq, bytes.len()).await?;
@@ -160,7 +160,7 @@ impl Node {
         let peer = self.rpc_peer()?;
         let mut revoked = self.revoked.subscribe();
         let serve = async {
-            let tcp = crate::relay::connect(ticket).await?;
+            let tcp = crate::relay::connect(ticket, crate::relay::Role::RpcServe).await?;
             self.serve_rpc_socket(peer, tcp, handler).await
         };
         tokio::select! {

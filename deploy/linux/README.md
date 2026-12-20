@@ -14,6 +14,8 @@
 
 安装 `nyoru-relay.service` 后运行 `systemctl enable --now nyoru-relay.service`。防火墙只开放选定的 TCP 端口，并限制来源地址。设备调用 `peer_listen`、`peer_send` 或 `peer_rpc` 时使用相同的 `relay_addr`、`relay_route` 和 `relay_token`。Relay 路径必须由调用方明确选择，直连失败或结果未知时不会自动切换或重发。
 
+当前中继协议为 NYR2。中继与两端 Worker 需要一同升级。旧版在认证时直接发送票据，升级时请更换为至少 32 个随机字节生成的十六进制票据，重启中继。新版使用一次性随机挑战和 HMAC-SHA256 验证票据，拒绝旧格式。路由和通道类型仍然可见，请用随机路由名，避免写入主机或人员信息。接收方先开启一次接收，发送方应在 120 秒内完成传输。RPC 和主机同步可以使用同一路由。
+
 ## 升级与兼容
 
 应用接口为 HTTP v1，配对协议为 nyoru-mesh/1 和 nyoru-rpc/1。只验证同版组件组合。首次启动可能迁移 SQLite 维护记录。升级前备份，保留原程序和数据副本，未验证数据库降级。重启 nyorud 不会连带停止 Worker。重启 Worker 会结束普通 SSH 连接，须先确认会话已结束。

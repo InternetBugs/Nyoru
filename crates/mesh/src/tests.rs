@@ -140,6 +140,44 @@ async fn explicit_relay_connects_when_direct_path_is_unavailable() -> Result<()>
 }
 
 #[tokio::test]
+async fn relay_rejects_bad_ticket_without_consuming_the_route() -> Result<()> {
+    let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap(), b"test-secret").await?;
+    let addr = relay.local_addr()?;
+    let server = tokio::spawn(relay.run());
+    let wrong = RelayTicket::new(addr, "shared", "wrong-secret")?;
+    let ticket = RelayTicket::new(addr, "shared", "test-secret")?;
+    let rejected = timeout(Duration::from_secs(2), relay::connect(&wrong, relay::Role::SyncSend)).await;
+    assert!(matches!(rejected, Ok(Err(Error::Authentication))));
+    let (a, b, _, update) = setup().await?;
+    let (sent, received) = tokio::join!(a.send_via_relay(&ticket, &update), b.receive_via_relay(&ticket));
+    sent?;
+    assert_eq!(received?.version, 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_waits_for_matching_role_before_starting_tls_timeout() -> Result<()> {
+    let (a, b, _, update) = setup().await?;
+    let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap(), b"test-secret").await?;
+    let ticket = RelayTicket::new(relay.local_addr()?, "shared", "test-secret")?;
+    let server = tokio::spawn(relay.run());
+    let send_later = async {
+        tokio::time::sleep(IO_TIMEOUT + Duration::from_secs(1)).await;
+        a.send_via_relay(&ticket, &update).await
+    };
+    // Both listeners can be enabled in the UI with a single route name.
+    let (sent, received) = tokio::select! {
+        _ = relay::connect(&ticket, relay::Role::RpcServe) => panic!("RPC matched a snapshot"),
+        pair = async { tokio::join!(send_later, b.receive_via_relay(&ticket)) } => pair,
+    };
+    sent?;
+    assert_eq!(received?.metadata, update.metadata);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn relay_rpc_keeps_the_end_to_end_protocol() -> Result<()> {
     let a = Node::new("lab")?;
     let b = Node::new("lab")?;
