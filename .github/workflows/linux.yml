@@ -1,6 +1,21 @@
 name: Linux checks
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux.yml'
+      - '.cargo/config.toml'
+      - 'apps/**'
+      - 'crates/**'
+      - 'deploy/linux/**'
+      - 'packages/sdk/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - 'package.json'
+      - 'pnpm-*.yaml'
   pull_request:
     paths:
       - '.github/workflows/linux.yml'
@@ -49,6 +64,13 @@ jobs:
           pnpm install --frozen-lockfile
           python -m venv target/ssh-fixture-venv
           target/ssh-fixture-venv/bin/python -m pip install -r tests/fixtures/requirements.txt
+      - name: Format, lint and unit tests
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all --check
+          # 先报告不拦截：存量警告清零后再加 -D warnings
+          cargo clippy --workspace --all-targets --locked
+          cargo test --workspace --locked
       - name: Verify the shared Agent contract
         run: |
           cargo test --locked -p nyoru --bin nyoru mcp_
