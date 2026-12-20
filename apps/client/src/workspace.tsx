@@ -1,6 +1,7 @@
 import { Image, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
+import { Files } from "./files";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
 import { TerminalPane, fontSize, terminalTools } from "./terminal";
@@ -122,6 +123,9 @@ function Toolbar() {
     <Text class="text-xs text-[#c1b2ff]">{activeSession() ? "控制者  " + controllerLabel(activeSession()!, identity() ?? undefined) : ""}</Text>
     <If when={!!activeFrame()?.note}><Text class="max-w-[240px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
     <View class="flex-1" />
+    <If when={activeFrame()?.kind !== "local" && workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
+      <Action label="文件" small onPress={() => showPanel("files")} />
+    </If>
     <If when={live() && !activeFrame()?.claimed_by && !!target() && (target() === identity()?.id || (identity()?.owner && target() === "owner"))}>
       <Action label="领取任务" small accent disabled={busy()} onPress={() => act("claim")} />
     </If>
@@ -223,5 +227,6 @@ export function WorkspaceShell() {
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
     <If when={modal() === "import"}><ImportHosts /></If>
+    <If when={modal() === "files"}><Files /></If>
   </View>;
 }

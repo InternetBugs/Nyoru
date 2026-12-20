@@ -1,0 +1,183 @@
+import { Buffer } from "buffer";
+import { Picker, Text, View, signal } from "nsh";
+import { pickSavePath } from "nsh/desktop";
+import { Input } from "nsh/base";
+import { call, RpcError } from "./client";
+import { currentHost } from "./hosts";
+import { busy, dismiss, run } from "./session-state";
+import { Transfer, joinRemote, maxFileSize } from "./transfer";
+import { Action, Copy, Field, Note, Panel, Title, fieldClass } from "./ui";
+
+type Entry = { name: string; size: number; is_dir: boolean };
+type Document = { path: string; text: string; version: string };
+type Change = { op: "mkdir" | "rename" | "delete"; from?: string };
+const sizeLabel = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
+
+async function read(host_id: string, path: string): Promise<Document> {
+  const r = await call<{ data: string; version: string }>("file_read", { host_id, path });
+  const raw = Buffer.from(r.data, "base64");
+  const text = raw.toString("utf8");
+  if (!r.version || text.includes("\0") || Buffer.from(text, "utf8").toString("base64") !== r.data) {
+    throw new Error("仅支持带版本号的 UTF-8 文本。其他文件请下载后查看。");
+  }
+  return { path, text, version: r.version };
+}
+
+export function Files() {
+  const host = currentHost()!;
+  const host_id = host.id;
+  const dir = signal("/");
+  const address = signal("/");
+  const entries = signal<Entry[]>([]);
+  const change = signal<Change | null>(null);
+  const name = signal("");
+  const draft = signal<Document | null>(null);
+  const remote = signal<Document | null>(null);
+  const text = signal("");
+  const discard = signal(false);
+  const message = signal("");
+  const task = signal<Transfer | null>(null);
+  const upload = signal<File | null>(null);
+  const dirty = () => !!draft() && draft()?.text !== text();
+  const close = () => {
+    if (task()) { message.set("请先完成或取消传输。"); return; }
+    if (dirty()) { discard.set(true); return; }
+    dismiss();
+  };
+  async function list(path = dir()) {
+    if (!path.startsWith("/") || path.split("/").includes("..")) throw new Error("请填写绝对路径。");
+    const value = path.replace(/\/+$/, "") || "/";
+    const result = await call<{ entries: Entry[] }>("file_list", { host_id, path: value });
+    entries.set(result.entries.filter(e => e.name !== "." && e.name !== "..").sort((a,b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)));
+    dir.set(value); address.set(value); change.set(null);
+  }
+  void run(() => list());
+  function edit(doc: Document | null) {
+    text.set(doc?.text ?? ""); draft.set(doc); remote.set(null); discard.set(false); message.set("");
+  }
+  const save = () => run(async () => {
+    const d = draft()!;
+    const data = Buffer.from(text(), "utf8");
+    if (data.length > 1048576) throw new Error("编辑内容超过 1 MiB，请使用分块上传。");
+    try {
+      await call("file_write", { host_id, path: d.path, data: data.toString("base64"), overwrite: true, expected_version: d.version });
+    } catch (cause) {
+      if (!(cause instanceof RpcError) || cause.code !== "SFTP_CONFLICT") throw cause;
+      remote.set(await read(host_id, d.path));
+      return;
+    }
+    const fresh = await read(host_id, d.path);
+    if (fresh.text !== text()) { remote.set(fresh); return; }
+    edit(fresh); message.set("已保存并复查");
+  });
+  const apply = () => run(async () => {
+    const c = change()!;
+    const path = joinRemote(dir(), c.from ?? name());
+    await call("file_" + c.op, { host_id, path, ...(c.op === "rename" ? { to: joinRemote(dir(), name()) } : {}) });
+    change.set(null); await list();
+  });
+  async function transfer(job: Transfer) {
+    task.set(job); message.set("");
+    await job.run();
+    if (job.state() === "done") {
+      task.set(null); message.set("文件已传输，SHA-256 校验通过。"); await list();
+    }
+  }
+  function choose() {
+    void run(async () => {
+      const [item] = await Picker.pickFiles({ maxSize: maxFileSize });
+      if (!item) return;
+      if (!item.file) throw new Error("文件上限为 512 MiB。");
+      joinRemote(dir(), item.name);
+      upload.set(item.file);
+    });
+  }
+  function download(item: Entry) {
+    void run(async () => {
+      const path = joinRemote(dir(), item.name);
+      const destination = await pickSavePath({ fileName: item.name.replace(/[<>:"|?*]/g, "_"), title: "另存为新文件" });
+      if (destination) await transfer(new Transfer(host_id, path, { destination, size: item.size }));
+    });
+  }
+  function open(item: Entry) {
+    void run(async () => {
+      const path = joinRemote(dir(), item.name);
+      if (item.is_dir) await list(path);
+      else edit(await read(host_id, path));
+    });
+  }
+  function prompt(op: Change["op"], from?: string) {
+    change.set({ op, from }); name.set(from ?? ""); message.set("");
+  }
+  return <Panel wide title={"文件 · " + host.name} close={close}>
+    <If when={!!message()}><Note text={message()} /></If>
+    <If when={!!draft()}>
+      <Title text={draft()!.path} />
+      <Input multiline value={text()} readonly={busy()} testID="file-editor" accessibilityLabel="文件内容" placeholder="文件内容" class={fieldClass + " h-56"}
+        autoCorrect={false} autoCapitalize="none" pasteMaxSize={0} onChange={e => { text.set(e.value); message.set(""); }} />
+      <If when={!!remote()}>
+        <Note warning text="远端版本已变化。你的内容还在上方，请对照最新内容后处理。" />
+        <Input readonly multiline value={remote()!.text} class={fieldClass + " h-28"} />
+        <View class="flex-row gap-2">
+          <Action label="载入远端版本" onPress={() => edit(remote())} />
+          <Action label="保留草稿，以最新版本为基准" onPress={() => { draft.set(remote()); remote.set(null); }} />
+        </View>
+      </If>
+      <View class="flex-row items-center gap-2">
+        <Action label="返回目录" disabled={busy()} onPress={() => dirty() ? discard.set(true) : edit(null)} />
+        <Copy value={text()} label="复制草稿" />
+        <View class="flex-1" />
+        <Action label="保存并复查" accent onPress={save} disabled={!dirty() || busy() || !!remote()} />
+      </View>
+      <If when={discard()}><View class="flex-row gap-2">
+        <Action danger label="放弃修改" onPress={() => edit(null)} /><Action label="继续编辑" onPress={() => discard.set(false)} />
+      </View></If>
+    </If>
+    <If when={task()}>{job => <View class="gap-2">
+      <Title text={job().path} />
+      <Note text={sizeLabel(job().offset()) + " / " + sizeLabel(job().size)} />
+      <View class="h-1 rounded bg-[#2d3550]"><View class="h-1 rounded bg-[#85e5cb]" style={{ width: `${job().offset() * 100 / Math.max(1, job().size)}%` }} /></View>
+      <If when={job().state() === "running"}><Action label="暂停" onPress={() => job().pause()} /></If>
+      <If when={job().state() === "paused"}><Action label="查询进度并继续" disabled={busy()} onPress={() => void run(() => transfer(job()))} /></If>
+      <If when={job().state() !== "running"}>
+        <Action label={job().state() === "unknown" ? "关闭并保留未知结果" : "取消传输"} disabled={busy()} onPress={() => void run(async () => { await job().cancel(); task.set(null); })} />
+      </If>
+    </View>}</If>
+    <If when={upload()}>{file => <View class="gap-2">
+      <Title text={file().name + " · " + sizeLabel(file().size)} />
+      <Note text={"目标目录  " + dir()} />
+      <View class="flex-row gap-2">
+        <Action label="取消" onPress={() => upload.set(null)} />
+        <Action accent label="确认上传" disabled={busy()} onPress={() => void run(async () => {
+          const job = new Transfer(host_id, joinRemote(dir(), file().name), { file: file(), overwrite: false });
+          upload.set(null); await transfer(job);
+        })} />
+      </View>
+    </View>}</If>
+    <If when={!!change()}>
+      <If when={change()?.op !== "delete"}><Field label="名称" value={name()} set={name.set} /></If>
+      <If when={change()?.op === "delete"}><Note warning text={"将永久删除当前目录下的 “" + name() + "”。"} /></If>
+      <View class="flex-row gap-2"><Action label="取消" onPress={() => change.set(null)} disabled={busy()} />
+        <Action label={change()?.op === "delete" ? "确认删除" : "保存名称"} danger={change()?.op === "delete"} onPress={apply} disabled={busy() || !name().trim()} />
+      </View>
+    </If>
+    <If when={!draft() && !task() && !change() && !upload()}>
+      <View class="flex-row items-center gap-2">
+        <Action label="上级" disabled={busy() || dir() === "/"} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "/"))} />
+        <Input class={fieldClass + " flex-1"} value={address()} onChange={e => address.set(e.value)} placeholder="远端绝对路径" onSubmit={() => void run(() => list(address()))} />
+        <Action label="前往" onPress={() => void run(() => list(address()))} disabled={busy()} />
+        <Action label="新建目录" onPress={() => prompt("mkdir")} disabled={busy()} />
+        <Action label="上传" accent onPress={choose} disabled={busy()} />
+      </View>
+      <If when={!entries().length}><Note text={busy() ? "正在读取目录…" : "目录为空"} /></If>
+      <Each of={entries()}>{item => <View class="flex-row items-center gap-2 border-b border-[#2a304b] pb-2">
+        <View role="button" class="flex-1 cursor-pointer py-2" disabled={busy()} onPress={() => open(item())}>
+          <Text class={item().is_dir ? "text-sm text-[#c1b2ff]" : "text-sm text-[#f2f3ff]"}>{item().name + (item().is_dir ? "/" : "")}</Text>
+        </View>
+        <If when={!item().is_dir}><Note text={sizeLabel(item().size)} /><Action small label="下载" disabled={busy()} onPress={() => download(item())} /></If>
+        <Action small label="重命名" disabled={busy()} onPress={() => prompt("rename", item().name)} />
+        <Action small quiet label="删除" disabled={busy()} onPress={() => prompt("delete", item().name)} />
+      </View>}</Each>
+    </If>
+  </Panel>;
+}
