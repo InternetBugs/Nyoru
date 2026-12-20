@@ -4,6 +4,7 @@ mod downloads;
 
 use std::{
     env,
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -49,7 +50,11 @@ impl Nyoru {
     pub async fn start() -> Result<String, String> {
         let home = nyoru_protocol::default_home();
         nyoru_protocol::private_dir(&home).map_err(|error| error.to_string())?;
-        let service_dir = service_dir();
+        let _lock = timeout(Duration::from_secs(30), startup_lock(&home))
+            .await
+            .map_err(|_| "其他窗口仍在启动后台")?
+            .map_err(|_| "无法取得本机启动锁")?;
+        let service_dir = service_dir()?;
         ensure_service(&home, &service_dir, "nyoru-worker", || async {
             nyoru_protocol::worker_alive(&home).await
         })
@@ -83,6 +88,22 @@ impl Nyoru {
     }
 }
 
+// Use the same lock as older installations while both clients may be open.
+async fn startup_lock(home: &Path) -> std::io::Result<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("desktop-start.lock"))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(80)).await,
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 async fn ensure_service<F, Fut>(
     home: &Path,
     service_dir: &Path,
@@ -103,18 +124,27 @@ where
         .arg("--data-dir")
         .arg(home)
         .env("NYORU_HOME", home)
+        .env_remove("NYORU_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
-    command
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("无法启动 {name} ({error})"))?;
     timeout(Duration::from_secs(15), async {
         loop {
             if probe().await {
                 return Ok(());
+            }
+            if let Some(status) = child.try_wait().map_err(|_| format!("无法检查 {name}"))? {
+                return Err(format!("{name} 启动失败 ({status})"));
             }
             sleep(Duration::from_millis(80)).await;
         }
@@ -123,11 +153,16 @@ where
     .map_err(|_| format!("等待 {name} 就绪超时"))?
 }
 
-fn service_dir() -> PathBuf {
+fn service_dir() -> Result<PathBuf, String> {
     env::var_os("NYORU_SERVICE_DIR")
         .map(PathBuf::from)
-        .or_else(|| env::current_exe().ok().and_then(|path| path.parent().map(Path::to_owned)))
-        .unwrap_or_else(|| PathBuf::from("."))
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_owned))
+        })
+        .ok_or_else(|| "无法定位本机服务目录".to_owned())
 }
 
 fn contains_token(value: &serde_json::Value, token: &str) -> bool {
