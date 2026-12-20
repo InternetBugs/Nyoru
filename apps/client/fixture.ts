@@ -1,0 +1,48 @@
+import { open } from "nsh/test";
+import type { Frame, RpcArgs } from "./src/model";
+
+export function sample(id = "demo", owner = true): Frame {
+  return { session_id: id, host_id: "test-host", name: "测试终端 " + id, epoch: 1, seq: 2, status: "live",
+    controller: owner ? "owner" : "muse", can_write: owner, cols: 80, rows: 24, events: [],
+    screen: "中文 é", ansi: "\x1b[31m中文\x1b[0m é", reset: true, gap: false, alt: false };
+}
+
+export async function fixture(sessions: Frame[] = [], respond?: (op: string, r: RpcArgs) => unknown,
+  options: { clipboard?: string; storage?: Record<string, string>; width?: number } = {}) {
+  const requests: (RpcArgs & { op: string })[] = [];
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, ...options,
+    modules: { "nyoru-native": {
+      "Nyoru.start": async () => "test-home",
+      "Nyoru.rpc": async (raw: string) => {
+        const r = JSON.parse(raw);
+        requests.push(r);
+        const override = await respond?.(r.op, r);
+        if (override !== undefined) return JSON.stringify(override);
+        const f = sessions.find(t => t.session_id === r.session_id);
+        let data: unknown = {};
+        switch (r.op) {
+          case "whoami": data = { id: "owner", owner: true, local: true, role: "owner", version: "test" }; break;
+          case "hosts": data = []; break;
+          case "sessions": data = sessions; break;
+          case "local_open": case "open": {
+            const item = sample("term" + (sessions.length + 1));
+            if (r.op === "local_open") { item.kind = "local"; item.private = true; }
+            sessions.push(item);
+            data = item;
+            break;
+          }
+          case "handoff": Object.assign(f!, { can_write: false, controller: null, recipient: r.to, epoch: f!.epoch + 1 }); break;
+          case "claim": f!.claimed_by = "owner"; break;
+          case "takeover": case "accept": Object.assign(f!, { can_write: true, controller: "owner", recipient: null, claimed_by: null, epoch: f!.epoch + 1 }); break;
+          case "close": Object.assign(f!, { can_write: false, status: "ended" }); break;
+          case "resize": Object.assign(f!, { cols: r.cols, rows: r.rows, seq: f!.seq + 1 }); break;
+          case "observe": data = r.after === f?.seq ? { ...f, ansi: "", reset: false } : f; break;
+        }
+        return JSON.stringify({ ok: true, data: f && r.op !== "observe" ? f : data });
+      },
+    } },
+  });
+  await app.waitUntil(() => app.texts().some(t => t === "后台在线" || t === "实时观察"));
+  return { app, requests, writes: () => requests.filter(r => r.op === "input") };
+}

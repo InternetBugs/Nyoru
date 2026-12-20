@@ -1,94 +1,100 @@
-import { expect, open, test } from "nsh/test";
-import { AnsiTerminal } from "./src/ansi-terminal";
+import { expect, test } from "nsh/test";
+import { fixture, sample } from "./fixture";
 
-test("renders the native workspace shell", async () => {
-  const app = await open("./App.tsx", {
-    modules: {
-      "nyoru-native": {
-        "Nyoru.start": async () => "test-home",
-        "Nyoru.rpc": async (raw: string) => {
-          const request = JSON.parse(raw) as { op: string };
-          if (request.op === "whoami") {
-            return JSON.stringify({ ok: true, data: { id: "owner", owner: true, local: true, role: "owner", version: "test" } });
-          }
-          if (request.op === "prepare") return JSON.stringify({ ok: true, data: { hosts: [], sessions: [] } });
-          return JSON.stringify({ ok: true, data: {} });
-        },
-      },
-    },
-  });
-  expect(app.texts()).toContain("Nyoru");
-  expect(app.texts()).toContain("Native Shell 工作区");
+test("opens a local PTY and writes through the native terminal", async () => {
+  const { app, requests, writes } = await fixture();
   expect(app.texts()).toContain("选择一个终端");
-  expect(app.texts()).toContain("PowerShell");
-});
-
-test("replays ANSI terminal state for colors, cursor and wide text", () => {
-  const terminal = new AnsiTerminal(12, 4);
-  terminal.apply("\x1b[31mred\x1b[0m\x1b[2;3H中\x1b[?25l", true, 12, 4);
-  expect(terminal.text()).toContain("red");
-  expect(terminal.text()).toContain("中");
-  expect(terminal.cell(0, 0).fg).toContain("#ff91a2");
-  expect(String(terminal.cursorVisible)).toContain("false");
-  expect(String(terminal.cursorX)).toContain("4");
-});
-
-test("opens and observes a local terminal through the native client", async () => {
-  let handedOff = false;
-  let handoffTarget = "";
-  let handoffNote = "";
-  let inputData = "";
-  const app = await open("./App.tsx", {
-    width: 1200,
-    height: 800,
-    modules: {
-      "nyoru-native": {
-        "Nyoru.start": async () => "test-home",
-        "Nyoru.rpc": async (raw: string) => {
-          const request = JSON.parse(raw) as { op: string; to?: string; note?: string; data?: string };
-          if (request.op === "whoami") {
-            return JSON.stringify({ ok: true, data: { id: "owner", owner: true, local: true, role: "owner", version: "test" } });
-          }
-          if (request.op === "prepare") return JSON.stringify({ ok: true, data: { hosts: [], sessions: [] } });
-          if (request.op === "local_open") {
-            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 1, status: "live", controller: "owner", can_write: true, cols: 80, rows: 24 } });
-          }
-          if (request.op === "observe") {
-            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", recipient: handedOff ? "codex" : null, can_write: !handedOff, cols: 80, rows: 24, screen: "PS C:\\> ", ansi: "", events: [], reset: true, gap: false, alt: false } });
-          }
-          if (request.op === "handoff") {
-            handoffTarget = request.to ?? "";
-            handoffNote = request.note ?? "";
-            handedOff = true;
-            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", recipient: "codex", can_write: false, cols: 80, rows: 24 } });
-          }
-          if (request.op === "input") {
-            inputData = request.data ?? "";
-            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", can_write: true, cols: 80, rows: 24 } });
-          }
-          if (request.op === "resize" || request.op === "heartbeat") {
-            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", can_write: true, cols: 80, rows: 24 } });
-          }
-          return JSON.stringify({ ok: true, data: {} });
-        },
-      },
-    },
-  });
   await app.press("PowerShell");
-  await app.waitFor("text:测试终端");
-  expect(app.texts()).toContain("实时观察");
-  expect(app.texts()).toContain("画面序列");
-  expect(app.texts()).toContain("2");
+  await app.waitFor("text:实时观察");
   expect(app.texts()).toContain("序列 2");
+  expect(app.count("id:handoff")).toBe(0);
+  await app.type("id:tty-term1", "你好");
+  await app.keyboard.press("enter");
+  expect(writes().map(r => r.data).join("")).toBe("你好\r");
+  await app.press("命令栏");
   await app.type("输入命令，按 Enter 发送", "echo nsh");
   await app.press("发送");
-  expect(inputData).toContain("echo nsh\n");
+  expect(writes().map(r => r.data).join("")).toContain("echo nsh\r");
+  expect(new Set(requests.map(r => r.viewer)).size).toBe(1);
+  expect(typeof requests[0].viewer).toBe("string");
+  expect(new Set(writes().map(r => r.request_id)).size).toBe(writes().length);
+});
+
+test("reads native scrollback, copies the screen and previews pastes", async () => {
+  const f = sample();
+  f.ansi = "before\r\n".repeat(55) + f.ansi;
+  const { app, writes } = await fixture([f]);
+  await app.press("id:session-demo");
+  await app.waitFor("text:实时观察");
+  await app.press("复制画面");
+  expect(app.clipboard()).toBe(f.screen);
+  await app.press("查找");
+  await app.type("查找终端历史", "before");
+  expect(app.texts()).toContain("1 / 55");
+  await app.press("关闭查找");
+  await app.paste("id:tty-demo", { text: "\n" });
+  await app.press("取消");
+  await app.paste("id:tty-demo", { text: "first\r\nsecond\n" });
+  expect(writes().length).toBe(0);
+  await app.press("确认发送");
+  expect(writes().map(r => r.data)).toEqual(["first\rsecond\r"]);
+});
+
+test("claims, observes, accepts and hands off the same session", async () => {
+  const f = { ...sample("demo", false), controller: null, recipient: "owner" };
+  const { app, requests } = await fixture([f]);
+  await app.press("id:session-demo");
+  await app.press("领取任务");
+  await app.press("确认接手");
+  expect(requests.find(r => r.op === "accept")?.seq).toBe(2);
   await app.press("id:handoff");
-  await app.waitFor("text:交接当前终端");
   await app.type("接收者 Agent ID，例如 codex", "codex");
-  await app.type("交接说明，可选", "交给 Codex 继续处理");
+  await app.type("交接说明，可选", "接下来请核对版本");
   await app.press("发起交接");
   await app.waitFor("text:等待接手");
-  expect(handoffTarget).toContain("codex");
-  expect(handoffNote).toContain("交给 Codex 继续处理");
+  expect(requests.find(r => r.op === "handoff")).toMatchObject({ session_id: "demo", to: "codex", note: "接下来请核对版本" });
+  expect(app.count("text:领取任务")).toBe(0);
+});
+
+test("detaches tabs without closing, restores only live references and routes split input", async () => {
+  const sessions = [sample("one"), sample("two")];
+  const { app, requests, writes } = await fixture(sessions);
+  await app.press("id:session-one");
+  await app.press("id:session-two");
+  await app.press("分屏");
+  await app.press("id:tab-one");
+  await app.type("id:tty-one", "a");
+  await app.paste("id:tty-one", { text: "never\nsend" });
+  await app.press("id:tab-two");
+  expect(app.count("text:确认发送")).toBe(0);
+  await app.type("id:tty-two", "b");
+  expect(writes().map(r => [r.session_id, r.data])).toEqual([["one", "a"], ["two", "b"]]);
+  const saved = app.storage();
+  expect(JSON.stringify(saved)).not.toContain("never");
+  await app.press("id:detach-two");
+  expect(requests.some(r => r.op === "close")).toBe(false);
+  const restored = await fixture([sample("one", false)], undefined, { storage: saved });
+  expect(restored.app.count("id:tab-one")).toBe(1);
+  expect(restored.app.count("id:tab-two")).toBe(0);
+  expect(restored.writes().length).toBe(0);
+  await restored.app.press("接管终端");
+  await restored.app.press("断开 SSH");
+  expect(restored.requests.some(r => r.op === "close")).toBe(false);
+  await restored.app.press("确认结束");
+  expect(restored.requests.filter(r => r.op === "close").length).toBe(1);
+});
+
+test("keeps the input frozen through polling after a lost IPC response", async () => {
+  const { app, writes, requests } = await fixture([sample()], op => {
+    if (op === "input") throw new Error("no reply");
+    if (op === "operation") return { ok: true, data: { status: "RECORDED" } };
+  });
+  await app.press("id:session-demo");
+  await app.type("id:tty-demo", "once");
+  await app.wait(500);
+  await app.press("查询结果");
+  expect(app.texts()).toContain("后台已记录");
+  expect(requests.find(r => r.op === "operation")?.id).toBe(writes()[0].request_id);
+  expect(app.count("text:命令栏")).toBe(0);
+  expect(writes().length).toBe(1);
 });

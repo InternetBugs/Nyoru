@@ -1,381 +1,217 @@
-import { Scroll, Text, View, effect, signal } from "nsh";
-import { Button, Input } from "nsh/base";
-import { NyoruClient, describeError, RpcError } from "./client";
+import { Image, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { Input } from "nsh/base";
+import logo from "../nyoru.png";
+import { controllerLabel, hostTarget, sessionLabel } from "./model";
+import { TerminalPane, fontSize, terminalTools } from "./terminal";
+import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
 import {
-  controllerLabel,
-  hostTarget,
-  sessionLabel,
-  type Frame,
-  type HostSummary,
-  type Identity,
-  type SessionSummary,
-  type Workspace,
-} from "./model";
-import { TerminalPane } from "./terminal";
-import { activeSession, frame, selected, workspace } from "./session-state";
+  activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
+  dismiss, error, focused, identity, inspector, modal, online, openHost, openLocal, panes, queryResult,
+  refresh, report, selectSession, selected, session, showPanel, sidebar, split, status, streams, tabs, workspace,
+} from "./session-state";
 
-const client = new NyoruClient();
-const identity = signal<Identity | null>(null);
-const error = signal("");
-const busy = signal(false);
-const status = signal("准备连接本地后台");
-const handoffOpen = signal(false);
-const handoffTo = signal("");
-const handoffNote = signal("");
-
-let refreshPromise: Promise<void> | undefined;
-let bootstrapPromise: Promise<void> | undefined;
-
-function selectedSession() {
-  const id = selected();
-  return workspace().sessions.find((item) => item.session_id === id) ?? null;
+function TitleBar() {
+  return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center pl-4">
+    <Image src={logo} class="mr-2 h-6 w-6" />
+    <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
+    <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
+    <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
+    <View class="flex-1" />
+    <If when={!!selected()}>
+      <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
+      <Action small quiet label={focused() ? "退出专注" : "专注"} onPress={() => focused.set(!focused())} />
+      <Action small quiet label="详情" selected={inspector() && !focused()} onPress={() => { inspector.set(!inspector()); focused.set(false); }} />
+    </If>
+    <View class="w-4" />
+    <Each of={["minimize", "maximize", "close"] as const}>{kind =>
+      <View desktop={{ windowControl: kind() }} role="button" accessibilityLabel={{ minimize: "最小化", maximize: "最大化", close: "关闭窗口" }[kind()]}
+        class={"h-12 w-11 items-center justify-center " + (kind() === "close" ? "hover:bg-[#aa3752]" : "hover:bg-[#292e4a]")}>
+        <Text class="text-base text-[#d7dbee]">{{ minimize: "─", maximize: "□", close: "×" }[kind()]}</Text>
+      </View>}
+    </Each>
+  </View>;
 }
 
-function replaceSession(next: SessionSummary) {
-  const exists = workspace().sessions.some((item) => item.session_id === next.session_id);
-  const sessions = exists
-    ? workspace().sessions.map((item) => (item.session_id === next.session_id ? next : item))
-    : [next, ...workspace().sessions];
-  workspace.set({ ...workspace(), sessions });
-}
-
-async function refresh() {
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = (async () => {
-    const next = await client.call<Workspace>("prepare");
-    workspace.set({ hosts: next.hosts ?? [], sessions: next.sessions ?? [] });
-    const current = selected();
-    if (current && !next.sessions.some((item) => item.session_id === current)) {
-      selected.set(null);
-      frame.set(null);
-    }
-    status.set("后台在线");
-  })().finally(() => {
-    refreshPromise = undefined;
-  });
-  return refreshPromise;
-}
-
-async function bootstrap() {
-  if (identity()) return;
-  if (bootstrapPromise) return bootstrapPromise;
-  busy.set(true);
-  error.set("");
-  bootstrapPromise = (async () => {
-    try {
-      await client.start();
-      identity.set(await client.rpc<Identity>("whoami"));
-      await refresh();
-    } catch (cause) {
-      status.set("后台未连接");
-      error.set(describeError(cause));
-    } finally {
-      busy.set(false);
-      bootstrapPromise = undefined;
-    }
-  })();
-  return bootstrapPromise;
-}
-
-async function observe(id: string, after?: number) {
-  try {
-    const args = after === undefined ? { session_id: id } : { session_id: id, after };
-    const next = await client.call<Frame>("observe", args);
-    if (selected() !== id) return;
-    frame.set(next);
-    replaceSession(next);
-    error.set("");
-    status.set("实时观察");
-  } catch (cause) {
-    if (selected() === id) error.set(describeError(cause));
-  }
-}
-
-async function heartbeat(id: string) {
-  const current = selectedSession();
-  if (!current?.can_write || current.session_id !== id) return;
-  try {
-    replaceSession(await client.call<SessionSummary>("heartbeat", { session_id: id, epoch: current.epoch }));
-  } catch (cause) {
-    if (selected() === id) error.set(describeError(cause));
-  }
-}
-
-async function openHost(host: HostSummary) {
-  busy.set(true);
-  error.set("");
-  try {
-    if (!host.can_open) throw new Error(host.unlocked ? "当前身份不能打开这台主机。" : "请先解锁这台主机的凭据。");
-    const next = await client.call<SessionSummary>("open", { host_id: host.id, cols: 100, rows: 30 });
-    replaceSession(next);
-    selected.set(next.session_id);
-    frame.set(null);
-    await observe(next.session_id);
-  } catch (cause) {
-    error.set(describeError(cause));
-  } finally {
-    busy.set(false);
-  }
-}
-
-async function openLocal(shell: string) {
-  busy.set(true);
-  error.set("");
-  try {
-    const next = await client.call<SessionSummary>("local_open", { shell, cols: 100, rows: 30 });
-    replaceSession(next);
-    selected.set(next.session_id);
-    frame.set(null);
-    await observe(next.session_id);
-  } catch (cause) {
-    error.set(describeError(cause));
-  } finally {
-    busy.set(false);
-  }
-}
-
-async function sessionAction(op: "claim" | "accept" | "takeover" | "close") {
-  const current = selectedSession();
-  if (!current) return;
-  busy.set(true);
-  error.set("");
-  try {
-    const args: Record<string, unknown> = { session_id: current.session_id, epoch: current.epoch };
-    if (op === "accept") args.seq = frame()?.seq ?? current.seq;
-    const next = await client.call<SessionSummary>(op, args);
-    replaceSession(next);
-    if (op === "close") {
-      frame.set(null);
-      status.set("会话已断开");
-    } else {
-      await observe(current.session_id);
-    }
-  } catch (cause) {
-    error.set(describeError(cause));
-  } finally {
-    busy.set(false);
-  }
-}
-
-async function submitHandoff() {
-  const current = selectedSession();
-  const to = handoffTo().trim();
-  if (!current || !to) {
-    error.set("请填写接收者身份。可以使用 Agent ID，例如 codex 或 muse。");
-    return;
-  }
-  busy.set(true);
-  error.set("");
-  try {
-    const next = await client.call<SessionSummary>("handoff", {
-      session_id: current.session_id,
-      epoch: current.epoch,
-      to,
-      note: handoffNote().trim(),
-    });
-    replaceSession(next);
-    handoffOpen.set(false);
-    handoffTo.set("");
-    handoffNote.set("");
-    await observe(current.session_id);
-  } catch (cause) {
-    error.set(describeError(cause));
-  } finally {
-    busy.set(false);
-  }
-}
-
-function beginHandoff() {
-  handoffTo.set("");
-  handoffNote.set("");
-  handoffOpen.set(true);
-  status.set("准备交接");
-}
-
-async function sendInput(data: string) {
-  const current = selectedSession();
-  if (!current?.can_write) return;
-  busy.set(true);
-  error.set("");
-  try {
-    const next = await client.call<SessionSummary>("input", {
-      session_id: current.session_id,
-      epoch: current.epoch,
-      data,
-    });
-    replaceSession(next);
-    await observe(current.session_id, frame()?.seq);
-  } catch (cause) {
-    error.set(describeError(cause));
-  } finally {
-    busy.set(false);
-  }
-}
-
-async function resize(cols: number, rows: number) {
-  const current = selectedSession();
-  if (!current?.can_write || (current.cols === cols && current.rows === rows)) return;
-  try {
-    const next = await client.call<SessionSummary>("resize", {
-      session_id: current.session_id,
-      epoch: current.epoch,
-      cols,
-      rows,
-    });
-    replaceSession(next);
-    await observe(current.session_id, frame()?.seq);
-  } catch (cause) {
-    if (cause instanceof RpcError && cause.code === "RESULT_UNKNOWN") error.set(describeError(cause));
-  }
-}
-
-effect(() => {
-  const id = selected();
-  const timer = id ? setInterval(() => void observe(id, frame()?.seq), 850) : undefined;
-  const leaseTimer = id ? setInterval(() => void heartbeat(id), 10_000) : undefined;
-  return () => {
-    if (timer !== undefined) clearInterval(timer);
-    if (leaseTimer !== undefined) clearInterval(leaseTimer);
-  };
-});
-
-function selectSession(id: string) {
-  selected.set(id);
-  frame.set(null);
-  void observe(id);
-}
-
-function HostRow(props: { key?: string; host: HostSummary; onOpen: () => void }) {
-  const host = props.host;
-  return (
-    <Button class="mb-2 w-full flex-col items-start rounded border border-transparent bg-[#151d27] px-3 py-2" onPress={props.onOpen} disabled={!host.can_open}>
-      <Text class="text-sm font-semibold text-[#e9eef8]">{host.name}</Text>
-      <Text class="mt-1 text-xs text-[#8997ab]">{hostTarget(host)}</Text>
-      <Text class="mt-1 text-xs text-[#85e5cb]">{host.unlocked ? "凭据已解锁" : "凭据已锁定"}</Text>
-    </Button>
-  );
-}
-
-function SessionRow(props: { key?: string; session: SessionSummary; active: boolean; onOpen: () => void }) {
-  return (
-    <Button class={props.active ? "mb-2 w-full flex-col items-start rounded border border-[#8b7bd1] bg-[#292344] px-3 py-2" : "mb-2 w-full flex-col items-start rounded border border-transparent bg-[#151d27] px-3 py-2"} onPress={props.onOpen}>
-      <Text class="text-sm font-semibold text-[#e9eef8]">{props.session.name}</Text>
-      <Text class="mt-1 text-xs text-[#8997ab]">{sessionLabel(props.session, identity() ?? undefined)}</Text>
-    </Button>
-  );
+function LocalButtons() {
+  return <View class="gap-2">
+    <Action label="PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
+    <View class="flex-row items-center gap-2">
+      <View class="flex-1"><Action label="WSL" onPress={() => openLocal("wsl")} disabled={busy() || !online()} /></View>
+      <View class="flex-1"><Action label="默认 Shell" onPress={() => openLocal("default")} disabled={busy() || !online()} /></View>
+    </View>
+  </View>;
 }
 
 function Sidebar() {
-  return (
-    <View class="w-72 border-r border-[#27303b] bg-[#111820]">
-      <Scroll class="flex-1 p-3">
-        <Text class="mb-3 text-xs font-semibold text-[#93a0b4]">工作区</Text>
-        <View class="mb-5 rounded border border-[#304050] bg-[#1a2632] p-3">
-          <Text class="text-sm font-semibold text-[#edf2ff]">本机工作区</Text>
-          <Text class="mt-1 text-xs text-[#8b99ac]">后台独立运行，窗口关闭不会结束会话</Text>
-        </View>
-        <Text class="mb-2 text-xs font-semibold text-[#93a0b4]">本地终端</Text>
-        <View class="mb-5 gap-2">
-          <Button class="w-full rounded bg-[#c3b4ff] px-3 py-2 text-[#161323]" onPress={() => void openLocal("powershell")} disabled={busy()}><Text>PowerShell</Text></Button>
-          <View class="flex-row gap-2">
-            <Button class="flex-1 rounded bg-[#1a2632] px-2 py-2" onPress={() => void openLocal("wsl")} disabled={busy()}><Text>WSL</Text></Button>
-            <Button class="flex-1 rounded bg-[#1a2632] px-2 py-2" onPress={() => void openLocal("default")} disabled={busy()}><Text>默认 Shell</Text></Button>
+  const filter = signal("");
+  const hosts = computed(() => workspace().hosts.filter(h => [h.name, hostTarget(h), h.tags].join(" ").toLowerCase().includes(filter().trim().toLowerCase())));
+  return <View class="w-56 shrink-0 gap-3 rounded-lg bg-[#1d2039] p-3">
+    <Title text="本地终端" />
+    <LocalButtons />
+    <Scroll class="min-h-0 flex-1"><View class="gap-2">
+      <Text class="mt-2 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
+      <Each of={workspace().sessions} key={s => s.session_id}>{s =>
+        <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer gap-1 rounded-md px-2 py-2 " + (selected() === s().session_id ? "bg-[#393459]" : "hover:bg-[#282c47]")}
+          onPress={() => selectSession(s().session_id)}>
+          <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
+          <Text class={s().can_write ? "text-xs text-[#85e5cb]" : "text-xs text-[#a7b0cd]"} style={{ numberOfLines: 1 }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
+        </View>}
+      </Each>
+      <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
+      <View class="mt-2 flex-row items-center justify-between">
+        <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
+      </View>
+      <If when={!!workspace().hosts.length}>
+        <Input class={fieldClass} value={filter()} placeholder="搜索名称、地址、标签" onChange={e => filter.set(e.value)} />
+      </If>
+      <Each of={hosts()} key={h => h.id}>{h =>
+        <View class="flex-row items-center gap-1">
+          <View role="button" testID={"host-" + h().id} class="flex-1 cursor-pointer gap-1 rounded-md px-2 py-2 hover:bg-[#282c47]" onPress={() => openHost(h())}>
+            <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
+            <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? hostTarget(h()) : "已锁定"}</Text>
           </View>
-        </View>
-        <Text class="mb-2 text-xs font-semibold text-[#93a0b4]">活动会话 · {workspace().sessions.length}</Text>
-        <Each of={workspace().sessions}>{(session) => <SessionRow session={session()} active={selected() === session().session_id} onOpen={() => selectSession(session().session_id)} />}</Each>
-        <If when={workspace().sessions.length === 0}><Text class="mb-5 text-xs text-[#7e8b9f]">还没有打开的会话</Text></If>
-        <Text class="mb-2 text-xs font-semibold text-[#93a0b4]">主机 · {workspace().hosts.length}</Text>
-        <Each of={workspace().hosts}>{(host) => <HostRow host={host()} onOpen={() => void openHost(host())} />}</Each>
-        <If when={workspace().hosts.length === 0}><Text class="text-xs text-[#7e8b9f]">还没有主机资料</Text></If>
-      </Scroll>
-    </View>
-  );
+        </View>}
+      </Each>
+      <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
+    </View></Scroll>
+  </View>;
+}
+
+function TabBar() {
+  return <View class="h-10 shrink-0 flex-row items-center gap-2">
+    <Scroll horizontal class="flex-1"><View class="flex-row gap-1">
+      <Each of={tabs()}>{id =>
+        <View class={"h-9 flex-row items-center rounded-md " + (id() === selected() ? "bg-[#393459]" : "bg-[#1d2039]")}>
+          <View role="tab" testID={"tab-" + id()} class="max-w-[180px] cursor-pointer px-3 py-2" onPress={() => selectSession(id())}>
+            <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{session(id())?.name}</Text>
+          </View>
+          <Action label="×" id={"detach-" + id()} hint="关闭标签" small quiet onPress={() => closeTab(id())} />
+        </View>}
+      </Each>
+    </View></Scroll>
+  </View>;
 }
 
 function Inspector() {
-  return (
-    <View class="w-64 border-l border-[#27303b] bg-[#111820] p-4">
-      <Text class="mb-4 text-xs font-semibold text-[#93a0b4]">会话信息</Text>
-      <If when={!!activeSession()}>
-        <View>
-          <Text class="text-base font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
-          <Text class="mt-2 text-xs text-[#8b99ac]">状态</Text>
-          <Text class="mt-1 text-sm text-[#85e5cb]">{sessionLabel(activeSession()!, identity() ?? undefined)}</Text>
-          <Text class="mt-4 text-xs text-[#8b99ac]">控制者</Text>
-          <Text class="mt-1 text-sm text-[#d6deed]">{controllerLabel(activeSession()!, identity() ?? undefined)}</Text>
-          <Text class="mt-4 text-xs text-[#8b99ac]">画面序列</Text>
-          <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.seq ?? activeSession()!.seq}</Text>
-          <Text class="mt-4 text-xs text-[#8b99ac]">终端尺寸</Text>
-          <Text class="mt-1 text-sm text-[#d6deed]">{frame()?.cols ?? activeSession()!.cols ?? 0} × {frame()?.rows ?? activeSession()!.rows ?? 0}</Text>
-          <If when={!!activeSession()?.note}><Text class="mt-4 rounded bg-[#1a2632] p-3 text-xs text-[#c5cfdf]">{activeSession()!.note}</Text></If>
-        </View>
-      </If>
-      <If when={!activeSession()}><Text class="text-sm leading-6 text-[#7e8b9f]">选择左侧的主机或会话，这里会显示控制权、画面序列和交接说明。</Text></If>
-    </View>
-  );
+  return <Scroll class="w-56 shrink-0 rounded-lg bg-[#1d2039]"><View class="gap-3 p-4">
+    <Title text="会话信息" />
+    <If when={activeSession()}>{s => <View class="gap-2">
+      <Title text={s().name} />
+      <Note text={sessionLabel(s(), identity() ?? undefined)} />
+      <Note text={"控制者  " + controllerLabel(s(), identity() ?? undefined)} />
+      <Note text={"画面序列  " + (activeFrame()?.seq ?? s().seq)} />
+      <Note text={"终端尺寸  " + s().cols + " × " + s().rows} />
+      <If when={s().private}><Note text="私密会话" /></If>
+      <If when={!!s().note}><View selectable><Text class="mt-2 text-sm text-[#f1cf87]">{s().note}</Text></View></If>
+      <Each of={activeFrame()?.events.slice(-8).reverse()}>{event => <Note text={event().actor + " · " + event().op} />}</Each>
+    </View>}</If>
+  </View></Scroll>;
 }
 
-function SessionToolbar() {
-  return (
-    <View class="h-12 shrink-0 flex-row items-center gap-2 border-b border-[#27303b] bg-[#121b24] px-4" accessibilityDescription={activeSession()?.session_id ?? "empty-toolbar"}>
-      <If when={!!activeSession()}>
-        <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="mr-2 text-xs text-[#93a0b4]">{sessionLabel(activeSession()!, identity() ?? undefined)}</Text>
-        <If when={!!activeSession()?.recipient && !activeSession()?.claimed_by}><Button onPress={() => void sessionAction("claim")} disabled={busy()}><Text>领取任务</Text></Button></If>
-        <If when={!!activeSession()?.claimed_by && !activeSession()?.can_write}><Button onPress={() => void sessionAction("accept")} disabled={busy()}><Text>确认接手</Text></Button></If>
-        <If when={!activeSession()?.can_write && !!identity()?.owner}><Button onPress={() => void sessionAction("takeover")} disabled={busy()}><Text>接管终端</Text></Button></If>
-        <If when={!!activeSession()?.can_write && !activeSession()?.private}><Button testID="handoff" class="rounded bg-[#253245] px-3 py-1" onPress={beginHandoff}><Text>交接</Text></Button></If>
-        <If when={!!activeSession()?.can_write && activeSession()?.status === "live"}><Button class="bg-[#412733] text-[#ffb6c1]" onPress={() => void sessionAction("close")} disabled={busy()}><Text>断开 SSH</Text></Button></If>
-        </View>
-      </If>
-    </View>
-  );
-}
-
-function HandoffDialog() {
-  return (
-    <If when={handoffOpen()}>
-      <View class="absolute inset-0 items-center justify-center bg-[#00000099] p-6" accessibilityDescription="handoff-dialog">
-        <View class="w-[480px] max-w-full rounded border border-[#3b4b5d] bg-[#17222d] p-5">
-          <Text class="text-lg font-semibold text-[#edf2ff]">交接当前终端</Text>
-          <Text class="mt-2 text-sm leading-6 text-[#aab8c9]">接收者会先看到最新画面，再确认接手。交接前你仍然拥有输入权。</Text>
-          <Input value={handoffTo()} onChange={(event) => handoffTo.set(event.value)} class="mt-4 rounded border border-[#435466] bg-[#0c121a] px-3 py-2 text-sm text-[#edf2ff]" placeholder="接收者 Agent ID，例如 codex" />
-          <Input value={handoffNote()} onChange={(event) => handoffNote.set(event.value)} class="mt-3 rounded border border-[#435466] bg-[#0c121a] px-3 py-2 text-sm text-[#edf2ff]" placeholder="交接说明，可选" />
-          <View class="mt-4 flex-row justify-end gap-2">
-            <Button onPress={() => handoffOpen.set(false)} disabled={busy()}><Text>取消</Text></Button>
-            <Button class="bg-[#c3b4ff] text-[#161323]" onPress={() => void submitHandoff()} disabled={busy() || !handoffTo().trim()}><Text>发起交接</Text></Button>
-          </View>
-        </View>
-      </View>
+function Toolbar() {
+  const live = () => activeFrame()?.status === "live" && !!activeStream()?.ready();
+  const target = () => activeFrame()?.recipient;
+  const act = (op: "claim" | "accept" | "takeover") => { const s = activeStream(); if (s) void control(s, op); };
+  return <View class="min-h-[34px] shrink-0 flex-row flex-wrap items-center gap-2 px-1">
+    <Text class="text-xs text-[#c1b2ff]">{activeSession() ? "控制者  " + controllerLabel(activeSession()!, identity() ?? undefined) : ""}</Text>
+    <If when={!!activeFrame()?.note}><Text class="max-w-[240px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
+    <View class="flex-1" />
+    <If when={live() && !activeFrame()?.claimed_by && !!target() && (target() === identity()?.id || (identity()?.owner && target() === "owner"))}>
+      <Action label="领取任务" small accent disabled={busy()} onPress={() => act("claim")} />
     </If>
-  );
+    <If when={live() && !!activeFrame()?.claimed_by && activeFrame()?.claimed_by === identity()?.id}>
+      <Action label="确认接手" small accent disabled={busy()} onPress={() => act("accept")} />
+    </If>
+    <If when={live() && !activeStream()?.writable() && identity()?.owner}>
+      <Action label="接管终端" small disabled={busy()} onPress={() => act("takeover")} />
+    </If>
+    <If when={live() && activeStream()?.writable()}>
+      <If when={!activeFrame()?.private && activeFrame()?.kind !== "local"}>
+        <Action label="交接" id="handoff" small disabled={busy()} onPress={() => showPanel("handoff")} />
+      </If>
+      <Action label={activeFrame()?.kind === "local" ? "结束终端" : "断开 SSH"} small quiet disabled={busy()} onPress={() => showPanel("disconnect")} />
+    </If>
+  </View>;
+}
+
+function SessionDialog() {
+  const stream = activeStream()!;
+  const epoch = stream.frame()?.epoch;
+  const handing = modal() === "handoff";
+  const to = signal("");
+  const note = signal("");
+  return <Panel title={handing ? "交接当前终端" : "结束当前会话"}>
+    <Title text={activeSession()?.name ?? ""} />
+    <If when={handing}>
+      <Note text="交接后立即释放输入权。接收者需要先领取并查看最新画面，再确认接手。" />
+      <Field autoFocus value={to()} set={to.set} label="接收者 Agent ID，例如 codex" />
+      <Field multiline value={note()} set={note.set} label="交接说明，可选" />
+    </If>
+    <If when={!handing}><Note warning text="这会关闭连接，正在运行的程序可能停止。如果想稍后回来，只需关闭标签。" /></If>
+    <View class="flex-row justify-end gap-2">
+      <Action label="取消" disabled={busy()} onPress={dismiss} />
+      <Action label={handing ? "发起交接" : "确认结束"} danger={!handing} accent={handing} disabled={busy() || (handing && !to().trim()) || !stream.writable() || stream.frame()?.epoch !== epoch}
+        onPress={() => void control(stream, handing ? "handoff" : "close", handing ? { to: to().trim(), note: note().trim() } : {}, epoch)} />
+    </View>
+  </Panel>;
+}
+
+function Welcome() {
+  return <View class="flex-1 items-center justify-center gap-3 rounded-lg bg-[#0d1020] px-8">
+    <Image src={logo} class="mb-2 h-20 w-20" />
+    <Text class="text-2xl font-semibold text-[#f2f3ff]">选择一个终端</Text>
+    <Note text="打开本地 Shell，或从侧栏接回正在运行的会话。" />
+    <View class="mt-3 flex-row gap-2">
+      <Action label="打开 PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
+    </View>
+  </View>;
 }
 
 export function WorkspaceShell() {
   void bootstrap();
-  const selectedId = selected();
-  const observedSeq = frame()?.seq ?? 0;
-  return (
-    <View class="flex-1 bg-[#0d131b] text-[#edf2ff]" accessibilityDescription={`${selectedId ?? "none"}:${observedSeq}`}>
-      <View class="h-12 flex-row items-center border-b border-[#27303b] bg-[#121a23] px-4">
-        <Text class="text-base font-semibold text-[#edf2ff]">Nyoru</Text>
-        <Text class="ml-3 text-xs text-[#8795a8]">Native Shell 工作区</Text>
-        <View class="flex-1" />
-        <View class="mr-3 h-2 w-2 rounded-full bg-[#85e5cb]" />
-        <Text class="text-xs text-[#85e5cb]">{status()}</Text>
+  const timer = setInterval(() => {
+    if (!identity() || !online()) void bootstrap();
+    else if (!busy()) void refresh().catch(cause => { online.set(false); report(cause); });
+  }, 6000);
+  cleanup(() => { clearInterval(timer); streams().forEach(s => s.stop()); });
+  keymap.bind({
+    "ctrl+f": () => { if (!modal()) terminalTools()?.find(); },
+    "ctrl+shift+c": () => { if (!modal()) terminalTools()?.copy(); },
+    "ctrl+shift+v": () => { if (!modal()) terminalTools()?.paste(); },
+    "ctrl+shift+w": () => { if (!modal() && selected()) closeTab(selected()!); },
+    "ctrl+shift+t": () => { if (!modal()) openLocal("powershell"); },
+    "ctrl+shift+d": () => { if (!modal()) split(); },
+    "ctrl+tab": () => { if (!modal() && tabs().length) selectSession(tabs()[(tabs().indexOf(selected()!) + 1) % tabs().length]); },
+    "ctrl+=": () => fontSize.set(Math.min(26, fontSize() + 1)),
+    "ctrl+-": () => fontSize.set(Math.max(10, fontSize() - 1)),
+    "ctrl+0": () => fontSize.set(14),
+  }, { when: "always", overFocused: true });
+  return <View class="flex-1 bg-[#111326]">
+    <TitleBar />
+    <If when={!!error() && !modal()}><View class="flex-row items-center gap-2 bg-[#402436] px-3 py-2">
+      <Text class="flex-1 text-sm text-[#ffb6c1]">{error()}</Text>
+      <If when={canQuery()}><Action small label="查询回执" onPress={() => void queryResult()} /></If>
+      <Action small quiet label="知道了" onPress={clearError} />
+    </View></If>
+    <View class="min-h-0 flex-1 flex-row gap-2 px-2">
+      <If when={sidebar() && !focused()}><Sidebar /></If>
+      <View class="min-w-0 flex-1 gap-1">
+        <If when={!!selected()}>
+          <If when={!focused()}><TabBar /><Toolbar /></If>
+          <View class={"min-h-0 flex-1 gap-2 " + (windowSize().width < 1100 ? "flex-col" : "flex-row")}>
+            <Each of={streams()}>{s => <TerminalPane stream={s()} />}</Each>
+          </View>
+        </If>
+        <If when={!selected()}><Welcome /></If>
       </View>
-      <If when={!!error()}><View class="border-b border-[#633a45] bg-[#2a1c24] px-4 py-2"><Text class="text-sm text-[#ffb6c1]">{error()}</Text></View></If>
-      <View class="flex-1 flex-row">
-        <Sidebar />
-        <View class="flex-1 bg-[#090d13]" accessibilityDescription={`${selected() ?? "none"}:${frame()?.seq ?? 0}`}>
-          <SessionToolbar />
-          <TerminalPane busy={busy()} onCommand={(value) => void sendInput(value)} onResize={(cols, rows) => void resize(cols, rows)} />
-        </View>
-        <Inspector />
-      </View>
-      <HandoffDialog />
+      <If when={inspector() && !focused() && !!selected()}><Inspector /></If>
     </View>
-  );
+    <View desktop={{ windowDrag: true }} class="h-8 shrink-0 flex-row items-center gap-3 px-4">
+      <View class={online() ? "h-2 w-2 rounded-full bg-[#85e5cb]" : "h-2 w-2 rounded-full bg-[#f1cf87]"} />
+      <Text class="text-xs text-[#bbc2db]">{status()}</Text>
+      <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : "本机工作区"}</Text>
+      <Text class="text-xs text-[#939bb8]">关闭窗口后，后台会话继续运行</Text>
+    </View>
+    <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
+  </View>;
 }
-

@@ -1,120 +1,258 @@
-import { Canvas, CanvasRenderingContext2D, Text, View, signal } from "nsh";
-import { Button, Input } from "nsh/base";
-import { AnsiTerminal } from "./ansi-terminal";
-import type { Frame, SessionSummary } from "./model";
-import { activeFrame, activeSession } from "./session-state";
+import { Clipboard, Scroll, Text, View, cleanup, computed, effect, signal } from "nsh";
+import { Input, Terminal, type TerminalRef } from "nsh/base";
+import { sessionLabel } from "./model";
+import { type SessionStream, oversized } from "./session-stream";
+import { identity, modal, report, selectSession, selected, session } from "./session-state";
+import { Action, Copy, Note, copyText, fieldClass } from "./ui";
 
-type TerminalProps = {
-  busy: boolean;
-  onCommand: (command: string) => void;
-  onResize: (cols: number, rows: number) => void;
+const startPaste = "\x1b[200~";
+const endPaste = "\x1b[201~";
+const palette = {
+  foreground: "#e0e4fa", background: "#0d1020",
+  ansi: ["#26293f", "#ff91a2", "#85e5cb", "#f1cf87", "#91adff", "#c1b2ff", "#8cdbe5", "#d8e0ef",
+    "#9096b1", "#ffb6c1", "#a8f0d9", "#ffe1a6", "#b8caff", "#d9caff", "#bceff5", "#edf0ff"],
 };
 
-const command = signal("");
-const canvasWidth = 8.4;
-const canvasHeight = 17;
+type Tools = { find(): void; copy(): void; paste(): void; compose(text?: string): void; escape(): boolean };
+const tools = new Map<string, Tools>();
+export function terminalTools() { return tools.get(selected() ?? ""); }
+export const fontSize = signal(14);
 
-function TerminalCanvas(props: { onResize: (cols: number, rows: number) => void }) {
-  let lastResize = "";
-  let appliedSeq = -1;
-  const terminal = new AnsiTerminal(80, 24);
-  const draw = (cx: CanvasRenderingContext2D, size: { width: number; height: number }) => {
-    const current = activeFrame();
-    cx.fillStyle = "#090d13";
-    cx.fillRect(0, 0, size.width, size.height);
-    cx.font = "14px Cascadia Code";
-    cx.textBaseline = "top";
-    if (!current) {
-      cx.fillStyle = "#78869a";
-      cx.fillText("等待终端画面…", 18, 18);
+// The snapshot stays local. Limit the rendered result to a few nearby lines,
+// even if the native scrollback has ten thousand lines.
+function Find(p: { lines: string[]; close: () => void }) {
+  const query = signal("");
+  const index = signal(0);
+  const matches = computed(() => {
+    const q = query().toLowerCase();
+    return q ? p.lines.flatMap((line, i) => line.toLowerCase().includes(q) ? [i] : []) : [];
+  });
+  const line = computed(() => matches()[index()] ?? -1);
+  const step = (delta: number) => {
+    const n = matches().length;
+    if (n) index.set((index() + n + delta) % n);
+  };
+  return <View class="shrink-0 gap-2 border-b border-[#303650] bg-[#181c32] p-3">
+    <View class="flex-row items-center gap-1">
+      <Input autoFocus value={query()} class={fieldClass + " flex-1"} placeholder="查找终端历史"
+        onChange={e => { index.set(0); query.set(e.value); }} onSubmit={() => step(1)} submitBehavior="submit" />
+      <Text class="px-1 text-xs text-[#c1b2ff]">{matches().length ? (index() + 1) + " / " + matches().length : query() ? "未找到" : p.lines.length + " 行"}</Text>
+      <Action small label="↑" hint="上一条" onPress={() => step(-1)} />
+      <Action small label="↓" hint="下一条" onPress={() => step(1)} />
+      <Action small quiet label="关闭查找" onPress={p.close} />
+    </View>
+    <If when={line() >= 0}>
+      <View selectable class="gap-1">
+        <Text class="text-xs text-[#939cb9]">{p.lines[line() - 1] ?? ""}</Text>
+        <Text class="text-sm text-[#ffe1a6]">{p.lines[line()]}</Text>
+        <Text class="text-xs text-[#939cb9]">{p.lines[line() + 1] ?? ""}</Text>
+      </View>
+      <View class="flex-row"><Copy value={p.lines[line()]} label="复制匹配行" /></View>
+    </If>
+  </View>;
+}
+
+export function TerminalPane(p: { stream: SessionStream }) {
+  const s = p.stream;
+  const active = () => selected() === s.id;
+  const ref = signal<TerminalRef | null>(null);
+  const size = signal<{ cols: number; rows: number } | null>(null);
+  const preview = signal<{ data: string; stamp: number } | null>(null);
+  const history = signal<string[] | null>(null);
+  const editing = signal(false);
+  const draft = signal("");
+  const selection = signal("");
+  const message = signal("");
+  const writable = () => active() && !modal() && s.writable() && !history() && !preview();
+  const direct = () => writable() && !editing();
+  let bracketed = false;
+  let disposed = false;
+  let seq = -1;
+  let lastSize = "";
+  let composing = false;
+  let searchTicket = 0;
+
+  function clearTransient() {
+    preview.set(null);
+    draft.set("");
+    editing.set(false);
+    composing = false;
+    message.set("");
+    selection.set("");
+    history.set(null);
+    searchTicket++;
+    ref()?.clearInput();
+  }
+
+  const forget = () => { if (!disposed) clearTransient(); };
+  effect(() => {
+    s.generation();
+    queueMicrotask(forget);
+  });
+  effect(() => {
+    const node = ref();
+    if (!node) return;
+    const f = s.frame();
+    if (!f) { node.reset(); seq = -1; return; }
+    if (!f.reset && f.seq === seq) return;
+    if (f.reset) {
+      node.reset();
+      bracketed = false;
+      queueMicrotask(() => { if (!disposed) selection.set(""); });
+    }
+    const ansi = f.ansi || (f.reset ? f.screen.replace(/\r?\n/g, "\r\n") : "");
+    if (ansi) {
+      const modes = ansi.match(/\x1b\[\?2004[hl]/g);
+      if (modes) bracketed = modes[modes.length - 1].endsWith("h");
+      node.write(ansi);
+    }
+    // Ask the local widget to mark every paste, even a single CR. Strip
+    // markers again if the remote program did not enable bracketed paste.
+    node.write("\x1b[?2004h");
+    seq = f.seq;
+  });
+  const acceptingKeys = computed(direct);
+  effect(() => { if (acceptingKeys()) ref()?.focus(); });
+  effect(() => {
+    const f = s.frame();
+    const grid = size();
+    const stamp = s.generation();
+    if (!f || !grid || !s.writable() || modal() || history() || preview()) return;
+    const key = [stamp, f.epoch, grid.cols, grid.rows].join("/");
+    if (key === lastSize || (grid.cols === f.cols && grid.rows === f.rows)) return;
+    const timer = setTimeout(() => {
+      lastSize = key;
+      s.resize(grid.cols, grid.rows, stamp);
+    }, 100);
+    return () => clearTimeout(timer);
+  });
+
+  function offer(data: string, paste = false) {
+    if (!writable() || !data) return;
+    message.set("");
+    if (oversized(data)) { message.set("内容超过 64 KiB，请分段发送。"); return; }
+    if ((paste || data.length > 1) && /[\r\n]/.test(data)) {
+      preview.set({ data, stamp: s.generation() });
       return;
     }
-    if (current.seq !== appliedSeq || current.reset || current.cols !== terminal.cols || current.rows !== terminal.rows) {
-      terminal.apply(current.ansi, current.reset, current.cols, current.rows, current.screen);
-      appliedSeq = current.seq;
+    s.send(data);
+  }
+  function pasteText(text: string) {
+    if (!text) return;
+    const body = text.replace(/\r\n?|\n/g, "\r").replace(/\x1b\[20[01]~/g, "");
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(body)) {
+      message.set("粘贴含有不可见控制字符，已拦截。");
+      return;
     }
-    const maxRows = Math.min(terminal.rows, Math.max(1, Math.floor(size.height / canvasHeight)));
-    const maxCols = Math.min(terminal.cols, Math.max(1, Math.floor((size.width - 16) / canvasWidth)));
-    for (let row = 0; row < maxRows; row += 1) {
-      for (let col = 0; col < maxCols; col += 1) {
-        const cell = terminal.cell(col, row);
-        const x = 16 + col * canvasWidth;
-        const y = 10 + row * canvasHeight;
-        if (cell.bg !== "#090d13") {
-          cx.fillStyle = cell.bg;
-          cx.fillRect(x, y, canvasWidth, canvasHeight);
+    if (editing()) { draft.set(draft() + body.replace(/\r/g, "\n")); return; }
+    offer(bracketed ? startPaste + body + endPaste : body, true);
+  }
+  function receive(data: string) {
+    if (!direct()) return;
+    if (data.startsWith(startPaste) && data.endsWith(endPaste)) pasteText(data.slice(startPaste.length, -endPaste.length));
+    else offer(data);
+  }
+  function confirm() {
+    const item = preview();
+    if (!item) return;
+    preview.set(null);
+    if (writable() && s.send(item.data, item.stamp)) { editing.set(false); draft.set(""); }
+  }
+  function submit() {
+    if (composing || !writable() || !draft()) return;
+    const data = draft().replace(/\r\n?|\n/g, "\r") + "\r";
+    if (oversized(data)) { message.set("内容超过 64 KiB，请分段发送。"); return; }
+    if (data.slice(0, -1).includes("\r")) preview.set({ data, stamp: s.generation() });
+    else if (s.send(data)) draft.set("");
+  }
+  const actions: Tools = {
+    async find() {
+      if (history()) { history.set(null); return; }
+      const stamp = s.generation();
+      const ticket = ++searchTicket;
+      try {
+        const text = await ref()?.text();
+        if (!disposed && ticket === searchTicket && s.generation() === stamp && s.frame()) {
+          history.set((text || s.frame()!.screen).trimEnd().split("\n"));
         }
-        if (cell.char) {
-          cx.fillStyle = cell.dim ? "#8791a5" : cell.fg;
-          cx.fillText(cell.char, x, y);
-          if (cell.underline) {
-            cx.fillRect(x, y + canvasHeight - 2, Math.max(canvasWidth, cell.char.length * canvasWidth), 1);
-          }
-        }
+      } catch (cause) { report(cause); }
+    },
+    async copy() {
+      const value = selection() || s.frame()?.screen;
+      if (value && await copyText(value)) {
+        message.set(selection() ? "已复制选区" : "已复制画面");
+        setTimeout(() => { if (!disposed && message().startsWith("已复制")) message.set(""); }, 1400);
       }
-    }
-    if (terminal.cursorVisible && terminal.cursorY < maxRows && terminal.cursorX < maxCols) {
-      cx.fillStyle = "#c1b2ff99";
-      cx.fillRect(16 + terminal.cursorX * canvasWidth, 10 + terminal.cursorY * canvasHeight, 2, canvasHeight);
-    }
-    const cols = Math.max(20, Math.floor((size.width - 16) / canvasWidth));
-    const rows = Math.max(4, Math.floor((size.height - 10) / canvasHeight));
-    const resizeKey = `${cols}x${rows}`;
-    if ((cols !== current.cols || rows !== current.rows) && resizeKey !== lastResize) {
-      lastResize = resizeKey;
-      queueMicrotask(() => props.onResize(cols, rows));
-    }
+    },
+    async paste() {
+      if (!writable()) return;
+      const stamp = s.generation();
+      try {
+        const text = await Clipboard.readText();
+        if (!disposed && stamp === s.generation() && writable()) pasteText(text);
+      } catch (cause) { report(cause); }
+    },
+    compose(text?: string) {
+      if (!s.writable()) return;
+      if (text !== undefined) draft.set(text);
+      editing.set(text !== undefined || !editing());
+    },
+    escape() {
+      if (preview()) preview.set(null);
+      else if (history()) history.set(null);
+      else if (editing()) editing.set(false);
+      else return false;
+      return true;
+    },
   };
-  return <Canvas class="flex-1" draw={draw} />;
-}
+  tools.set(s.id, actions);
+  cleanup(() => { disposed = true; tools.delete(s.id); });
 
-export function TerminalPane(props: TerminalProps) {
-  const current = activeSession();
-  const submit = () => {
-    const next = command().trimEnd();
-    if (!next) return;
-    props.onCommand(`${next}\n`);
-    command.set("");
-  };
-  return (
-    <View class="flex-1 bg-[#090d13]" accessibilityDescription={activeSession()?.session_id ?? "empty-terminal"}>
-      <If when={!!activeSession()}>
-        <View class="flex-1 bg-[#090d13]">
-          <View class="h-10 flex-row items-center border-b border-[#27303b] bg-[#101720] px-4">
-            <Text class="text-sm font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
-            <View class="flex-1" />
-            <If when={activeFrame()?.gap}><Text class="mr-3 text-xs text-[#f1cf87]">较早输出缺失</Text></If>
-            <If when={activeFrame()?.alt}><Text class="mr-3 text-xs text-[#c1b2ff]">全屏</Text></If>
-            <Text class="text-xs text-[#8290a4]">{activeFrame() ? `序列 ${activeFrame()!.seq}` : "未连接"}</Text>
-          </View>
-          <View class="flex-1 p-3">
-            <TerminalCanvas onResize={props.onResize} />
-          </View>
-          <View class="border-t border-[#27303b] bg-[#101720] p-3">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm text-[#77869b]">›</Text>
-              <Input
-                value={command()}
-                onChange={(event: { value: string }) => command.set(event.value)}
-                onSubmit={submit}
-                submitBehavior="submit"
-                class="flex-1 rounded border border-[#394555] bg-[#0c121a] px-3 py-2 text-sm text-[#edf2ff]"
-                placeholder="输入命令，按 Enter 发送"
-                disabled={!activeSession()!.can_write || props.busy}
-              />
-              <Button onPress={submit} disabled={!activeSession()!.can_write || props.busy || !command().trim()}>
-                <Text>发送</Text>
-              </Button>
-            </View>
-            <If when={!activeSession()!.can_write}><Text class="mt-2 text-xs text-[#8290a4]">当前是旁观模式，领取并确认接手后才能输入。</Text></If>
-          </View>
-        </View>
+  return <View testID={"pane-" + s.id} class={"min-w-0 flex-1 overflow-hidden rounded-lg border bg-[#0d1020] " + (active() ? "border-[#615783]" : "border-[#2e3551]")}
+    onPressDown={() => { if (!modal()) selectSession(s.id); }}>
+    <View class="h-10 shrink-0 flex-row items-center gap-1 px-2">
+      <Text class="flex-1 text-xs text-[#bfc5dd]" style={{ numberOfLines: 1 }}>{session(s.id)?.name}</Text>
+      <If when={s.gap()}><Text class="text-xs text-[#f1cf87]">较早输出缺失</Text></If>
+      <If when={s.frame()?.alt}><Text class="text-xs text-[#c1b2ff]">全屏</Text></If>
+      <Action small quiet label="查找" onPress={actions.find} disabled={!s.frame()} />
+      <Action small quiet label={selection() ? "复制选区" : "复制画面"} onPress={actions.copy} disabled={!s.frame()} />
+      <If when={active() && s.writable()}>
+        <Action small quiet label="粘贴" onPress={actions.paste} disabled={!writable()} />
+        <Action small quiet label="命令栏" selected={editing()} onPress={() => actions.compose()} disabled={!writable()} />
       </If>
-      <If when={!activeSession()}><View class="flex-1 items-center justify-center bg-[#0d131b] p-8">
-        <Text class="text-2xl font-semibold text-[#edf2ff]">选择一个终端</Text>
-        <Text class="mt-3 text-center text-sm leading-6 text-[#8d9bad]">从左侧打开本地 PowerShell 或选择一台已解锁的主机。终端画面和会话控制都在这个原生窗口内完成。</Text>
-      </View></If>
     </View>
-  );
+    <If when={s.unknown()}><View class="gap-1 bg-[#412736] p-2">
+      <Note warning text="写入结果不明，已暂停输入。请核对画面后重新接管。" />
+      <View class="flex-row items-center gap-2">
+        <Action label="查询结果" small onPress={() => void s.outcome()} />
+        <Text class="text-xs text-[#f1cf87]">{s.unknown()?.status === "RECORDED" ? "后台已记录" : s.unknown()?.status}</Text>
+      </View>
+    </View></If>
+    <If when={!!s.notice()}><View class="flex-row items-center gap-2 p-2"><Note warning text={s.notice()} />
+      <Action small label="重新同步" onPress={() => void s.read(true)} /></View></If>
+    <If when={!!history()}><Find lines={history()!} close={() => history.set(null)} /></If>
+    <View class="min-h-0 flex-1 px-2" selectable onSelectionChange={e => selection.set(e.text)}>
+      <Terminal ref={node => ref.set(node)} class="flex-1" testID={"tty-" + s.id} accessibilityLabel="终端"
+        fontFamily="Cascadia Mono" fontSize={fontSize()} lineHeight={fontSize() + 5} palette={palette} scrollback={10000}
+        readOnly={!acceptingKeys()} sendComposing={false} onData={e => receive(e.data)} onResize={e => size.set(e)} />
+    </View>
+    <If when={editing()}><View class="flex-row items-center gap-2 bg-[#151930] p-2">
+      <Input autoFocus autoCorrect={false} multiline value={draft()} class={fieldClass + " h-14 flex-1"}
+        placeholder="输入命令，按 Enter 发送" onChange={e => draft.set(e.value)} onCompositionChange={e => { composing = e.composing; }}
+        pasteMaxSize={0} onSubmit={submit} submitBehavior="submit" disabled={!writable()} />
+      <Action label="发送" accent onPress={submit} disabled={!writable() || !draft()} />
+    </View></If>
+    <If when={preview()}><View class="gap-2 bg-[#25233c] p-3">
+      <Note warning text="多行内容可能立即执行，请核对后再发送。" />
+      <Scroll class="h-24"><View selectable><Text class="text-sm text-[#f2f3ff]">{preview()?.data.replace(/\x1b\[20[01]~/g, "").replace(/\r/g, "\n")}</Text></View></Scroll>
+      <View class="flex-row justify-end gap-2">
+        <Action small label="取消" onPress={() => preview.set(null)} />
+        <Action small accent label="确认发送" onPress={confirm} />
+      </View>
+    </View></If>
+    <View class="h-7 shrink-0 flex-row items-center gap-2 px-3">
+      <Text class="flex-1 text-xs text-[#a7aec8]" style={{ numberOfLines: 1 }}>{message() || (s.ready() && s.frame() ? sessionLabel(s.frame()!, identity() ?? undefined) : "等待画面")}</Text>
+      <Text class="text-xs text-[#828ba9]">{s.frame() ? "序列 " + s.frame()!.seq : ""}</Text>
+    </View>
+  </View>;
 }
-

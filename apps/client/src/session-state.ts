@@ -1,9 +1,187 @@
-import { computed, signal } from "nsh";
-import type { Frame, SessionSummary } from "./model";
+import { Storage, batch, computed, signal } from "nsh";
+import { call, client, describeError, RpcError } from "./client";
+import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
+import { SessionStream, type Control } from "./session-stream";
 
-export const workspace = signal<{ hosts: import("./model").HostSummary[]; sessions: SessionSummary[] }>({ hosts: [], sessions: [] });
+export const identity = signal<Identity | null>(null);
+export const workspace = signal<Workspace>({ hosts: [], sessions: [] });
 export const selected = signal<string | null>(null);
-export const frame = signal<Frame | null>(null);
-export const activeSession = computed(() => workspace().sessions.find((item) => item.session_id === selected()) ?? null);
-export const activeFrame = computed(() => frame());
+export const tabs = signal<string[]>([]);
+export const panes = signal<string[]>([]);
+export const inspector = signal(false);
+export const sidebar = signal(true);
+export const focused = signal(false);
+export const busy = signal(false);
+export const error = signal("");
+export const online = signal(false);
+export const modal = signal("");
+export const panelHost = signal("");
+export const streams = signal<SessionStream[]>([]);
+export const activeSession = computed(() => session(selected()));
+export const activeStream = computed(() => streams().find(s => s.id === selected()));
+export const activeFrame = computed(() => activeStream()?.frame());
+export const status = computed(() => {
+  if (!online()) return busy() ? "正在连接" : "后台未连接";
+  if (!activeStream()) return "后台在线";
+  if (!activeStream()?.ready()) return "正在同步画面";
+  return activeFrame()?.status === "ended" ? "会话已结束" : "实时观察";
+});
+let storageKey = "";
+let revision = 0;
+let refreshing: Promise<void> | undefined;
+let lostRequest: string | undefined;
+export const canQuery = signal(false);
 
+export function session(id: string | null) {
+  return workspace().sessions.find(s => s.session_id === id) ?? null;
+}
+
+export function report(cause: unknown) {
+  if (cause instanceof RpcError && cause.code === "RESULT_UNKNOWN" && cause.requestId) {
+    lostRequest = cause.requestId;
+    canQuery.set(true);
+  }
+  error.set(describeError(cause));
+}
+
+export async function queryResult() {
+  if (!lostRequest) return;
+  try {
+    const result = await call<{ op: string; status: string }>("operation", { id: lostRequest });
+    error.set(result.op + " · " + (result.status === "RECORDED" ? "后台已记录" : result.status));
+  } catch (cause) { report(cause); }
+}
+
+export function clearError() {
+  error.set("");
+  canQuery.set(false);
+  lostRequest = undefined;
+}
+
+export function updateSession(next: SessionSummary) {
+  const current = session(next.session_id);
+  if (current && (next.epoch < current.epoch || (next.epoch === current.epoch && next.seq < current.seq))) return;
+  if (current && JSON.stringify(current) === JSON.stringify(next)) return;
+  const sessions = current ? workspace().sessions.map(s => s === current ? next : s) : [next, ...workspace().sessions];
+  workspace.set({ ...workspace(), sessions });
+}
+
+function layout(ids: string[], visible: string[], active: string | null) {
+  const allowed = [...new Set(ids.filter(id => !!session(id)))];
+  const shown = [...new Set(visible.filter(id => allowed.includes(id)))].slice(0, 2);
+  if (!shown.length && allowed.length) shown.push(allowed[allowed.length - 1]);
+  const next = active && shown.includes(active) ? active : shown[0] ?? null;
+  if (next !== selected()) activeStream()?.invalidate();
+  const old = streams();
+  for (const stream of old) if (!shown.includes(stream.id)) stream.stop();
+  const live = shown.map(id => old.find(stream => stream.id === id) ?? new SessionStream(id, call, updateSession));
+  batch(() => {
+    tabs.set(allowed);
+    panes.set(shown);
+    selected.set(next);
+    streams.set(live);
+    if (!next) focused.set(false);
+  });
+  for (const stream of live) if (!old.includes(stream)) stream.start();
+  if (storageKey) void Storage.setItem(storageKey, JSON.stringify({ tabs: allowed, panes: shown, active: next })).catch(report);
+}
+
+export function selectSession(id: string) {
+  if (!session(id) || id === selected()) return;
+  const next = panes().includes(id) ? panes() : panes().length === 2 ? panes().map(p => p === selected() ? id : p) : [id];
+  layout([...tabs(), id], next, id);
+}
+
+export function closeTab(id: string) {
+  layout(tabs().filter(t => t !== id), panes().filter(p => p !== id), selected());
+}
+
+export function split() {
+  const id = selected();
+  if (!id) return;
+  if (panes().length > 1) { layout(tabs(), [id], id); return; }
+  const other = tabs().find(t => t !== id) ?? workspace().sessions.find(s => s.session_id !== id)?.session_id;
+  if (other) layout([...tabs(), other], [id, other], id);
+}
+
+export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
+  for (const stream of streams()) stream.invalidate();
+  panelHost.set(host);
+  modal.set(name);
+}
+
+export function dismiss() { modal.set(""); }
+
+async function loadList() {
+  const ticket = revision;
+  // prepare filters by SSH host. The independent sessions list also includes local PTYs.
+  const [hosts, sessions] = await Promise.all([call<HostSummary[]>("hosts"), call<SessionSummary[]>("sessions")]);
+  if (ticket !== revision) return;
+  const fresh = sessions.map(item => {
+    const prior = session(item.session_id);
+    if (prior && (prior.epoch > item.epoch || (prior.epoch === item.epoch && prior.seq > item.seq))) return prior;
+    streams().find(s => s.id === item.session_id)?.sync(item);
+    return item;
+  });
+  workspace.set({ hosts, sessions: fresh });
+  if (tabs().some(id => !session(id))) layout(tabs(), panes(), selected());
+  online.set(true);
+}
+
+export async function refresh() {
+  if (!refreshing) refreshing = loadList().finally(() => { refreshing = undefined; });
+  return refreshing;
+}
+
+export async function run(work: () => Promise<void>) {
+  if (busy()) return false;
+  busy.set(true);
+  if (!canQuery()) clearError();
+  try { await work(); return true; }
+  catch (cause) { report(cause); return false; }
+  finally { busy.set(false); }
+}
+
+export async function bootstrap() {
+  await run(async () => {
+    const home = await client.start();
+    identity.set(await call<Identity>("whoami"));
+    await refresh();
+    if (storageKey) return;
+    storageKey = "layout.v1." + home;
+    const saved = await Storage.getItem(storageKey);
+    if (saved && !tabs().length) {
+      try {
+        const state = JSON.parse(saved);
+        if (Array.isArray(state?.tabs) && Array.isArray(state?.panes)) layout(state.tabs, state.panes, state.active);
+      } catch { /* A malformed layout never starts a command or a connection. */ }
+    }
+  });
+}
+
+export async function openTerminal(op: "open" | "local_open" | "branch", args: Record<string, unknown>) {
+  const next = await call<SessionSummary>(op, { ...args, cols: 100, rows: 30 });
+  revision++;
+  updateSession(next);
+  dismiss();
+  selectSession(next.session_id);
+}
+
+export function openHost(host: HostSummary, force = false) {
+  const recent = workspace().sessions.find(s => s.host_id === host.id && s.status === "live" && (s.can_write || s.private));
+  if (!force && recent) { dismiss(); selectSession(recent.session_id); return; }
+  if (!host.unlocked) { showPanel("unlock", host.id); return; }
+  void run(() => openTerminal("open", { host_id: host.id }));
+}
+
+export function openLocal(shell: string) {
+  void run(() => openTerminal("local_open", { shell }));
+}
+
+export async function control(stream: SessionStream, op: Control, args = {}, epoch = stream.frame()?.epoch) {
+  await run(async () => {
+    revision++;
+    if (!await stream.control(op, args, epoch)) throw new Error("会话状态已变化，请核对最新画面。");
+    dismiss();
+  });
+}
