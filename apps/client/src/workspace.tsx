@@ -6,6 +6,7 @@ import logo from "../nyoru.png";
 import { Files } from "./files";
 import { Pairing } from "./pairing";
 import { Recordings } from "./recordings";
+import { Backups } from "./backup";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
@@ -253,6 +254,7 @@ export function WorkspaceShell() {
     </View>
     <If when={modal() === "devices"}><Pairing /></If>
     <If when={modal() === "recordings"}><Recordings /></If>
+    <If when={modal() === "backups"}><Backups /></If>
     <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>

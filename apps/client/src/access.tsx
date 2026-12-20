@@ -48,6 +48,7 @@ export function Access() {
         <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => select(t())} />}
       </Each></View>
       <If when={tab() === "已授权"}>
+        <Action label="加密备份与恢复" disabled={busy()} onPress={() => showPanel("backups")} />
         <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
         <Each of={agents()}>{a => <View class="gap-2 border-t border-[#343a58] pt-3">
           <Title text={a().label + " · " + modes[a().mode]} />
@@ -59,7 +60,7 @@ export function Access() {
           }} /></If>
         </View>}</Each>
         <Action label={notifications() ? "关闭桌面通知" : "开启桌面通知"} onPress={() => void run(toggleAlerts)} disabled={busy()} />
-        <Note text="新交接和审批只通知有待办，不显示主机名或命令。" />
+        <Note text="新交接、审批和到期提醒只通知有待办，不显示主机名或命令。" />
       </If>
       <If when={tab() === "授权 Agent"}>
         <Field label="实例 ID" value={id()} set={id.set} />
