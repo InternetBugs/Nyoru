@@ -40,6 +40,7 @@ export type SessionSummary = {
   recipient?: string | null;
   claimed_by?: string | null;
   private?: boolean;
+  recording?: boolean;
   can_write?: boolean;
   note?: string;
   participants?: string[];

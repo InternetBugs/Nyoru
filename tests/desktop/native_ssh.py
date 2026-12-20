@@ -28,7 +28,7 @@ async def native(run, steps):
         await e2e.stop(process)
     if process.returncode:
         # Never echo the native test log. It may include a complete screen.
-        for step in ("workspace", "invited", "paired", "peer", "observe", "takeover", "typed", "entered", "answer", "sftp", "edit", "handoff", "offered", "local"):
+        for step in ("workspace", "invited", "paired", "peer", "observe", "takeover", "record", "typed", "entered", "answer", "replay", "sftp", "edit", "handoff", "offered", "local"):
             if ("STEP " + step).encode() in output:
                 print("STEP", step)
         for flag in ("no input", "did not", "timed out", "timeout", "unavailable", "failed to", "ended", "PROMPT 2", "ANSWER", "DONE", "INVALID_ARGUMENT", "ERR_NSH", "not supported", "on screen"):
@@ -56,6 +56,13 @@ console.log("STEP observe");
 await app.press("接管终端");
 await app.waitFor("text:命令栏");
 console.log("STEP takeover");
+await app.press("id:recordings");
+await app.waitFor("text:录制当前会话");
+await app.press("录制当前会话");
+await app.press("确认录制当前会话");
+await app.waitFor("text:停录并删除");
+await app.press("关闭");
+console.log("STEP record");
 await app.wait(400);
 await app.press("id:tty-SESSION");
 for (const letter of "first") await app.keyboard.press(letter);
@@ -64,6 +71,12 @@ await app.keyboard.press("enter");
 console.log("STEP entered");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 2"));
 console.log("STEP answer");
+await app.press("id:recordings");
+await app.waitFor("text:回放");
+await app.press("回放");
+await app.waitUntil(() => app.texts().join("").split("PROMPT 2").length >= 3);
+await app.press("关闭");
+console.log("STEP replay");
 await app.press("文件");
 await app.waitFor("text:hello.txt");
 console.log("STEP sftp");
@@ -93,7 +106,7 @@ console.log("STEP offered");
     accepted = await e2e.rpc(codex, "accept", session_id=sid, epoch=epoch, seq=snapshot["seq"])
     await e2e.rpc(codex, "input", session_id=sid, epoch=accepted["epoch"], data="second\r")
     e2e.dialogue(await e2e.observe(run.owner, sid, "DONE "), 3, marker)
-    print("PASS  Windows NSH native terminal, takeover, SFTP edit, SSH handoff and stale input denial")
+    print("PASS  Windows NSH terminal, takeover, recording replay, SFTP edit, SSH handoff and stale input denial")
     print("PASS  Same SSH connection, process, marker and directory. Both answers received once.")
 
 

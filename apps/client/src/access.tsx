@@ -1,7 +1,7 @@
 import { Scroll, Text, View, signal } from "nsh";
 import { call, RpcError } from "./client";
 import { incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
-import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, workspace } from "./session-state";
+import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 
 const modes = { observe: "旁观", approve: "逐项审批", operate: "自主操作", browser: "浏览器本人" };
@@ -142,6 +142,7 @@ export function ActivityLog() {
   const events = signal<Activity[]>([]);
   void run(async () => events.set(await call<Activity[]>("events")));
   return <Panel title="操作记录">
+    <Action label="会话录像" disabled={busy()} onPress={() => showPanel("recordings")} />
     <Note text="最近的操作摘要，不含按键和终端输出。" />
     <Each of={events()}>{e => <View class="gap-1 border-t border-[#343a58] pt-2">
       <Title text={e().actor + " · " + e().op} /><Note text={time(e().time) + (e().target ? " · " + e().target : "")} />

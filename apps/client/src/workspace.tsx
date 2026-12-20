@@ -5,6 +5,7 @@ import { Input } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
 import { Pairing } from "./pairing";
+import { Recordings } from "./recordings";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
@@ -139,6 +140,9 @@ function Toolbar() {
     <Text class="text-xs text-[#c1b2ff]">{activeSession() ? "控制者  " + controllerLabel(activeSession()!, identity() ?? undefined) : ""}</Text>
     <If when={!!activeFrame()?.note}><Text class="max-w-[240px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
     <View class="flex-1" />
+    <If when={identity()?.local && activeFrame()?.kind === "ssh" && !activeFrame()?.private}>
+      <Action id="recordings" small label={activeSession()?.recording ? "录制中" : "录像"} selected={activeSession()?.recording} onPress={() => showPanel("recordings")} />
+    </If>
     <If when={activeFrame()?.kind !== "local" && workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
       <If when={!peer()}><Action label="文件" small onPress={() => showPanel("files")} /></If>
       <Action label="记忆" small onPress={() => showPanel("memory")} />
@@ -246,6 +250,7 @@ export function WorkspaceShell() {
       <Text class="text-xs text-[#939bb8]">关闭窗口后，后台会话继续运行</Text>
     </View>
     <If when={modal() === "devices"}><Pairing /></If>
+    <If when={modal() === "recordings"}><Recordings /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>

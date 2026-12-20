@@ -7,7 +7,7 @@ import { Action, Copy, Note, copyText, fieldClass } from "./ui";
 
 const startPaste = "\x1b[200~";
 const endPaste = "\x1b[201~";
-const palette = {
+export const palette = {
   foreground: "#e0e4fa", background: "#0d1020",
   ansi: ["#26293f", "#ff91a2", "#85e5cb", "#f1cf87", "#91adff", "#c1b2ff", "#8cdbe5", "#d8e0ef",
     "#9096b1", "#ffb6c1", "#a8f0d9", "#ffe1a6", "#b8caff", "#d9caff", "#bceff5", "#edf0ff"],
