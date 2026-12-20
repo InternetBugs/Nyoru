@@ -15,6 +15,34 @@ HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/READ
 3. Codex 宿主按 [MCP 说明](../apps/cli/README.md) 接入，调用相同的两个只读工具。核实实例 ID 不同、会话 ID 一致。撤销其中一方，核实另一方仍能读取，最后清理测试授权。
 4. `tests/integration/agent_check.py` 可在本地重复演练。真实宿主还要分别记录版本、认证方式、工具发现与时长限制。不要把本机结果当作真实宿主验收。
 
+### A02 真实宿主接入清单
+
+本地等价检查通过后，按下面顺序接真实宿主。两个实例都用专门的 Agent 身份和无敏感内容的测试会话，令牌只经进程环境或连接器安全存储传递，不进仓库、聊天和日志。
+
+**Muse（HTTPS 入口）**
+
+1. 在 Nyoru 里为 Muse 新建一个 Agent 实例，先给观察/只读档，授权范围只含测试会话。
+2. 在执行节点开启 Web 入口，经同机反向代理以 HTTPS 对外，Daemon 用 `--trusted-origin https://<域名>` 固定外部来源；代理保留外部 Host 和 Origin。
+3. 在 Muse 侧建自定义连接器：API Key 认证，`Authorization: Bearer <实例令牌>`，主机只填该域名。连接器只调用 `GET /v1/whoami`、`GET /v1/tasks` 做只读自检，核对实例 ID 与测试会话 ID。
+4. 禁用该实例后重试，预期拒绝；恢复授权后再次自检。记录 Muse 版本、认证方式、工具发现结果和单次调用时长限制。
+
+**Codex（本地 MCP）**
+
+1. 在 Nyoru 里为 Codex 新建另一个 Agent 实例，同样只读档、只含测试会话。
+2. Codex 配置只写命令与环境变量名，令牌由启动环境注入：
+
+   ```toml
+   [mcp_servers.nyoru]
+   command = "nyoru"
+   args = ["mcp"]
+   env_vars = ["NYORU_HOME", "NYORU_TOKEN"]
+   ```
+
+3. 在真实 Codex 宿主里调用 `whoami` 和 `tasks`，核实实例 ID 与 Muse 不同、测试会话 ID 一致。
+4. 撤销 Codex 实例，核实 Muse 仍能读取；最后清理两个测试授权。记录 Codex 宿主版本、工具发现与超时表现。
+
+**判定**：两边都读到同一测试会话、禁用一方不影响另一方、撤销后拒绝访问，三项齐全才算 A02 通过。结果按[验收单](acceptance.md)格式脱敏记录，不贴令牌和任务内容。
+
 ## 设计目标
 
 | 题号 | 决定 |
