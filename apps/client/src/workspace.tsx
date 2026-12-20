@@ -4,6 +4,7 @@ import { waiting } from "./alerts";
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
+import { Pairing } from "./pairing";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
@@ -12,7 +13,7 @@ import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
 import {
   activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
   dismiss, error, focused, identity, inspector, modal, online, openHost, openLocal, panes, queryResult,
-  refresh, report, selectSession, selected, session, showPanel, sidebar, split, status, streams, tabs, workspace,
+  peer, refresh, report, run, selectSession, selected, session, showPanel, sidebar, split, status, streams, switchDevice, tabs, workspace,
 } from "./session-state";
 
 function TitleBar() {
@@ -22,11 +23,16 @@ function TitleBar() {
     <If when={identity()?.demo}><Text class="mr-2 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
     <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
     <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
-    <Action small quiet label="片段" onPress={() => showPanel("snippets")} />
-    <If when={!!identity()?.local}>
+    <If when={peer()}>
+      <Text class="mx-2 max-w-[150px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{"远端 · " + identity()?.id}</Text>
+      <Action small label="返回本机" disabled={busy()} onPress={() => void run(() => switchDevice())} />
+    </If>
+    <If when={!peer()}><Action small quiet label="片段" onPress={() => showPanel("snippets")} /></If>
+    <If when={!peer() && !!identity()?.local}>
       <Action small quiet id="inbox" label={waiting() ? "收件箱 · " + waiting() : "收件箱"} selected={!!waiting()} onPress={() => showPanel("inbox")} />
       <Action small quiet label="授权" onPress={() => showPanel("access")} />
       <Action small quiet label="活动" onPress={() => showPanel("log")} />
+      <If when={!identity()?.demo}><Action small quiet id="devices" label="设备" onPress={() => showPanel("devices")} /></If>
     </If>
     <View class="flex-1" />
     <If when={!!selected()}>
@@ -58,8 +64,8 @@ function Sidebar() {
   const filter = signal("");
   const hosts = computed(() => workspace().hosts.filter(h => [h.name, hostTarget(h), h.tags].join(" ").toLowerCase().includes(filter().trim().toLowerCase())));
   return <View class="w-56 shrink-0 gap-3 rounded-lg bg-[#1d2039] p-3">
-    <Title text="本地终端" />
-    <LocalButtons />
+    <If when={!peer()}><Title text="本地终端" /><LocalButtons /></If>
+    <If when={peer()}><Title text="对端工作区" /><Note text={identity()?.role === "observe" ? "仅可旁观" : "按对端授予的权限操作"} /></If>
     <Scroll class="min-h-0 flex-1"><View class="gap-2">
       <Text class="mt-2 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
       <Each of={workspace().sessions} key={s => s.session_id}>{s =>
@@ -72,10 +78,10 @@ function Sidebar() {
       <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
       <View class="mt-2 flex-row items-center justify-between">
         <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
-        <View class="flex-row gap-1">
+        <If when={!peer()}><View class="flex-row gap-1">
           <Action label="导入" small quiet onPress={() => showPanel("import")} />
           <Action label="添加" small onPress={() => showPanel("new-host")} />
-        </View>
+        </View></If>
       </View>
       <If when={!!workspace().hosts.length}>
         <Input class={fieldClass} value={filter()} placeholder="搜索名称、地址、标签" onChange={e => filter.set(e.value)} />
@@ -84,9 +90,9 @@ function Sidebar() {
         <View class="flex-row items-center gap-1">
           <View role="button" testID={"host-" + h().id} class="flex-1 cursor-pointer gap-1 rounded-md px-2 py-2 hover:bg-[#282c47]" onPress={() => openHost(h())}>
             <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
-            <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? hostTarget(h()) : "已锁定"}</Text>
+            <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? (peer() ? "对端已授权" : hostTarget(h())) : "已锁定"}</Text>
           </View>
-          <Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} />
+          <If when={!peer()}><Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} /></If>
         </View>}
       </Each>
       <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
@@ -134,9 +140,9 @@ function Toolbar() {
     <If when={!!activeFrame()?.note}><Text class="max-w-[240px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{activeFrame()?.note}</Text></If>
     <View class="flex-1" />
     <If when={activeFrame()?.kind !== "local" && workspace().hosts.some(h => h.id === activeFrame()?.host_id && h.unlocked)}>
-      <Action label="文件" small onPress={() => showPanel("files")} />
+      <If when={!peer()}><Action label="文件" small onPress={() => showPanel("files")} /></If>
       <Action label="记忆" small onPress={() => showPanel("memory")} />
-      <Action label="资源" small onPress={() => showPanel("resources")} />
+      <If when={!peer()}><Action label="资源" small onPress={() => showPanel("resources")} /></If>
     </If>
     <If when={live() && !activeFrame()?.claimed_by && !!target() && (target() === identity()?.id || (identity()?.owner && target() === "owner"))}>
       <Action label="领取任务" small accent disabled={busy()} onPress={() => act("claim")} />
@@ -185,17 +191,17 @@ function Welcome() {
   return <View class="flex-1 items-center justify-center gap-3 rounded-lg bg-[#0d1020] px-8">
     <Image src={logo} class="mb-2 h-20 w-20" />
     <Text class="text-2xl font-semibold text-[#f2f3ff]">选择一个终端</Text>
-    <Note text="打开本地 Shell，或从侧栏接回正在运行的会话。" />
-    <View class="mt-3 flex-row gap-2">
+    <Note text={peer() ? "在侧栏选择已授权的主机或对端会话。" : "打开本地 Shell，或从侧栏接回正在运行的会话。"} />
+    <If when={!peer()}><View class="mt-3 flex-row gap-2">
       <Action label="打开 PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
       <Action label="新建 SSH 连接" onPress={() => showPanel("new-host")} disabled={busy() || !online()} />
-    </View>
+    </View></If>
   </View>;
 }
 
 export function WorkspaceShell() {
   void bootstrap();
-  cleanup(Notifications.on("press", e => { if (!modal() && e.id === "nyoru-inbox") showPanel("inbox"); }));
+  cleanup(Notifications.on("press", e => { if (!peer() && !modal() && e.id === "nyoru-inbox") showPanel("inbox"); }));
   const timer = setInterval(() => {
     if (!identity() || !online()) void bootstrap();
     else if (!busy()) void refresh().catch(cause => { online.set(false); report(cause); });
@@ -236,9 +242,10 @@ export function WorkspaceShell() {
     <View desktop={{ windowDrag: true }} class="h-8 shrink-0 flex-row items-center gap-3 px-4">
       <View class={online() ? "h-2 w-2 rounded-full bg-[#85e5cb]" : "h-2 w-2 rounded-full bg-[#f1cf87]"} />
       <Text class="text-xs text-[#bbc2db]">{status()}</Text>
-      <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : "本机工作区"}</Text>
+      <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : peer() ? "对端工作区" : "本机工作区"}</Text>
       <Text class="text-xs text-[#939bb8]">关闭窗口后，后台会话继续运行</Text>
     </View>
+    <If when={modal() === "devices"}><Pairing /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>

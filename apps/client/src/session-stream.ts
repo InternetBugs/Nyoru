@@ -39,8 +39,10 @@ export class SessionStream {
   private minimumEpoch = 0;
   private blocked = false;
 
-  constructor(readonly id: string, private rpc: Rpc, private update: (info: SessionSummary) => void) {
-    this.unknown.set(unconfirmed.get(id));
+  private readonly receiptKey: string;
+  constructor(readonly id: string, private rpc: Rpc, private update: (info: SessionSummary) => void, scope = "local") {
+    this.receiptKey = scope + "/" + id;
+    this.unknown.set(unconfirmed.get(this.receiptKey));
   }
 
   start() {
@@ -89,7 +91,7 @@ export class SessionStream {
   private remember(cause: unknown, epoch: number) {
     if (!(cause instanceof RpcError) || cause.code !== "RESULT_UNKNOWN") return;
     const lost = { id: cause.requestId ?? "", epoch };
-    unconfirmed.set(this.id, lost);
+    unconfirmed.set(this.receiptKey, lost);
     this.unknown.set(lost);
   }
 
@@ -100,9 +102,9 @@ export class SessionStream {
     try {
       status = (await this.rpc<{ status: string }>("operation", { id: lost.id })).status;
     } catch (cause) { status = describeError(cause); }
-    if (unconfirmed.get(this.id) !== lost) return;
+    if (unconfirmed.get(this.receiptKey) !== lost) return;
     const result = { ...lost, status };
-    unconfirmed.set(this.id, result);
+    unconfirmed.set(this.receiptKey, result);
     this.unknown.set(result);
   }
 
@@ -136,9 +138,9 @@ export class SessionStream {
       batch(() => {
         if (prev && (next.epoch !== prev.epoch || next.controller !== prev.controller ||
             next.can_write !== prev.can_write || next.status !== prev.status || next.private !== prev.private)) this.invalidate();
-        const lost = unconfirmed.get(this.id);
-        if (lost && next.epoch > lost.epoch && next.can_write) unconfirmed.delete(this.id);
-        this.unknown.set(unconfirmed.get(this.id));
+        const lost = unconfirmed.get(this.receiptKey);
+        if (lost && next.epoch > lost.epoch && next.can_write) unconfirmed.delete(this.receiptKey);
+        this.unknown.set(unconfirmed.get(this.receiptKey));
         this.gap.set(this.gap() || next.gap);
         this.frame.set(next);
         this.ready.set(true);

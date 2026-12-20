@@ -1,5 +1,5 @@
 import { Notifications, Storage, signal } from "nsh";
-import { call } from "./client";
+import { localCall } from "./client";
 import type { Identity, SessionSummary } from "./model";
 
 export type Approval = { request_id: string; agent: string; op: string; request: Record<string, unknown>;
@@ -32,7 +32,7 @@ export async function pollInbox(sessions: SessionSummary[], user: Identity) {
   if (checking || !user.local || !user.owner) return;
   checking = true;
   try {
-    const result = await call<{ items: Approval[] }>("approval_list");
+    const result = await localCall<{ items: Approval[] }>("approval_list");
     const keys = new Set([
       ...sessions.filter(s => incoming(s, user)).map(s => s.session_id + "/" + s.epoch),
       ...(result.items ?? []).map(item => item.request_id),

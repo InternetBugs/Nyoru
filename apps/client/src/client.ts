@@ -99,5 +99,32 @@ export let client = new NyoruClient();
 export function useTransport(transport: Pick<typeof Nyoru, "start" | "rpc">) {
   client = new NyoruClient(transport);
 }
-export const call: Rpc = (op, args) => client.call(op, args);
+export type Transport = { addr: string } | { relay_addr: string; relay_route: string; relay_token: string };
+const peerOperations = new Set(["whoami", "status", "hosts", "sessions", "tasks", "operation", "open", "session",
+  "memory", "remember", "observe", "input", "resize", "heartbeat", "close", "claim", "accept", "handoff"]);
+export function peerRpc(target: Transport): Rpc {
+  return async <T>(op: string, args: RpcArgs = {}) => {
+    // The local viewer is not an identity on the peer. The receiving Worker
+    // uses the credential explicitly bound to its listener instead.
+    if (!peerOperations.has(op) || ["viewer", "token", "agent_token", "worker_token", "web", "auth"].some(k => k in args)) {
+      throw new RpcError("FORBIDDEN", "对端不支持此操作");
+    }
+    const requestId = readOperations.has(op) ? undefined : crypto.randomUUID();
+    const request = { ...args, op, request_id: requestId };
+    try {
+      const reply = await client.call<Reply<T>>("peer_rpc", { ...target, request });
+      if (!reply || typeof reply.ok !== "boolean" || (reply.ok ? !("data" in reply) : !reply.code)) throw new Error("对端响应无效");
+      if (!reply.ok) throw new RpcError(reply.code, reply.message, requestId);
+      return reply.data;
+    } catch (e) {
+      if (e instanceof RpcError && !["RESULT_UNKNOWN", "PEER_TIMEOUT", "PEER_FAILED", "OFFLINE"].includes(e.code)) throw e;
+      throw new RpcError(requestId ? "RESULT_UNKNOWN" : "OFFLINE", "对端响应中断", requestId);
+    }
+  };
+}
+export const localCall: Rpc = (op, args) => client.call(op, args);
+let route = localCall;
+export function currentRoute() { return route; }
+export function setRoute(rpc: Rpc) { route = rpc; }
+export const call: Rpc = (op, args) => route(op, args);
 

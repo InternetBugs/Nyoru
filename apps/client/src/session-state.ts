@@ -1,5 +1,5 @@
 import { Storage, batch, computed, signal } from "nsh";
-import { call, client, describeError, RpcError } from "./client";
+import { call, client, currentRoute, describeError, localCall, setRoute, RpcError, type Rpc } from "./client";
 import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
@@ -15,6 +15,7 @@ export const focused = signal(false);
 export const busy = signal(false);
 export const error = signal("");
 export const online = signal(false);
+export const peer = signal(false);
 export const modal = signal("");
 export const panelHost = signal("");
 export const streams = signal<SessionStream[]>([]);
@@ -28,6 +29,8 @@ export const status = computed(() => {
   return activeFrame()?.status === "ended" ? "会话已结束" : "实时观察";
 });
 let storageKey = "";
+let deviceScope = "local";
+let savedLayout: { tabs: string[]; panes: string[]; selected: string | null; key: string } | undefined;
 let revision = 0;
 let refreshing: Promise<void> | undefined;
 let lostRequest: string | undefined;
@@ -47,10 +50,12 @@ export function report(cause: unknown) {
 
 export async function queryResult() {
   if (!lostRequest) return;
+  const request = lostRequest;
   try {
-    const result = await call<{ op: string; status: string }>("operation", { id: lostRequest });
+    const result = await call<{ op: string; status: string }>("operation", { id: request });
+    if (request !== lostRequest) return;
     error.set(result.op + " · " + (result.status === "RECORDED" ? "后台已记录" : result.status));
-  } catch (cause) { report(cause); }
+  } catch (cause) { if (request === lostRequest) report(cause); }
 }
 
 export function clearError() {
@@ -75,7 +80,7 @@ function layout(ids: string[], visible: string[], active: string | null) {
   if (next !== selected()) activeStream()?.invalidate();
   const old = streams();
   for (const stream of old) if (!shown.includes(stream.id)) stream.stop();
-  const live = shown.map(id => old.find(stream => stream.id === id) ?? new SessionStream(id, call, updateSession));
+  const live = shown.map(id => old.find(stream => stream.id === id) ?? new SessionStream(id, currentRoute(), updateSession, deviceScope));
   batch(() => {
     tabs.set(allowed);
     panes.set(shown);
@@ -106,7 +111,7 @@ export function split() {
 }
 
 export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
-  if (busy()) return;
+  if (busy() || (peer() && !["handoff", "disconnect", "memory"].includes(name))) return;
   if (!canQuery()) clearError();
   for (const stream of streams()) stream.invalidate();
   panelHost.set(host);
@@ -118,7 +123,9 @@ export function dismiss() { modal.set(""); if (!canQuery()) clearError(); }
 async function loadList() {
   const ticket = revision;
   // prepare filters by SSH host. The independent sessions list also includes local PTYs.
-  const [hosts, sessions] = await Promise.all([call<HostSummary[]>("hosts"), call<SessionSummary[]>("sessions")]);
+  const rpc = currentRoute();
+  const [hosts, sessions] = await Promise.all([rpc<HostSummary[]>("hosts"), rpc<SessionSummary[]>("sessions")])
+    .catch(cause => { if (ticket === revision) throw cause; return [[], []] as [HostSummary[], SessionSummary[]]; });
   if (ticket !== revision) return;
   const fresh = sessions.map(item => {
     const prior = session(item.session_id);
@@ -129,7 +136,7 @@ async function loadList() {
   workspace.set({ hosts, sessions: fresh });
   if (tabs().some(id => !session(id))) layout(tabs(), panes(), selected());
   online.set(true);
-  if (identity()?.local) void pollInbox(fresh, identity()!).catch(report);
+  if (!peer() && identity()?.local) void pollInbox(fresh, identity()!).catch(cause => { if (!peer()) report(cause); });
 }
 
 export async function refresh() {
@@ -151,7 +158,7 @@ export async function bootstrap() {
     const home = await client.start();
     identity.set(await call<Identity>("whoami"));
     await refresh();
-    if (storageKey) return;
+    if (peer() || storageKey) return;
     storageKey = "layout.v1." + home;
     await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);
@@ -162,6 +169,34 @@ export async function bootstrap() {
       } catch { /* A malformed layout never starts a command or a connection. */ }
     }
   });
+}
+
+export async function switchDevice(remote?: Rpc, device?: string) {
+  if (!!remote === peer()) return;
+  const rpc = remote ?? localCall;
+  const me = await rpc<Identity>("whoami");
+  if (remote && (!device || !me.id || me.owner !== false || me.local !== false)) throw new Error("无法确认对端受限身份。");
+  const hosts = await rpc<HostSummary[]>("hosts");
+  const sessions = await rpc<SessionSummary[]>("sessions");
+  revision++;
+  if (remote) savedLayout = { tabs: tabs(), panes: panes(), selected: selected(), key: storageKey };
+  storageKey = "";
+  layout([], [], null);
+  clearError();
+  setRoute(rpc);
+  deviceScope = remote ? device + "/" + me.id : "local";
+  batch(() => {
+    peer.set(!!remote);
+    identity.set(me);
+    workspace.set({ hosts, sessions });
+    online.set(true);
+    dismiss();
+  });
+  if (!remote && savedLayout) {
+    storageKey = savedLayout.key;
+    layout(savedLayout.tabs, savedLayout.panes, savedLayout.selected);
+    savedLayout = undefined;
+  }
 }
 
 export async function openTerminal(op: "open" | "local_open" | "branch", args: Record<string, unknown>) {
@@ -175,11 +210,17 @@ export async function openTerminal(op: "open" | "local_open" | "branch", args: R
 export function openHost(host: HostSummary, force = false) {
   const recent = workspace().sessions.find(s => s.host_id === host.id && s.status === "live" && (s.can_write || s.private));
   if (!force && recent) { dismiss(); selectSession(recent.session_id); return; }
-  if (!host.unlocked) { showPanel("unlock", host.id); return; }
+  if (peer() && identity()?.role === "observe") { report(new Error("此身份仅允许旁观。")); return; }
+  if (!host.unlocked) {
+    if (peer()) report(new Error("请先在执行设备上解锁凭据。"));
+    else showPanel("unlock", host.id);
+    return;
+  }
   void run(() => openTerminal("open", { host_id: host.id }));
 }
 
 export function openLocal(shell: string) {
+  if (peer()) return;
   void run(() => openTerminal("local_open", { shell }));
 }
 
