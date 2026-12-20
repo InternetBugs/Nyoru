@@ -24,6 +24,14 @@ fn only_explicit_local_or_private_addresses() {
     }
 }
 
+#[test]
+fn relay_ticket_rejects_invalid_route_and_empty_token() {
+    let address = "127.0.0.1:4000".parse().unwrap();
+    assert!(RelayTicket::new(address, "route with spaces", b"token").is_err());
+    assert!(RelayTicket::new(address, "route", b"").is_err());
+    assert!(RelayTicket::new(address, "route", b"token").is_ok());
+}
+
 async fn setup() -> Result<(Node, Node, Listener, Update)> {
     let a = Node::new("lab")?;
     let b = Node::new("lab")?;
@@ -108,5 +116,55 @@ async fn truncated_credential_does_not_consume_version() -> Result<()> {
     let (sent, received) = tokio::join!(a.send(addr, &update), b.receive(&listener));
     sent?;
     assert_eq!(received?.version, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_relay_connects_when_direct_path_is_unavailable() -> Result<()> {
+    let (a, b, _listener, update) = setup().await?;
+    let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap(), b"relay-test-token").await?;
+    let relay_addr = relay.local_addr()?;
+    let relay_task = tokio::spawn(relay.run());
+    let ticket = RelayTicket::new(relay_addr, "lab-route", b"relay-test-token")?;
+
+    let direct = a.send("127.0.0.1:1".parse().unwrap(), &update).await;
+    assert!(matches!(direct, Err(Error::Transport | Error::Timeout)));
+    let (sent, received) = tokio::join!(
+        a.send_via_relay(&ticket, &update),
+        b.receive_via_relay(&ticket)
+    );
+    sent?;
+    assert_eq!(received?.metadata, vec![1]);
+    relay_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_rpc_keeps_the_end_to_end_protocol() -> Result<()> {
+    let a = Node::new("lab")?;
+    let b = Node::new("lab")?;
+    a.pair_rpc(b.anchor())?;
+    b.pair_rpc(a.anchor())?;
+    let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap(), b"rpc-relay-token").await?;
+    let ticket = RelayTicket::new(
+        relay.local_addr()?,
+        "rpc-route",
+        b"rpc-relay-token",
+    )?;
+    let relay_task = tokio::spawn(relay.run());
+    let request = b"{\"method\":\"observe\"}";
+    let (reply, served) = tokio::join!(
+        a.rpc_via_relay(&ticket, request),
+        b.serve_rpc_via_relay(&ticket, |bytes| async move {
+            if bytes == request {
+                Ok(b"{\"ok\":true}".to_vec())
+            } else {
+                Err(Error::Denied)
+            }
+        })
+    );
+    served?;
+    assert_eq!(reply?, b"{\"ok\":true}");
+    relay_task.abort();
     Ok(())
 }

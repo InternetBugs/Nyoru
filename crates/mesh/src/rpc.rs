@@ -91,6 +91,42 @@ impl Node {
         }
     }
 
+    pub async fn rpc_via_relay(&self, ticket: &crate::RelayTicket, bytes: &[u8]) -> Result<Vec<u8>> {
+        let peer = self.rpc_peer()?;
+        if !(1..=MAX_RPC_REQUEST).contains(&bytes.len()) {
+            return Err(Error::Invalid);
+        }
+        let mut revoked = self.revoked.subscribe();
+        let mut started = false;
+        let call = async {
+            let mut seq = peer.sent.lock().await;
+            self.ensure_active()?;
+            let tcp = crate::relay::connect(ticket).await?;
+            let mut socket = peer.tls.connect_stream(tcp).await?;
+            *seq = seq.checked_add(1).ok_or(Error::Invalid)?;
+            offer(&mut socket, &self.workspace, *seq, bytes.len()).await?;
+            self.ensure_active()?;
+            started = true;
+            socket.write_all(bytes).await?;
+            socket.flush().await?;
+            let len = socket.read_u32().await? as usize;
+            if !(1..=MAX_RPC_RESPONSE).contains(&len) {
+                return Err(Error::Protocol);
+            }
+            read_body(&mut socket, len).await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => Err(Error::Revoked),
+            result = timeout(DEADLINE, call) => result.unwrap_or(Err(Error::Timeout)),
+        };
+        if started && result.is_err() {
+            Err(Error::Unknown)
+        } else {
+            result
+        }
+    }
+
     /// Accept one call. Validate application permissions inside the handler.
     /// Revocation drops the handler future but cannot undo already dispatched work.
     pub async fn serve_rpc<F, Fut>(&self, listener: &Listener, handler: F) -> Result<()>
@@ -101,51 +137,85 @@ impl Node {
         let peer = self.rpc_peer()?;
         let mut revoked = self.revoked.subscribe();
         let serve = async {
-            let mut last = peer.received.lock().await;
             let (tcp, addr) = listener.0.accept().await?;
             check_address(addr)?;
-            timeout(DEADLINE, async {
-                let mut socket = peer.tls.accept(tcp).await?;
-                let workspace_len = socket.read_u8().await? as usize;
-                let mut workspace = [0; 128];
-                if workspace_len > workspace.len() {
-                    return Err(Error::Protocol);
-                }
-                socket.read_exact(&mut workspace[..workspace_len]).await?;
-                let seq = socket.read_u64().await?;
-                let len = socket.read_u32().await? as usize;
-                let check = if &workspace[..workspace_len] != self.workspace.as_bytes() {
-                    Err(Error::Denied)
-                } else if seq <= *last {
-                    Err(Error::Replay)
-                } else if !(1..=MAX_RPC_REQUEST).contains(&len) {
-                    Err(Error::Protocol)
-                } else {
-                    self.ensure_active()
-                };
-                wire::respond(&mut socket, check).await?;
-                let request = read_body(&mut socket, len).await?;
-                self.ensure_active()?;
-                // Consume before dispatch, including on handler failure or cancellation.
-                *last = seq;
-                let reply = Zeroizing::new(handler(request).await?);
-                self.ensure_active()?;
-                if !(1..=MAX_RPC_RESPONSE).contains(&reply.len()) {
-                    return Err(Error::Invalid);
-                }
-                socket.write_u32(reply.len() as u32).await?;
-                socket.write_all(&reply).await?;
-                socket.flush().await?;
-                Ok(())
-            })
-            .await
-            .map_err(|_| Error::Timeout)?
+            self.serve_rpc_socket(peer, tcp, handler).await
         };
         tokio::select! {
             biased;
             _ = revoked.wait_for(|v| *v) => Err(Error::Revoked),
             result = serve => result,
         }
+    }
+
+    pub async fn serve_rpc_via_relay<F, Fut>(
+        &self,
+        ticket: &crate::RelayTicket,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<Vec<u8>>>,
+    {
+        let peer = self.rpc_peer()?;
+        let mut revoked = self.revoked.subscribe();
+        let serve = async {
+            let tcp = crate::relay::connect(ticket).await?;
+            self.serve_rpc_socket(peer, tcp, handler).await
+        };
+        tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => Err(Error::Revoked),
+            result = serve => result,
+        }
+    }
+
+    async fn serve_rpc_socket<F, Fut>(
+        &self,
+        peer: &RpcPeer,
+        tcp: tokio::net::TcpStream,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<Vec<u8>>>,
+    {
+        let mut last = peer.received.lock().await;
+        timeout(DEADLINE, async {
+            let mut socket = peer.tls.accept(tcp).await?;
+            let workspace_len = socket.read_u8().await? as usize;
+            let mut workspace = [0; 128];
+            if workspace_len > workspace.len() {
+                return Err(Error::Protocol);
+            }
+            socket.read_exact(&mut workspace[..workspace_len]).await?;
+            let seq = socket.read_u64().await?;
+            let len = socket.read_u32().await? as usize;
+            let check = if &workspace[..workspace_len] != self.workspace.as_bytes() {
+                Err(Error::Denied)
+            } else if seq <= *last {
+                Err(Error::Replay)
+            } else if !(1..=MAX_RPC_REQUEST).contains(&len) {
+                Err(Error::Protocol)
+            } else {
+                self.ensure_active()
+            };
+            wire::respond(&mut socket, check).await?;
+            let request = read_body(&mut socket, len).await?;
+            self.ensure_active()?;
+            *last = seq;
+            let reply = Zeroizing::new(handler(request).await?);
+            self.ensure_active()?;
+            if !(1..=MAX_RPC_RESPONSE).contains(&reply.len()) {
+                return Err(Error::Invalid);
+            }
+            socket.write_u32(reply.len() as u32).await?;
+            socket.write_all(&reply).await?;
+            socket.flush().await?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
     }
 }
 

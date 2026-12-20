@@ -7,11 +7,11 @@
 | `peer_init` | `workspace`，双方一致的 ID | 本端状态，含 `invite` 公开证书包 |
 | `peer_info` | 无 | 本端状态，含 `paired`、`invite`、`host_id`、`credential`、`sync_addr`、`rpc_addr`、`last_sync` |
 | `peer_pair` | 对方的 `invite` 对象、`host_id`、`credential` 布尔值，默认 false | 本端状态 |
-| `peer_listen` | `kind` 为 `sync` 或 `rpc`，`bind` 为具体 IP 和端口。RPC 另需本机 `agent_token` | `kind` 和实际 `addr` |
-| `peer_send` | `addr`、`host_id`、正整数 `version`、`credential` 布尔值，默认 false | `host_id`、`version`、`credential` |
-| `peer_rpc` | `addr`、`request` 对象 | 完整远端响应，检查 `data.ok` 和 `data.data` |
+| `peer_listen` | 直连使用 `kind` 为 `sync` 或 `rpc`、`bind` 为具体 IP 和端口。中继使用 `relay_addr`、`relay_route`、`relay_token`。RPC 另需本机 `agent_token` | `kind`、`transport` 和实际 `addr` |
+| `peer_send` | 直连使用 `addr`。中继使用 `relay_addr`、`relay_route`、`relay_token`。两者都要有 `host_id`、正整数 `version` 和可选 `credential` | `host_id`、`version`、`credential` |
+| `peer_rpc` | 直连使用 `addr`，中继使用同一组 relay 字段，另需 `request` 对象 | 完整远端响应，检查 `data.ok` 和 `data.data` |
 | `peer_revoke` | 无 | `revoked: true`，停止本端两个通道 |
-| `peer_exclusive` | 已配对的 `host_id` 和对端 RPC 的 `addr` | 对端确认后返回 `holder: "local"` |
+| `peer_exclusive` | 已配对的 `host_id`，直连传对端 RPC 的 `addr`，中继传同一组 relay 字段 | 对端确认后返回 `holder: "local"` |
 
 独占申请只在当前配对中有效。`peer_info` 的 `exclusive_pending` 表示正在等待确认，此时没有取得独占。双方同时等待时，已验证的设备 ID 字典序较小者优先，另一方收到 `EXCLUSIVE_HELD`。已确认的持有者优先于后来的申请。撤销配对会清除本端状态。这里裁决的是申请，普通 SSH 操作仍沿用原有授权和会话控制规则。
 
@@ -22,3 +22,9 @@
 3. L 本机用 `grant` 创建只授权该主机的 `observe` 或 `operate` Agent。L 调用 `peer_listen`，传 `kind:"rpc"`、`bind` 和此 Agent 的 `agent_token`。令牌仅交给 L，不能使用 owner 或 `web_login` 令牌。
 4. W 调用 `peer_rpc`，传 RPC 端口的 `addr` 和 `request:{"op":"whoami"}`。打开会话使用 `request:{"op":"open","host_id":"H","request_id":"open-1"}`。写操作的内层请求也要有独立的业务请求 ID。出现 `RESULT_UNKNOWN` 后查原操作状态，禁止自动重发。
 5. 双方分别 `peer_revoke`。跨机部署只绑定明确的私网或 VPN 接口，防火墙仅放行对端。本机测试用回环和动态端口。
+
+## 显式中继路径
+
+`nyoru-mesh` 提供 `RelayServer` 和 `RelayTicket`。RelayServer 只读取路由名和共享票据，配对两条 TCP 字节流并透传。设备之间仍使用原有双向 TLS，主机资料、凭据和 Agent RPC 明文不会在中继端出现。当前 Worker API 允许在 `peer_listen`、`peer_send`、`peer_rpc` 和 `peer_exclusive` 传同一组 relay 字段。
+
+直连失败后由调用方明确改用中继。库不会在结果未知时自动从直连切换到中继，也不会自动重发写操作。仓库内只验证了本机回环 RelayServer 的加密字节转发。公网部署、NAT 穿透、服务发现、中继容量与跨异构网络验收仍待真实环境验证。

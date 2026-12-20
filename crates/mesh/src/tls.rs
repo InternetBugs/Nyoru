@@ -106,6 +106,10 @@ impl MutualTls {
 
     pub async fn connect(&self, addr: SocketAddr) -> Result<client::TlsStream<TcpStream>> {
         let tcp = TcpStream::connect(addr).await?;
+        self.connect_stream(tcp).await
+    }
+
+    pub async fn connect_stream(&self, tcp: TcpStream) -> Result<client::TlsStream<TcpStream>> {
         let name = ServerName::try_from(NAME).map_err(|_| Error::Identity)?;
         let socket = self
             .connector

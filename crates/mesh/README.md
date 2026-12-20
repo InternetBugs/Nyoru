@@ -39,6 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 等待入站连接不限时，建立连接后限时 10 秒。确认仅代表内存接收，未落库。发送中断且可能已投递时返回 `Error::Unknown`，禁止自动重发。持久化时应由 Daemon 再核对授权与版本。
 - `revoke()` 立即停用本端配对，唤醒等候的收发任务。停止监听还要释放 `Listener`。已交出的字节无法追回。重启生成新身份，必须重新人工配对。持久授权、离线冲突处理和凭据轮换由上层负责。
 
+## 显式字节中继
+
+当两个设备没有可用的直连地址时，可以在部署侧运行 `RelayServer`，两端各创建同一组 `RelayTicket`，再调用 `send_via_relay`、`receive_via_relay` 或相应的 RPC relay 方法。RelayServer 只验证路由票据并配对两条 TCP 流，随后透传字节。双端仍执行原有的 TLS 证书固定和工作区校验，中继不会解析主机、凭据或业务请求。
+
+中继路径由调用方明确选择。直连失败后可以根据错误状态显式走中继，`Unknown` 结果不得切换路径重发。仓库单测使用回环 RelayServer，只证明库内闭环，不能证明公网部署、NAT 穿透或异构网络质量。
+
 ## 独立的受限 RPC
 
 另建一对 `Node` 和一个专用 `Listener`。两端独立核对公共证书后各调用一次 `pair_rpc(&[u8]) -> Result<()>`。RPC 使用 `nyoru-rpc/1` 和双向 TLS 1.3，和同步配对互斥。下面的 handler 只接受一个固定测试请求。

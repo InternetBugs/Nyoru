@@ -2,10 +2,12 @@
 #![forbid(unsafe_code)]
 
 mod rpc;
+mod relay;
 mod tls;
 mod wire;
 
 pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE};
+pub use relay::{RelayServer, RelayTicket};
 
 #[cfg(test)]
 mod tests;
@@ -18,7 +20,7 @@ use std::{
 };
 
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::watch,
     time::{Instant, timeout, timeout_at},
 };
@@ -262,9 +264,43 @@ impl Node {
         }
     }
 
+    /// Send through a configured relay. Direct and relay paths are separate
+    /// calls so a caller can decide explicitly after a direct path fails. A
+    /// direct failure before dispatch remains safe to inspect and retry by
+    /// path, while an Unknown result is never retried here.
+    pub async fn send_via_relay(&self, ticket: &RelayTicket, update: &Update) -> Result<()> {
+        let peer = self.peer()?;
+        let header = wire::Header::new(&self.workspace, update);
+        header.validate(&self.workspace, &peer.scopes)?;
+        let mut revoked = self.revoked.subscribe();
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let propose = async {
+            let tcp = relay::connect(ticket).await?;
+            let mut socket = peer.tls.connect_stream(tcp).await?;
+            header.propose(&mut socket).await?;
+            Ok::<_, Error>(socket)
+        };
+        let mut socket = tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => return Err(Error::Revoked),
+            result = timeout_at(deadline, propose) => result.map_err(|_| Error::Timeout)??,
+        };
+        self.ensure_active()?;
+        tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => Err(Error::Unknown),
+            result = timeout_at(deadline, wire::send_payload(&mut socket, update)) => result.unwrap_or(Err(Error::Unknown)),
+        }
+    }
+
     /// Accept one connection. The idle wait is cancellable and has no deadline.
     pub async fn receive(&self, listener: &Listener) -> Result<Update> {
         self.receive_with(listener, |update| async { Ok(update) })
+            .await
+    }
+
+    pub async fn receive_via_relay(&self, ticket: &RelayTicket) -> Result<Update> {
+        self.receive_via_relay_with(ticket, |update| async { Ok(update) })
             .await
     }
 
@@ -281,18 +317,7 @@ impl Node {
         let transfer = async {
             let (tcp, addr) = listener.0.accept().await?;
             check_address(addr)?;
-            timeout(IO_TIMEOUT, async {
-                let mut socket = peer.tls.accept(tcp).await?;
-                let header = wire::Header::read(&mut socket).await?;
-                let check = header
-                    .validate(&self.workspace, &peer.scopes)
-                    .and_then(|_| self.check_version(&header.host_id, header.version, false));
-                wire::respond(&mut socket, check).await?;
-                let update = header.read_payload(&mut socket).await?;
-                Ok::<_, Error>((socket, update))
-            })
-            .await
-            .map_err(|_| Error::Timeout)?
+            self.receive_connection(peer, tcp).await
         };
         let (mut socket, update) = tokio::select! {
             biased;
@@ -309,6 +334,54 @@ impl Node {
         let status = result.as_ref().map(|_| ()).map_err(|err| *err);
         let _ = timeout(Duration::from_secs(1), wire::respond(&mut socket, status)).await;
         result
+    }
+
+    pub async fn receive_via_relay_with<T, F, Fut>(
+        &self,
+        ticket: &RelayTicket,
+        apply: F,
+    ) -> Result<T>
+    where
+        F: FnOnce(Update) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let peer = self.peer()?;
+        let mut revoked = self.revoked.subscribe();
+        let transfer = async {
+            let tcp = relay::connect(ticket).await?;
+            self.receive_connection(peer, tcp).await
+        };
+        let (mut socket, update) = tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => return Err(Error::Revoked),
+            result = transfer => result?,
+        };
+        let result = match self.check_version(&update.host_id, update.version, true) {
+            Ok(()) => apply(update).await,
+            Err(error) => Err(error),
+        };
+        let status = result.as_ref().map(|_| ()).map_err(|err| *err);
+        let _ = timeout(Duration::from_secs(1), wire::respond(&mut socket, status)).await;
+        result
+    }
+
+    async fn receive_connection(
+        &self,
+        peer: &Peer,
+        tcp: TcpStream,
+    ) -> Result<(tokio_rustls::server::TlsStream<TcpStream>, Update)> {
+        timeout(IO_TIMEOUT, async {
+            let mut socket = peer.tls.accept(tcp).await?;
+            let header = wire::Header::read(&mut socket).await?;
+            let check = header
+                .validate(&self.workspace, &peer.scopes)
+                .and_then(|_| self.check_version(&header.host_id, header.version, false));
+            wire::respond(&mut socket, check).await?;
+            let update = header.read_payload(&mut socket).await?;
+            Ok::<_, Error>((socket, update))
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
     }
 
     fn check_version(&self, id: &str, version: u64, commit: bool) -> Result<()> {

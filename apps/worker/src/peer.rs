@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nyoru_mesh::{Error as MeshError, Listener, Node, Scope, Update};
+use nyoru_mesh::{Error as MeshError, Listener, Node, RelayTicket, Scope, Update};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -175,6 +175,21 @@ fn address(req: &Value, field: &str) -> Result<SocketAddr> {
     Ok(addr)
 }
 
+fn relay_ticket(req: &Value) -> Result<Option<RelayTicket>> {
+    let fields = ["relay_addr", "relay_route", "relay_token"];
+    let present = fields.iter().filter(|field| req.get(*field).is_some()).count();
+    if present == 0 {
+        return Ok(None);
+    }
+    ensure!(present == fields.len(), "INVALID_ARGUMENT");
+    let addr: SocketAddr = text_field(req, "relay_addr", 80)?.parse().map_err(|_| invalid())?;
+    let route = text_field(req, "relay_route", 128)?;
+    let token = text_field(req, "relay_token", 256)?;
+    Ok(Some(
+        RelayTicket::new(addr, route, token.as_bytes()).map_err(mesh_error)?,
+    ))
+}
+
 fn mesh_error(error: MeshError) -> anyhow::Error {
     anyhow!(match error {
         MeshError::Unknown => "RESULT_UNKNOWN",
@@ -237,11 +252,15 @@ pub async fn handle(
         "peer_exclusive" => exclusive(state, req).await,
         "peer_listen" => listen(state, req, clock).await,
         "peer_rpc" => {
-            let addr = address(req, "addr")?;
+            let relay = relay_ticket(req)?;
+            let addr = relay.is_none().then(|| address(req, "addr")).transpose()?;
             let node = state.lock().await.peers.paired()?.rpc.clone();
             ensure!(req["request"].is_object(), "INVALID_ARGUMENT");
             let request = Zeroizing::new(serde_json::to_vec(&req["request"])?);
-            let reply = Zeroizing::new(node.rpc(addr, &request).await.map_err(mesh_error)?);
+            let reply = Zeroizing::new(match relay.as_ref() {
+                Some(ticket) => node.rpc_via_relay(ticket, &request).await,
+                None => node.rpc(addr.expect("direct address is present"), &request).await,
+            }.map_err(mesh_error)?);
             serde_json::from_slice(&reply).map_err(|_| anyhow!("RESULT_UNKNOWN"))
         }
         _ => bail!("UNKNOWN_OPERATION"),
@@ -250,7 +269,8 @@ pub async fn handle(
 
 async fn send(state: &Shared, req: &Value) -> Result<Value> {
     let id = as_id(&req["host_id"])?;
-    let addr = address(req, "addr")?;
+    let relay = relay_ticket(req)?;
+    let addr = relay.is_none().then(|| address(req, "addr")).transpose()?;
     let version = req["version"]
         .as_u64()
         .filter(|v| *v > 0)
@@ -276,6 +296,7 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
         // Direct selection keeps the existing behavior; sealed vault entries
         // are local to this device and only travel re-sealed.
         host.protected = false;
+        host.keychain = false;
         let key = if credential {
             Some(
                 w.catalog
@@ -306,7 +327,11 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
             update
         }
     };
-    node.send(addr, &update).await.map_err(mesh_error)?;
+    match relay.as_ref() {
+        Some(ticket) => node.send_via_relay(ticket, &update).await,
+        None => node.send(addr.expect("direct address is present"), &update).await,
+    }
+    .map_err(mesh_error)?;
     let mut result = json!({"host_id":id,"version":version,"credential":credential});
     if sealed {
         result["sealed"] = json!(true);
@@ -319,7 +344,8 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
 // begin; the current holder is unaffected by coordinator availability.
 async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
     let id = as_id(&req["host_id"])?;
-    let addr = address(req, "addr")?;
+    let relay = relay_ticket(req)?;
+    let addr = relay.is_none().then(|| address(req, "addr")).transpose()?;
     let node = {
         let mut w = state.lock().await;
         let link = w.peers.link.as_mut().filter(|l| l.host_id.is_some())
@@ -333,7 +359,7 @@ async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
         link.rpc.clone()
     };
     // 等待网络时不持锁。回包只能完成原配对中尚未让给对端的这次申请。
-    let result = request_exclusive(&node, addr, id).await;
+    let result = request_exclusive(&node, addr, relay.as_ref(), id).await;
     let mut w = state.lock().await;
     let link = w.peers.link.as_mut()
         .filter(|l| l.host_id.as_deref() == Some(id) && Arc::ptr_eq(&l.rpc, &node))
@@ -344,10 +370,18 @@ async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
     Ok(json!({"host_id": id, "holder": "local"}))
 }
 
-async fn request_exclusive(node: &Node, addr: SocketAddr, id: &str) -> Result<()> {
+async fn request_exclusive(
+    node: &Node,
+    addr: Option<SocketAddr>,
+    relay: Option<&RelayTicket>,
+    id: &str,
+) -> Result<()> {
     let request =
         Zeroizing::new(serde_json::to_vec(&json!({"op":"exclusive_grant","host_id":id}))?);
-    let reply: Value = match node.rpc(addr, &request).await {
+    let reply: Value = match match relay {
+        Some(ticket) => node.rpc_via_relay(ticket, &request).await,
+        None => node.rpc(addr.expect("direct address is present"), &request).await,
+    } {
         Ok(reply) => serde_json::from_slice(&Zeroizing::new(reply))
             .map_err(|_| anyhow!("RESULT_UNKNOWN"))?,
         // The grant may have reached the coordinator: never silently retry.
@@ -379,6 +413,7 @@ async fn listen(state: &Shared, req: &Value, clock: Instant) -> Result<Value> {
         "sync" if req.get("agent_token").is_none() => None,
         _ => return Err(invalid()),
     };
+    let relay = relay_ticket(req)?;
     let node = {
         let w = state.lock().await;
         let link = w.peers.paired()?;
@@ -389,6 +424,29 @@ async fn listen(state: &Shared, req: &Value, clock: Instant) -> Result<Value> {
             link.sync.clone()
         }
     };
+    if let Some(ticket) = relay {
+        let addr = ticket.address();
+        let weak = Arc::downgrade(state);
+        let mut w = state.lock().await;
+        let link = w
+            .peers
+            .link
+            .as_mut()
+            .ok_or_else(|| anyhow!("PEER_UNPAIRED"))?;
+        if let Some(token) = token {
+            ensure!(Arc::ptr_eq(&link.rpc, &node), "PEER_UNPAIRED");
+            ensure!(link.rpc_addr.is_none(), "PEER_LISTENING");
+            link.rpc_addr = Some(addr);
+            spawn_rpc_relay(weak, node, ticket, token, clock);
+        } else {
+            ensure!(Arc::ptr_eq(&link.sync, &node), "PEER_UNPAIRED");
+            ensure!(link.sync_addr.is_none(), "PEER_LISTENING");
+            link.sync_addr = Some(addr);
+            link.last_sync = Value::Null;
+            tokio::spawn(receive_relay(weak, node, ticket));
+        }
+        return Ok(json!({"kind":kind,"transport":"relay","addr":addr}));
+    }
     let listener = Listener::bind(address(req, "bind")?)
         .await
         .map_err(mesh_error)?;
@@ -418,27 +476,10 @@ async fn listen(state: &Shared, req: &Value, clock: Instant) -> Result<Value> {
 // Accept one explicitly requested snapshot. A stale task cannot import into a
 // replacement pairing, even if it was already waiting on the workspace lock.
 async fn receive(weak: WeakState, node: Arc<Node>, listener: Listener) {
-    let receive = node.receive_with(&listener, |update| async {
-        let state = weak.upgrade().ok_or(MeshError::Revoked)?;
-        let mut w = state.lock().await;
-        let link = w.peers.paired().map_err(|_| MeshError::Revoked)?;
-        if !Arc::ptr_eq(&link.sync, &node) {
-            return Err(MeshError::Revoked);
-        }
-        let result = import(&mut w, update);
-        let link = w.peers.link.as_mut().unwrap();
-        link.last_sync = match result {
-            Ok(data) => {
-                link.imported_key |= data["credential"] == true;
-                nyoru_protocol::ok(data)
-            }
-            Err(err) => crate::safe_error(err),
-        };
-        if link.last_sync["ok"] == true {
-            Ok(())
-        } else {
-            Err(MeshError::Denied)
-        }
+    let weak_for_apply = weak.clone();
+    let node_for_apply = node.clone();
+    let receive = node.receive_with(&listener, move |update| {
+        apply_update(weak_for_apply, node_for_apply, update)
     });
     let result = tokio::time::timeout(Duration::from_secs(120), receive)
         .await
@@ -457,6 +498,53 @@ async fn receive(weak: WeakState, node: Arc<Node>, listener: Listener) {
         {
             link.last_sync = crate::safe_error(mesh_error(err));
         }
+    }
+}
+
+async fn receive_relay(weak: WeakState, node: Arc<Node>, ticket: RelayTicket) {
+    let weak_for_apply = weak.clone();
+    let node_for_apply = node.clone();
+    let receive = node.receive_via_relay_with(&ticket, move |update| {
+        apply_update(weak_for_apply, node_for_apply, update)
+    });
+    let result = tokio::time::timeout(Duration::from_secs(120), receive)
+        .await
+        .unwrap_or(Err(MeshError::Timeout));
+    let Some(state) = weak.upgrade() else { return };
+    let mut w = state.lock().await;
+    if let Some(link) = w
+        .peers
+        .link
+        .as_mut()
+        .filter(|l| Arc::ptr_eq(&l.sync, &node))
+    {
+        link.sync_addr = None;
+        if link.last_sync.is_null() && let Err(err) = result {
+            link.last_sync = crate::safe_error(mesh_error(err));
+        }
+    }
+}
+
+async fn apply_update(weak: WeakState, node: Arc<Node>, update: Update) -> std::result::Result<(), MeshError> {
+    let state = weak.upgrade().ok_or(MeshError::Revoked)?;
+    let mut w = state.lock().await;
+    let link = w.peers.paired().map_err(|_| MeshError::Revoked)?;
+    if !Arc::ptr_eq(&link.sync, &node) {
+        return Err(MeshError::Revoked);
+    }
+    let result = import(&mut w, update);
+    let link = w.peers.link.as_mut().unwrap();
+    link.last_sync = match result {
+        Ok(data) => {
+            link.imported_key |= data["credential"] == true;
+            nyoru_protocol::ok(data)
+        }
+        Err(err) => crate::safe_error(err),
+    };
+    if link.last_sync["ok"] == true {
+        Ok(())
+    } else {
+        Err(MeshError::Denied)
     }
 }
 
@@ -548,6 +636,16 @@ fn spawn_rpc(
     tokio::spawn(serve(weak, node, listener, token, clock));
 }
 
+fn spawn_rpc_relay(
+    weak: WeakState,
+    node: Arc<Node>,
+    ticket: RelayTicket,
+    token: Zeroizing<String>,
+    clock: Instant,
+) {
+    tokio::spawn(serve_relay(weak, node, ticket, token, clock));
+}
+
 async fn serve(
     weak: WeakState,
     node: Arc<Node>,
@@ -604,6 +702,69 @@ async fn serve(
         match result {
             Err(MeshError::Revoked) => return,
             // Bound repeated handshake failures. Never retry a dispatched request.
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Ok(()) => {}
+        }
+    }
+}
+
+async fn serve_relay(
+    weak: WeakState,
+    node: Arc<Node>,
+    ticket: RelayTicket,
+    token: Zeroizing<String>,
+    clock: Instant,
+) {
+    loop {
+        let weak_for_call = weak.clone();
+        let node_for_call = node.clone();
+        let token_for_call = token.clone();
+        let result = node
+            .serve_rpc_via_relay(&ticket, move |bytes| async move {
+                let state = weak_for_call.upgrade().ok_or(MeshError::Revoked)?;
+                let request: Value = serde_json::from_slice(&Zeroizing::new(bytes))
+                    .map_err(|_| MeshError::Invalid)?;
+                let grant = {
+                    let mut w = state.lock().await;
+                    let (host, asker) = w
+                        .peers
+                        .link
+                        .as_ref()
+                        .filter(|l| Arc::ptr_eq(&l.rpc, &node_for_call))
+                        .map_or((None, None), |l| (l.host_id.clone(), l.peer_device.clone()));
+                    match host {
+                        Some(host) if grant_request(&request, &host) => {
+                            Some(w.peers.grant_exclusive(&host))
+                        }
+                        _ => asker.and_then(|asker| recovery_peer(&mut w, &asker, &request)),
+                    }
+                };
+                let reply = match grant {
+                    Some(reply) => reply,
+                    None => {
+                        let allowed = {
+                            let w = state.lock().await;
+                            w.peers
+                                .paired()
+                                .is_ok_and(|l| {
+                                    Arc::ptr_eq(&l.rpc, &node_for_call)
+                                        && allowed_request(l, &request)
+                                })
+                                && check_agent(&w, &token_for_call).is_ok()
+                        };
+                        if allowed {
+                            engine::agent_request(&state, token_for_call.to_string(), request, clock)
+                                .await
+                        } else {
+                            crate::safe_error(anyhow!("FORBIDDEN"))
+                        }
+                    }
+                };
+                serde_json::to_vec(&reply).map_err(|_| MeshError::Invalid)
+            })
+            .await;
+        match result {
+            Err(MeshError::Revoked) => return,
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             Ok(()) => {}
         }
