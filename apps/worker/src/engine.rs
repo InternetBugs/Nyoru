@@ -4,7 +4,7 @@ use crate::{
     safe_error,
     session::Session,
     snippets::Snippets,
-    store::{Approval, Store},
+    store::{Approval, Store, TransferRecord},
     text_field,
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -60,7 +60,9 @@ struct ForwardEntry {
 const TRANSFER_LIMIT: u64 = 512 * 1024 * 1024;
 const TRANSFER_CHUNK_LIMIT: usize = 512 * 1024;
 
+#[derive(Clone)]
 struct FileTransfer {
+    committing: bool,
     host_id: String,
     path: String,
     temp_path: Option<String>,
@@ -74,6 +76,75 @@ struct FileTransfer {
     /// during SSH calls, so this gate prevents two first chunks, finish and
     /// cancel from racing on the same temporary path.
     gate: Arc<Mutex<()>>,
+}
+
+impl FileTransfer {
+    fn record(&self, id: &str) -> TransferRecord {
+        TransferRecord {
+            id: id.to_owned(),
+            committing: self.committing,
+            host_id: self.host_id.clone(),
+            path: self.path.clone(),
+            temp_path: self.temp_path.clone(),
+            upload: self.upload,
+            size: self.size,
+            version: self.version.clone(),
+            overwrite: self.overwrite,
+            expected_sha256: self.expected_sha256.clone(),
+            ranges: self.ranges.clone(),
+        }
+    }
+
+    fn from_record(record: &TransferRecord) -> Result<Self> {
+        ensure!(
+            record.id.len() == 32 && record.id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "INVALID_ARGUMENT"
+        );
+        as_id(&json!(record.host_id))?;
+        ensure!((1..=4096).contains(&record.path.len()), "INVALID_ARGUMENT");
+        ensure!(record.size <= TRANSFER_LIMIT, "FILE_TOO_LARGE");
+        checked_path(&record.path)?;
+        if let Some(version) = &record.version {
+            ensure!(!version.is_empty() && version.len() <= 128, "INVALID_ARGUMENT");
+        }
+        if let Some(hash) = &record.expected_sha256 {
+            ensure!(
+                hash.len() == 64
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    && *hash == hash.to_ascii_lowercase(),
+                "INVALID_ARGUMENT"
+            );
+        }
+        if record.upload {
+            let temp = record.temp_path.as_deref().ok_or_else(invalid)?;
+            ensure!(
+                temp == transfer_temp_path(&record.path, &record.id),
+                "INVALID_ARGUMENT"
+            );
+        } else {
+            ensure!(record.temp_path.is_none() && !record.overwrite && !record.committing
+                && record.version.is_some(), "INVALID_ARGUMENT");
+        }
+        let mut previous = None;
+        for (start, end) in &record.ranges {
+            ensure!(*start < *end && *end <= record.size, "INVALID_ARGUMENT");
+            ensure!(previous.is_none_or(|prev| *start > prev), "INVALID_ARGUMENT");
+            previous = Some(*end);
+        }
+        Ok(Self {
+            committing: record.committing,
+            host_id: record.host_id.clone(),
+            path: record.path.clone(),
+            temp_path: record.temp_path.clone(),
+            upload: record.upload,
+            size: record.size,
+            version: record.version.clone(),
+            overwrite: record.overwrite,
+            expected_sha256: record.expected_sha256.clone(),
+            ranges: record.ranges.clone(),
+            gate: Arc::new(Mutex::new(())),
+        })
+    }
 }
 
 fn now(clock: Instant) -> u64 {
@@ -333,9 +404,29 @@ fn parse_resources(stdout: &str) -> Value {
 }
 
 impl Workspace {
-    pub fn new(store: Store, snippets: Snippets, demo: bool, device: Arc<Device>, home: PathBuf) -> Self {
+    pub fn new(
+        store: Store,
+        snippets: Snippets,
+        demo: bool,
+        device: Arc<Device>,
+        home: PathBuf,
+    ) -> Result<Self> {
         let sessions = if demo { vec![Session::demo(0)] } else { vec![] };
-        Self {
+        let mut transfers = HashMap::new();
+        for record in store.transfers()? {
+            match FileTransfer::from_record(&record) {
+                Ok(transfer) => {
+                    transfers.insert(record.id, transfer);
+                }
+                Err(error) => {
+                    // A malformed local row must never produce a path that a
+                    // later cancel or finish request can operate on.
+                    eprintln!("discarding invalid persisted transfer: {error}");
+                    store.transfer_delete(&record.id)?;
+                }
+            }
+        }
+        Ok(Self {
             peers: crate::peer::Peers::new(),
             device,
             snippets,
@@ -351,8 +442,8 @@ impl Workspace {
             home,
             forwards: vec![],
             reverse_forwards: vec![],
-            transfers: HashMap::new(),
-        }
+            transfers,
+        })
     }
     fn add(&mut self, s: Session, actor: &Actor) -> Result<Value> {
         while self.sessions.len() >= 24 {
@@ -486,6 +577,7 @@ impl Workspace {
                 }
                 db.delete(id)?;
                 self.catalog.keys.remove(id);
+                self.transfers.retain(|_, transfer| transfer.host_id != id);
                 self.sessions.retain(|s| s.host != id);
                 Ok(json!({"forgotten":true}))
             }
@@ -1805,20 +1897,6 @@ async fn pump(
     forwarder.disconnect().await;
 }
 
-#[derive(Clone)]
-struct TransferSnapshot {
-    host_id: String,
-    path: String,
-    temp_path: Option<String>,
-    upload: bool,
-    size: u64,
-    version: Option<String>,
-    overwrite: bool,
-    expected_sha256: Option<String>,
-    ranges: Vec<(u64, u64)>,
-    gate: Arc<Mutex<()>>,
-}
-
 async fn file_transfer(
     state: &Shared,
     actor: &Actor,
@@ -1879,12 +1957,13 @@ async fn transfer_start(
                 &transfer_temp_path(&path, &id),
                 0,
                 &[],
-                true,
+                None,
             )
             .await
             .map_err(|e| file_failure("file_transfer_start", e))?;
         }
         let transfer = FileTransfer {
+            committing: false,
             host_id: host_id.to_owned(),
             path: path.clone(),
             temp_path: Some(transfer_temp_path(&path, &id)),
@@ -1898,6 +1977,7 @@ async fn transfer_start(
         };
         let mut w = state.lock().await;
         recheck(&w.catalog.store, reauth, req)?;
+        w.catalog.store.transfer_insert(&transfer.record(&id))?;
         w.transfers.insert(id.clone(), transfer);
         return Ok(json!({
             "transfer_id": id,
@@ -1919,6 +1999,7 @@ async fn transfer_start(
         ensure!(version.as_deref() == Some(expected), "SFTP_CONFLICT");
     }
     let transfer = FileTransfer {
+        committing: false,
         host_id: host_id.to_owned(),
         path,
         temp_path: None,
@@ -1932,6 +2013,7 @@ async fn transfer_start(
     };
     let mut w = state.lock().await;
     recheck(&w.catalog.store, reauth, req)?;
+    w.catalog.store.transfer_insert(&transfer.record(&id))?;
     w.transfers.insert(id.clone(), transfer);
     Ok(json!({
         "transfer_id": id,
@@ -1953,6 +2035,7 @@ async fn transfer_chunk(
     let first = transfer_snapshot(state, actor, id).await?;
     let _gate = first.gate.lock().await;
     let snapshot = transfer_snapshot(state, actor, id).await?;
+    ensure!(!snapshot.committing, "RESULT_UNKNOWN");
     if snapshot.upload {
         let raw = text_field(req, "data_b64", 800_000)?;
         let data = BASE64.decode(raw).map_err(|_| invalid())?;
@@ -1972,15 +2055,14 @@ async fn transfer_chunk(
             snapshot.temp_path.as_deref().ok_or_else(invalid)?,
             offset,
             &data,
-            snapshot.ranges.is_empty() && offset == 0,
+            snapshot.ranges.last().map(|&(_, end)| end),
         )
         .await
         .map_err(|e| file_failure("file_transfer_chunk", e))?;
         let mut w = state.lock().await;
         recheck(&w.catalog.store, reauth, req)?;
-        let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
-        add_range(&mut transfer.ranges, offset, end);
-        return Ok(transfer_progress(id, &snapshot_with_ranges(transfer), false));
+        let transfer = confirm_chunk(&mut w, id, offset, end).map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
+        return Ok(transfer_progress(id, transfer, false));
     }
 
     let length = req["length"]
@@ -2001,8 +2083,7 @@ async fn transfer_chunk(
     ensure!(version == snapshot.version, "SFTP_CONFLICT");
     let mut w = state.lock().await;
     recheck(&w.catalog.store, reauth, req)?;
-    let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
-    add_range(&mut transfer.ranges, offset, end);
+    let transfer = confirm_chunk(&mut w, id, offset, end)?;
     Ok(json!({
         "transfer_id": id,
         "offset": offset,
@@ -2011,6 +2092,15 @@ async fn transfer_chunk(
         "confirmed": transfer.ranges,
         "complete": ranges_complete(&transfer.ranges, transfer.size),
     }))
+}
+
+fn confirm_chunk<'a>(w: &'a mut Workspace, id: &str, start: u64, end: u64) -> Result<&'a FileTransfer> {
+    let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
+    let mut ranges = transfer.ranges.clone();
+    add_range(&mut ranges, start, end);
+    w.catalog.store.transfer_update_ranges(id, &ranges)?;
+    transfer.ranges = ranges;
+    Ok(transfer)
 }
 
 async fn transfer_status(
@@ -2038,6 +2128,7 @@ async fn transfer_finish(
     let first = transfer_snapshot(state, actor, id).await?;
     let _gate = first.gate.lock().await;
     let snapshot = transfer_snapshot(state, actor, id).await?;
+    ensure!(!snapshot.committing, "RESULT_UNKNOWN");
     ensure!(ranges_complete(&snapshot.ranges, snapshot.size), "TRANSFER_INCOMPLETE");
     let supplied_hash = transfer_hash(req, "sha256")?;
     if let (Some(initial), Some(final_hash)) = (&snapshot.expected_sha256, &supplied_hash) {
@@ -2079,9 +2170,17 @@ async fn transfer_finish(
             .config_for(actor, &snapshot.host_id, 80, 24)?;
         let temp = snapshot.temp_path.as_deref().ok_or_else(invalid)?;
         let backup = format!("{temp}.backup");
+        // A crash during either remote rename leaves an uncertain outcome.
+        // Record that possibility before allowing any mutation of the target.
+        {
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            w.catalog.store.transfer_begin_commit(id)?;
+            w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?.committing = true;
+        }
         nyoru_ssh::file_promote(config, temp, &snapshot.path, &backup)
             .await
-            .map_err(|e| file_failure("file_transfer_finish", e))?;
+            .map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
     } else {
         let config = state
             .lock()
@@ -2095,6 +2194,10 @@ async fn transfer_finish(
     }
     let mut w = state.lock().await;
     recheck(&w.catalog.store, reauth, req)?;
+    w.catalog
+        .store
+        .transfer_delete(id)
+        .map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
     w.transfers.remove(id);
     Ok(json!({"transfer_id":id,"size":snapshot.size,"sha256":expected_hash,"complete":true}))
 }
@@ -2123,43 +2226,29 @@ async fn transfer_cancel(
     }
     let mut w = state.lock().await;
     recheck(&w.catalog.store, reauth, req)?;
+    w.catalog
+        .store
+        .transfer_delete(id)
+        .map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
     w.transfers.remove(id);
     Ok(json!({"transfer_id":id,"cancelled":true}))
 }
 
-async fn transfer_snapshot(state: &Shared, actor: &Actor, id: &str) -> Result<TransferSnapshot> {
+async fn transfer_snapshot(state: &Shared, actor: &Actor, id: &str) -> Result<FileTransfer> {
     let w = state.lock().await;
     let transfer = w.transfers.get(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
     ensure!(actor.can_host(&transfer.host_id) && actor.write, "FORBIDDEN");
-    Ok(snapshot_from_transfer(transfer))
+    Ok(transfer.clone())
 }
 
-fn snapshot_from_transfer(transfer: &FileTransfer) -> TransferSnapshot {
-    TransferSnapshot {
-        host_id: transfer.host_id.clone(),
-        path: transfer.path.clone(),
-        temp_path: transfer.temp_path.clone(),
-        upload: transfer.upload,
-        size: transfer.size,
-        version: transfer.version.clone(),
-        overwrite: transfer.overwrite,
-        expected_sha256: transfer.expected_sha256.clone(),
-        ranges: transfer.ranges.clone(),
-        gate: transfer.gate.clone(),
-    }
-}
-
-fn snapshot_with_ranges(transfer: &FileTransfer) -> TransferSnapshot {
-    snapshot_from_transfer(transfer)
-}
-
-fn transfer_progress(id: &str, transfer: &TransferSnapshot, already_confirmed: bool) -> Value {
+fn transfer_progress(id: &str, transfer: &FileTransfer, already_confirmed: bool) -> Value {
     json!({
         "transfer_id": id,
         "offset": transfer.ranges.iter().map(|(_, end)| *end).max().unwrap_or(0),
         "size": transfer.size,
         "confirmed": transfer.ranges,
-        "complete": ranges_complete(&transfer.ranges, transfer.size),
+        "complete": !transfer.committing && ranges_complete(&transfer.ranges, transfer.size),
+        "result_unknown": transfer.committing,
         "already_confirmed": already_confirmed,
     })
 }

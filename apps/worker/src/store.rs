@@ -31,6 +31,23 @@ pub struct Approval {
     pub result: Option<String>,
 }
 
+/// Durable metadata for a resumable file transfer. The remote temporary file
+/// remains the source of truth for upload bytes. SQLite only records the
+/// transfer contract and ranges already confirmed by the Worker.
+pub struct TransferRecord {
+    pub id: String,
+    pub host_id: String,
+    pub path: String,
+    pub temp_path: Option<String>,
+    pub upload: bool,
+    pub size: u64,
+    pub version: Option<String>,
+    pub overwrite: bool,
+    pub expected_sha256: Option<String>,
+    pub ranges: Vec<(u64, u64)>,
+    pub committing: bool,
+}
+
 fn verifier(secret: &str) -> String {
     format!("{:x}", Sha256::digest(secret.as_bytes()))
 }
@@ -58,7 +75,15 @@ impl Store {
         CREATE TABLE IF NOT EXISTS reverse_forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, remote_port INTEGER NOT NULL, local_port INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);")?;
+        CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);
+        CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);")?;
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transfers') WHERE name='committing')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
         let legacy = conn.query_row(
@@ -489,6 +514,84 @@ impl Store {
             .prepare("SELECT profile FROM hosts ORDER BY rowid DESC")?;
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+    pub fn transfer_insert(&self, transfer: &TransferRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO transfers(id,host_id,path,temp_path,upload,size,version,overwrite,expected_sha256,ranges,created)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                transfer.id,
+                transfer.host_id,
+                transfer.path,
+                transfer.temp_path,
+                transfer.upload,
+                transfer.size,
+                transfer.version,
+                transfer.overwrite,
+                transfer.expected_sha256,
+                serde_json::to_string(&transfer.ranges)?,
+                unix(),
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn transfer_update_ranges(&self, id: &str, ranges: &[(u64, u64)]) -> Result<()> {
+        ensure!(
+            self.conn.execute(
+                "UPDATE transfers SET ranges=?2 WHERE id=?1 AND committing=0",
+                params![id, serde_json::to_string(ranges)?],
+            )? == 1,
+            "NOT_FOUND"
+        );
+        Ok(())
+    }
+    pub fn transfer_begin_commit(&self, id: &str) -> Result<()> {
+        ensure!(
+            self.conn.execute(
+                "UPDATE transfers SET committing=1 WHERE id=?1 AND committing=0 AND upload=1",
+                [id],
+            )? == 1,
+            "RESULT_UNKNOWN"
+        );
+        Ok(())
+    }
+    pub fn transfer_delete(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM transfers WHERE id=?1", [id])?;
+        Ok(())
+    }
+    pub fn transfers(&self) -> Result<Vec<TransferRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,host_id,path,temp_path,upload,size,version,overwrite,expected_sha256,ranges,committing
+             FROM transfers WHERE host_id IN (SELECT id FROM hosts)",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            // Isolate a bad row, but propagate SQL errors from stepping the cursor.
+            let decode = || -> Result<TransferRecord> {
+                for col in [4, 7, 10] {
+                    ensure!(matches!(row.get::<_, i64>(col)?, 0 | 1), "INVALID_ARGUMENT");
+                }
+                Ok(TransferRecord {
+                    id: row.get(0)?,
+                    host_id: row.get(1)?,
+                    path: row.get(2)?,
+                    temp_path: row.get(3)?,
+                    upload: row.get(4)?,
+                    size: row.get(5)?,
+                    version: row.get(6)?,
+                    overwrite: row.get(7)?,
+                    expected_sha256: row.get(8)?,
+                    ranges: serde_json::from_str(row.get_ref(9)?.as_str()?)?,
+                    committing: row.get(10)?,
+                })
+            };
+            match decode() {
+                Ok(record) => records.push(record),
+                Err(_) => eprintln!("ignoring malformed transfer record"),
+            }
+        }
+        Ok(records)
     }
     pub fn insert(&self, host: &Host, sealed: Option<Vec<u8>>) -> Result<()> {
         // A subsequent snapshot, even a newer one, cannot restore a deleted identity.

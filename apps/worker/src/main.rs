@@ -212,7 +212,7 @@ async fn main() -> Result<()> {
         args.demo,
         device,
         home.clone(),
-    );
+    )?;
     initial.catalog.restore_platform_credentials()?;
     let workspace = Arc::new(Mutex::new(initial));
     let limit = Arc::new(Semaphore::new(64));

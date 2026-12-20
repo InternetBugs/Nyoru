@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import sqlite3
 import sys
 import tempfile
 from contextlib import AsyncExitStack
@@ -18,7 +19,7 @@ sys.path.pop(0)
 
 check = e2e.check
 WRITES = {"file_upload", "file_transfer_start", "file_transfer_chunk",
-          "file_transfer_finish", "file_transfer_cancel"}
+          "file_transfer_finish", "file_transfer_cancel", "unlock", "shutdown"}
 CHUNK = 300 * 1024
 
 
@@ -40,6 +41,21 @@ async def rpc(send, op, *, deny=None, **args):
 
 def b64(data):
     return base64.b64encode(data).decode()
+
+
+async def restart(run, *, crash=False, edit=None):
+    if crash:
+        run.worker.kill()
+    else:
+        await rpc(run.owner, "shutdown")
+    await asyncio.wait_for(run.worker.wait(), e2e.WAIT)
+    await e2e.stop(run.daemon)
+    if edit:
+        with sqlite3.connect(run.home / "workspace.sqlite3") as db:
+            edit(db)
+        db.close()
+    await run.start_worker()
+    await run.start_daemon()
 
 
 async def run_test(options):
@@ -75,6 +91,17 @@ async def run_test(options):
             status = await rpc(run.muse, "file_transfer_status", host_id=host, transfer_id=tid)
             check(len(status["confirmed"]) >= 1 and not status["complete"],
                   "status did not expose confirmed upload ranges")
+            await restart(run)
+            restored = await rpc(run.muse, "file_transfer_status", host_id=host, transfer_id=tid)
+            check(restored["confirmed"] == status["confirmed"] and not restored["complete"],
+                  "Worker restart did not restore confirmed transfer ranges")
+            print("PASS  Worker restart restores the resumable upload contract and ranges")
+            auth = ({"kind": "key", "pem": fixture["client_private_key"]}
+                    if options.auth == "key" else
+                    {"kind": "password", "secret": fixture["password"]})
+            await rpc(run.muse, "file_transfer_chunk", host_id=host, transfer_id=tid,
+                      offset=2 * CHUNK, data_b64=b64(b"x"), deny="CREDENTIAL_REQUIRED")
+            await rpc(run.owner, "unlock", host_id=host, auth=auth)
             for offset, chunk in pieces[2:]:
                 await rpc(run.muse, "file_transfer_chunk", transfer_id=tid,
                           host_id=host, offset=offset, data_b64=b64(chunk))
@@ -99,6 +126,13 @@ async def run_test(options):
                 data = base64.b64decode(piece["data_b64"])
                 check(data == payload[offset:offset + length], "download chunk changed bytes")
                 restored[offset:offset + length] = data
+                if offset == 0:
+                    await restart(run, crash=True)
+                    progress = await rpc(run.muse, "file_transfer_status", host_id=host, transfer_id=did)
+                    check(progress["confirmed"] == [[0, length]], "download progress lost on crash")
+                    await rpc(run.muse, "file_transfer_status", host_id=host, transfer_id=tid,
+                              deny="NOT_FOUND")
+                    await rpc(run.owner, "unlock", host_id=host, auth=auth)
             await rpc(run.muse, "file_transfer_finish", host_id=host, transfer_id=did,
                       sha256=hashlib.sha256(restored).hexdigest())
             check(bytes(restored) == payload, "resumed download did not reconstruct the file")
@@ -183,6 +217,48 @@ async def run_test(options):
                       path="../escape.bin", direction="download", size=1,
                       deny="INVALID_ARGUMENT")
             print("PASS  Transfer paths reject traversal before SSH I/O")
+
+            active = {}
+            for name in ("missing", "short", "unconfirmed", "pending", "damaged"):
+                job = await rpc(run.muse, "file_transfer_start", host_id=host,
+                                path=name, direction="upload", size=6)
+                active[name] = dict(host_id=host, transfer_id=job["transfer_id"])
+                await rpc(run.muse, "file_transfer_chunk", **active[name],
+                          offset=0, data_b64=b64(b"abc"))
+
+            def part(name):
+                return root / (".nyoru-" + active[name]["transfer_id"] + ".part")
+
+            def interrupted(db):
+                part("missing").unlink()
+                part("short").write_bytes(b"a")
+                # Simulate remote write before SQLite ack, then interrupted final rename.
+                part("unconfirmed").write_bytes(b"abcdef")
+                part("pending").write_bytes(b"abcdef")
+                part("pending").rename(root / "pending")
+                db.execute("UPDATE transfers SET committing=1, ranges='[[0,6]]' WHERE path='pending'")
+                db.execute("UPDATE transfers SET ranges='broken' WHERE path='damaged'")
+
+            await restart(run, crash=True, edit=interrupted)
+            await rpc(run.owner, "unlock", host_id=host, auth=auth)
+            for stale in (did, cancelled["transfer_id"], active["damaged"]["transfer_id"]):
+                await rpc(run.muse, "file_transfer_status", host_id=host, transfer_id=stale,
+                          deny="NOT_FOUND")
+            for name, code in (("missing", "SFTP_NOT_FOUND"), ("short", "SFTP_CONFLICT")):
+                await rpc(run.muse, "file_transfer_chunk", **active[name],
+                          offset=3, data_b64=b64(b"def"), deny=code)
+                await rpc(run.muse, "file_transfer_cancel", **active[name])
+            await rpc(run.muse, "file_transfer_chunk", **active["unconfirmed"],
+                      offset=3, data_b64=b64(b"def"))
+            await rpc(run.muse, "file_transfer_finish", **active["unconfirmed"],
+                      sha256=hashlib.sha256(b"abcdef").hexdigest())
+            pending = await rpc(run.muse, "file_transfer_status", **active["pending"])
+            check(pending["result_unknown"] and not pending["complete"], "unknown commit lost")
+            reply = await run.muse(dict(op="file_transfer_finish", request_id=uuid4().hex,
+                                        **active["pending"]))
+            check(reply.get("code") == "RESULT_UNKNOWN" and (root / "pending").read_bytes() == b"abcdef",
+                  "uncertain rename was retried")
+            print("PASS  Crash recovery isolates corrupt rows, lost parts and uncertain promotion")
     print("PASS  Temporary runtimes removed")
 
 

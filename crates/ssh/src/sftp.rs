@@ -97,18 +97,18 @@ pub async fn file_stat(config: Config, path: &str) -> Result<Option<(u64, Option
     Ok(stat.map(|(size, _permissions, mtime)| (size, Some(format!("{mtime}:{size}")))))
 }
 
-/// Write one range without truncating previously confirmed ranges. A fresh
-/// transfer may request truncate_once when its first chunk starts at offset 0.
+/// Only create the part before any confirmation. A missing or truncated
+/// part cannot supply the bytes which the Worker has already acknowledged.
 pub async fn file_write_chunk(
     config: Config,
     path: &str,
     offset: u64,
     data: &[u8],
-    truncate_once: bool,
+    confirmed_end: Option<u64>,
 ) -> Result<()> {
     ensure!(data.len() <= 1024 * 1024, "SFTP_CHUNK_TOO_LARGE");
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    write_chunk(&mut sftp, path, offset, data, truncate_once).await
+    write_chunk(&mut sftp, path, offset, data, confirmed_end).await
 }
 
 /// Promote a verified temporary file. Existing destinations are moved to a
@@ -574,9 +574,15 @@ async fn write_chunk(
     path: &str,
     offset: u64,
     data: &[u8],
-    truncate_once: bool,
+    confirmed_end: Option<u64>,
 ) -> Result<()> {
-    let flags = FX_WRITE | FX_CREAT | if truncate_once { FX_TRUNC } else { 0 };
+    let flags = if let Some(end) = confirmed_end {
+        let (size, _, _) = sftp.stat(path).await?.ok_or_else(|| anyhow!("SFTP_NOT_FOUND"))?;
+        ensure!(size >= end, "SFTP_CONFLICT");
+        FX_WRITE
+    } else {
+        FX_WRITE | FX_CREAT | FX_TRUNC
+    };
     let handle = sftp.open_remote(path, flags).await?;
     for (index, chunk) in data.chunks(CHUNK).enumerate() {
         let mut out = Vec::new();
