@@ -52,7 +52,9 @@ function Assert-NyoruPackage {
     } finally { $zip.Dispose() }
 
     # Compare a full PNG frame in the PE resource table. A generic Explorer icon cannot pass.
-    $ico = [IO.File]::ReadAllBytes((Join-Path $root 'apps/desktop/icons/nyoru.ico'))
+    $icoPath = Join-Path $root 'apps/client/icons/nyoru.ico'
+    if (-not (Test-Path -LiteralPath $icoPath)) { throw '缺少 apps/client/icons/nyoru.ico，请先在仓库根目录运行 pnpm icons 生成。' }
+    $ico = [IO.File]::ReadAllBytes($icoPath)
     $frame = $null
     for ($i = 0; $i -lt [BitConverter]::ToUInt16($ico, 4); $i++) {
         $offset = 6 + 16 * $i
