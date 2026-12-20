@@ -37,12 +37,25 @@ impl Relay {
             endpoint: secret_file(&home, "endpoint.key", false)?,
             home,
         };
-        let check = timeout(
-            Duration::from_secs(8),
-            relay.forward(&relay.owner, json!({"op":"whoami"}), false),
-        )
-        .await
-        .context("Timeout checking Worker identity")?;
+        // Worker 可能刚重启、尚未重新 bind IPC（残留 socket 会拒绝连接）。
+        // whoami 是只读操作，传输失败（RESULT_UNKNOWN）时在时限内重试；
+        // 明确的认证拒绝不重试，立即报错。
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let check = loop {
+            let check = timeout(
+                Duration::from_secs(8),
+                relay.forward(&relay.owner, json!({"op":"whoami"}), false),
+            )
+            .await
+            .context("Timeout checking Worker identity")?;
+            if check["ok"] == true
+                || check["code"] != "RESULT_UNKNOWN"
+                || tokio::time::Instant::now() >= deadline
+            {
+                break check;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
         ensure!(
             check["ok"] == true,
             "Could not authenticate to the running Worker"
