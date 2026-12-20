@@ -1,4 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
+import {sha256} from '@noble/hashes/sha2.js'
+import {bytesToHex} from '@noble/hashes/utils.js'
 import {AlertTriangle,Download,FileText,Folder,FolderOpen,FolderPlus,Pencil,RotateCcw,Save,Trash2,Upload} from 'lucide-react'
 import {DeleteReply,describe,Fault,MkdirReply,type Host,RenameReply,TransferChunk,TransferStart} from './api'
 import {Dialog,Spin,type Shared} from './ui'
@@ -25,7 +27,7 @@ function encodeBytes(bytes:Uint8Array){
   for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000))
   return btoa(binary)
 }
-function decodeBytes(b64:string){
+function decodeBytes(b64:string):Uint8Array<ArrayBuffer>{
   const binary=atob(b64)
   const bytes=new Uint8Array(binary.length)
   for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i)
@@ -37,12 +39,6 @@ function human(size:number){
   return (size/1024/1024).toFixed(1)+' MB'
 }
 function joinPath(base:string,name:string){return base==='/'?'/'+name:base+'/'+name}
-async function digest(bytes:Uint8Array){
-  const input=new Uint8Array(bytes.byteLength)
-  input.set(bytes)
-  const hash=await crypto.subtle.digest('SHA-256',input.buffer)
-  return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,'0')).join('')
-}
 
 export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   const unlocked=hosts.filter(h=>h.unlocked)
@@ -107,21 +103,22 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
       try{
         const started=await call<TransferStart>('file_transfer_start',{host_id:hostId,path:joinPath(dir,entry.name),direction:'download',size:entry.size})
         transferId=started.transfer_id
-        const chunks:Uint8Array[]=[]
+        const chunks:Blob[]=[]
+        const hash=sha256.create()
         const chunkSize=Math.min(started.chunk_size,512*1024)
         for(let offset=0;offset<entry.size;offset+=chunkSize){
           const length=Math.min(chunkSize,entry.size-offset)
           const piece=await call<TransferChunk>('file_transfer_chunk',{host_id:hostId,transfer_id:transferId,offset,length})
           if(!piece.data_b64)throw new Fault('TRANSFER_INCOMPLETE',t('下载分块没有返回内容。','The download chunk contained no data.'))
-          chunks.push(decodeBytes(piece.data_b64))
+          const bytes=decodeBytes(piece.data_b64)
+          if(piece.offset!==offset||bytes.length!==length)throw new Fault('TRANSFER_INCOMPLETE','Unexpected download range')
+          hash.update(bytes)
+          chunks.push(new Blob([bytes]))
           setNote(t('已下载 ','Downloaded ')+entry.name+' · '+Math.min(entry.size,offset+length)+' / '+entry.size)
         }
-        const bytes=new Uint8Array(entry.size)
-        let at=0
-        for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length}
-        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:await digest(bytes)})
+        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:bytesToHex(hash.digest())})
         finished=true
-        const url=URL.createObjectURL(new Blob([bytes]))
+        const url=URL.createObjectURL(new Blob(chunks))
         const a=document.createElement('a')
         a.href=url
         a.download=entry.name
@@ -137,19 +134,20 @@ export function Files({call,close,t,me,hosts,host}:Shared&{host?:Host}){
   function upload(file:File){
     void attempt(async()=>{
       if(file.size>TRANSFER_LIMIT)throw new Fault('FILE_TOO_LARGE',t('文件超出当前传输上限。','This file exceeds the current transfer limit.'))
-      const bytes=new Uint8Array(await file.arrayBuffer())
+      const hash=sha256.create()
       let transferId:string|undefined
       let finished=false
       try{
-        const started=await call<TransferStart>('file_transfer_start',{host_id:hostId,path:joinPath(dir,file.name),direction:'upload',size:bytes.length,overwrite:true})
+        const started=await call<TransferStart>('file_transfer_start',{host_id:hostId,path:joinPath(dir,file.name),direction:'upload',size:file.size,overwrite:true})
         transferId=started.transfer_id
         const chunkSize=Math.min(started.chunk_size,512*1024)
-        for(let offset=0;offset<bytes.length;offset+=chunkSize){
-          const chunk=bytes.subarray(offset,Math.min(bytes.length,offset+chunkSize))
+        for(let offset=0;offset<file.size;offset+=chunkSize){
+          const chunk=new Uint8Array(await file.slice(offset,offset+chunkSize).arrayBuffer())
+          hash.update(chunk)
           await call<TransferChunk>('file_transfer_chunk',{host_id:hostId,transfer_id:transferId,offset,data_b64:encodeBytes(chunk)})
-          setNote(t('已上传 ','Uploaded ')+file.name+' · '+Math.min(bytes.length,offset+chunk.length)+' / '+bytes.length)
+          setNote(t('已上传 ','Uploaded ')+file.name+' · '+(offset+chunk.length)+' / '+file.size)
         }
-        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:await digest(bytes)})
+        await call('file_transfer_finish',{host_id:hostId,transfer_id:transferId,sha256:bytesToHex(hash.digest())})
         finished=true
         setNote(t('已上传 ','Uploaded ')+file.name)
         list()

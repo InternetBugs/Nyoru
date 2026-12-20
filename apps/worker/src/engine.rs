@@ -2039,7 +2039,11 @@ async fn transfer_finish(
     let _gate = first.gate.lock().await;
     let snapshot = transfer_snapshot(state, actor, id).await?;
     ensure!(ranges_complete(&snapshot.ranges, snapshot.size), "TRANSFER_INCOMPLETE");
-    let expected_hash = transfer_hash(req, "sha256")?.or(snapshot.expected_sha256.clone())
+    let supplied_hash = transfer_hash(req, "sha256")?;
+    if let (Some(initial), Some(final_hash)) = (&snapshot.expected_sha256, &supplied_hash) {
+        ensure!(initial == final_hash, "TRANSFER_HASH_MISMATCH");
+    }
+    let expected_hash = snapshot.expected_sha256.as_ref().or(supplied_hash.as_ref())
         .ok_or_else(invalid)?;
     let config = state
         .lock()
@@ -2050,7 +2054,7 @@ async fn transfer_finish(
     let (size, digest, _) = nyoru_ssh::file_sha256(config, hash_path, TRANSFER_LIMIT)
         .await
         .map_err(|e| file_failure("file_transfer_finish", e))?;
-    ensure!(size == snapshot.size && digest == expected_hash, "TRANSFER_HASH_MISMATCH");
+    ensure!(size == snapshot.size && &digest == expected_hash, "TRANSFER_HASH_MISMATCH");
 
     if snapshot.upload {
         let config = state

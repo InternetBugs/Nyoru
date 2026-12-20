@@ -116,6 +116,17 @@ async def run_test(options):
                   "cancelled upload left remote data")
             print("PASS  Cancel removes the temporary upload without creating the destination")
 
+            pinned = await rpc(run.muse, "file_transfer_start", host_id=host,
+                               path="pinned.bin", direction="upload", size=3,
+                               sha256=hashlib.sha256(b"one").hexdigest())
+            args = dict(host_id=host, transfer_id=pinned["transfer_id"])
+            await rpc(run.muse, "file_transfer_chunk", **args, offset=0, data_b64=b64(b"two"))
+            await rpc(run.muse, "file_transfer_finish", **args, deny="TRANSFER_HASH_MISMATCH",
+                      sha256=hashlib.sha256(b"two").hexdigest())
+            check(not (root / "pinned.bin").exists(), "finish replaced the original hash")
+            await rpc(run.muse, "file_transfer_cancel", **args)
+            print("PASS  Finish cannot override the SHA-256 supplied at start")
+
             await rpc(run.muse, "file_upload", host_id=host, path="conflict.bin",
                       content_b64=b64(b"old-version"))
             current = await rpc(run.muse, "file_read", host_id=host, path="conflict.bin")
