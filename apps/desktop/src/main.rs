@@ -25,13 +25,6 @@ const ORIGIN: &str = "tauri://localhost";
 #[cfg(not(target_os = "macos"))]
 const ORIGIN: &str = "http://tauri.localhost";
 
-// Desktop-only local terminal capability bit for the web layer. Windows ships
-// PowerShell/WSL; other platforms offer a plain login shell.
-#[cfg(target_os = "windows")]
-const SHELLS: &str = "window.__NYORU_SHELLS__=['powershell','wsl'];";
-#[cfg(not(target_os = "windows"))]
-const SHELLS: &str = "window.__NYORU_SHELLS__=['login'];";
-
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -47,7 +40,6 @@ fn main() {
                 // Fixed profile directory: the webview stays isolated from the
                 // platform-shared browser profile state on every OS.
                 .data_directory(BACKEND.home.join("webview"))
-                .initialization_script(SHELLS)
                 .on_navigation(|url| url.origin().ascii_serialization() == ORIGIN)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;

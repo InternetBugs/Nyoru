@@ -14,14 +14,11 @@ import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
 
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'local'|'snippets'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'
 type Route={call:Rpc;me:Identity;peer?:string}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
 const lang=(zh:string)=> (a:string,b:string)=>zh==='zh'?a:b
-// 本地 shell 能力位：桌面 webview 经 initialization_script 注入（apps/desktop/src/main.rs），
-// 浏览器模式无此位，维持完整三选。
-const injectedShells=(window as unknown as {__NYORU_SHELLS__?: string[]}).__NYORU_SHELLS__
 
 function GroupField({call,t,refresh,me,host}:Shared&{host:Host}) {
   const group=(host as Host&{group?:string|null}).group
@@ -424,14 +421,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     const next=await call<Session>('demo')
     await refresh();pick(next)
   }
-  // Q97 本地终端：三种 shell 复用同一会话管线，返回后与 SSH 会话同路径渲染。
-  async function openLocal(shell:'powershell'|'wsl'|'default'){
-    close()
-    await run(async()=>{
-      const next=await call<Session>('local_open',{shell,cols:92,rows:30})
-      await refresh();pick(next)
-    })
-  }
+
   function closeTab(id:string){
     const remaining=tabs.filter(x=>x!==id)
     openTabs(remaining)
@@ -505,7 +495,6 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
   function paneEmpty(pane:0|1){return <div className="pane-empty"><SquareTerminal size={22}/><p>{t('此窗格还没有绑定会话。','This pane has no session yet.')}</p><button className="primary" onClick={()=>openBind(pane)}><Plus/>{t('选择会话','Choose a session')}</button></div>}
   const flow=s?<>
     {!focus&&<div className="session-top"><i className={'led '+(s.status==='live'?'good':'')}/><b>{s.demo?'deploy@night-lab':host?.host?host.username+'@'+host.host:s.name}</b>
-      {s.host_id==='local'&&<span className="tag local">{t('本地','Local')}</span>}
       <span className="tag">{s.demo?t('模拟演示','Demo'):s.status==='ended'?t('已结束','Ended'):s.private?t('私密','Private'):s.can_write?t('可输入','In control'):t('旁观','Viewing')}</span><div className="spacer"/>
       {split&&<IconButton icon={maximized==='main'?Minimize2:Maximize2} label={maximized==='main'?t('恢复布局','Restore layout'):t('最大化窗格','Maximize pane')} onClick={()=>expand(maximized==='main'?null:'main')}/>}
       {s.demo?<><span className="demo-owner">{t('控制者','In control')} · {who(s.controller,t,me.id)}</span><IconButton icon={RotateCcw} label={t('重新开始演示','Restart demo')} onClick={()=>run(demo)}/><button className="quiet end-demo" onClick={()=>showControl('dismiss',s)}>{t('结束演示','End demo')}</button></>:<>
@@ -552,7 +541,6 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <button className="nav" onClick={()=>openPanel('files')} disabled={!hosts.some(h=>h.unlocked)}><FolderOpen/>{t('文件','Files')}</button>
         {normal&&<button className="nav" onClick={()=>openPanel('resources')} disabled={!hosts.some(h=>h.unlocked)}><Gauge/>{t('资源','Resources')}</button>}
         <button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small></button>
-        {normal&&<button className="nav" onClick={()=>openPanel('local')}><Monitor/>{t('本地终端','Local terminal')}</button>}
         {normal&&<button className="nav" onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}</button>}
         <section className="tree">
           <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&!me.demo&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
@@ -623,14 +611,6 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
       {panel==='host'&&normal&&<HostDialog {...shared} hosts={hosts} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
       {panel==='import'&&normal&&<ImportDialog {...shared}/>}
-      {panel==='local'&&normal&&<Dialog t={t} close={close} title={t('本地终端','Local terminal')}><div className="stack">
-        {(injectedShells??['powershell','wsl','default']).map(shell=>{
-          const kind=shell==='login'?'default':shell as 'powershell'|'wsl'
-          const label=shell==='login'?t('登录 Shell','Login shell'):shell==='wsl'?'WSL':shell==='powershell'?'PowerShell':t('默认 Shell','Default shell')
-          return <button key={shell} className="between" onClick={()=>openLocal(kind)}><SquareTerminal/>{label}<ChevronRight/></button>
-        })}
-        <p>{t('在本机打开一个终端会话，仅本人可用。','Open a terminal on this device. Only you can use it.')}</p>
-      </div></Dialog>}
       {panel==='snippets'&&normal&&<Snippets {...shared} session={s} onInsert={prefill}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
       {panel==='files'&&<Files {...shared} host={selected}/>}
