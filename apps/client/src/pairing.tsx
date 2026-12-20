@@ -4,9 +4,9 @@ import { busy, refresh, run, switchDevice, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 
 type Invite = { workspace: string; sync: string; rpc: string; device: string; device_key: string; proof: string };
-type Receipt = { host_id: string; version: number; credential: boolean };
+type Receipt = { host_id: string; version: number; credential: boolean; sealed?: boolean };
 type Info = { initialized: boolean; paired: boolean; invite?: Invite; host_id?: string; credential?: boolean;
-  sync_addr?: string; rpc_addr?: string; peer_device?: string; last_sync?: { ok: true; data: Receipt } | { ok: false; code: string } };
+  exclusive?: "local" | "peer"; exclusive_pending?: boolean; sync_addr?: string; rpc_addr?: string; peer_device?: string; last_sync?: { ok: true; data: Receipt } | { ok: false; code: string } };
 const idPattern = /^[a-zA-Z0-9_.-]{1,96}$/;
 export function parseInvitation(value: string) {
   try {
@@ -35,6 +35,9 @@ export function Pairing() {
   const route = signal("");
   const ticket = signal("");
   const token = signal("");
+  const seal = signal(false);
+  const vault = signal("");
+  const holding = signal(false);
   const version = signal("1");
   const receipt = signal<Receipt | null>(null);
   const other = computed(() => parseInvitation(remote()));
@@ -67,6 +70,12 @@ export function Pairing() {
     return { relay_addr: addr().trim(), relay_route: route().trim(), relay_token: ticket().trim() };
   };
   const apply = () => run(async () => {
+    if (tab() === "严格独占") {
+      if (!holding()) { holding.set(true); return; }
+      holding.set(false);
+      await localCall("peer_exclusive", { ...transport(), host_id: info()!.host_id });
+      ticket.set(""); await load(); return;
+    }
     if (tab() === "连接终端") { await switchDevice(peerRpc(transport()), info()?.peer_device); return; }
     if (isListen()) {
       const rpc = tab() === "开放终端";
@@ -76,8 +85,13 @@ export function Pairing() {
       token.set(""); ticket.set(""); await load();
     } else {
       if (!Number.isSafeInteger(Number(version())) || Number(version()) < 1) throw new Error("请填写正整数版本号。");
-      const result = await localCall<Receipt>("peer_send", { ...transport(), host_id: info()!.host_id,
-        credential: !!info()!.credential && share(), version: Number(version()) });
+      const credential = !!info()!.credential && share();
+      const vault_passphrase = credential && seal() ? vault() : undefined;
+      if (credential && seal() && Array.from(vault()).length < 8) throw new Error("密封需要至少 8 个字符的保管口令。");
+      const destination = transport();
+      vault.set(""); seal.set(false); share.set(false);
+      const result = await localCall<Receipt>("peer_send", { ...destination, host_id: info()!.host_id,
+        credential, vault_passphrase, version: Number(version()) });
       receipt.set(result); share.set(false); ticket.set(""); version.set(String(result.version + 1));
     }
   });
@@ -108,9 +122,9 @@ export function Pairing() {
     </If>
     <If when={!!info()?.paired}>
       <View selectable><Note text={"对端设备  " + info()?.peer_device} /><Note text={"主机  " + info()?.host_id} /></View>
-      <View class="flex-row flex-wrap gap-2"><Each of={["接收资料", "发送资料", "开放终端", "连接终端"]}>{t =>
+      <View class="flex-row flex-wrap gap-2"><Each of={["接收资料", "发送资料", "开放终端", "连接终端", "严格独占"]}>{t =>
         <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => {
-          tab.set(t()); token.set(""); ticket.set(""); share.set(false); receipt.set(null); addr.set(""); revoke.set(false);
+          tab.set(t()); vault.set(""); holding.set(false); seal.set(false); token.set(""); ticket.set(""); share.set(false); receipt.set(null); addr.set(""); revoke.set(false);
         }} />}
       </Each></View>
       <View class="flex-row gap-2">
@@ -129,12 +143,22 @@ export function Pairing() {
       </If>
       <If when={tab() === "发送资料"}>
         <Field label="递增版本号" value={version()} set={version.set} />
-        <If when={info()?.credential}><Action selected={share()} label={share() ? "此次包含凭据" : "此次仅发送资料"} onPress={() => share.set(!share())} /></If>
+        <If when={info()?.credential}><Action selected={share()} label={share() ? "此次包含凭据" : "此次仅发送资料"} onPress={() => { share.set(!share()); seal.set(share()); vault.set(""); }} /></If>
+        <If when={info()?.credential && share()}>
+          <Action label={seal() ? "密封后发送" : "允许对端直接使用凭据"} selected={seal()} onPress={() => { seal.set(!seal()); vault.set(""); }} />
+          <If when={seal()}><Field secret label="接收方解锁用保管口令" value={vault()} set={vault.set} /></If>
+          <If when={!seal()}><Note warning text="对端收到后可以直接发起 SSH 连接。" /></If>
+        </If>
       </If>
-      <Action label={"开始" + tab()} accent disabled={busy()} onPress={apply} />
+      <If when={tab() === "严格独占"}>
+        <Note warning text="需对端在线确认。一旦取得独占，另一端在当前配对有效期间不能同时取得。请填写对端终端监听地址。" />
+        <Title text={info()?.exclusive === "local" ? "本机持有" : info()?.exclusive === "peer" ? "对端持有" : info()?.exclusive_pending ? "确认中" : "当前未持有"} />
+      </If>
+      <Action label={tab() === "严格独占" ? (holding() ? "确认请求独占" : "请求独占") : "开始" + tab()} accent
+        disabled={busy() || (tab() === "严格独占" && (!!info()?.exclusive || !!info()?.exclusive_pending))} onPress={apply} />
       <If when={!!info()?.sync_addr}><Title text={"资料接收  " + info()?.sync_addr} /><Copy value={info()!.sync_addr!} /></If>
       <If when={!!info()?.rpc_addr}><Title text={"终端监听  " + info()?.rpc_addr} /><Copy value={info()!.rpc_addr!} /></If>
-      <If when={receipt()}>{r => <Note text={"对端已确认版本 " + r().version + (r().credential ? "，含凭据" : "，仅资料")} />}</If>
+      <If when={receipt()}>{r => <Note text={"对端已确认版本 " + r().version + (r().sealed ? "，含密封凭据" : r().credential ? "，含凭据" : "，仅资料")} />}</If>
       <If when={info()?.last_sync}>{r => <Text class="text-sm text-[#85e5cb]">{r().ok ? "已收到主机资料" : "接收失败，请检查两端授权和版本"}</Text>}</If>
     </If>
     <View class="flex-row justify-end gap-2">

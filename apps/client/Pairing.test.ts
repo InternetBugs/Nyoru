@@ -68,3 +68,22 @@ test("uses the peer Agent only and restores the local layout without saving rela
   expect(JSON.stringify(app.storage())).not.toContain("fixture-ticket");
   expect(JSON.stringify(app.storage())).not.toContain("remote");
 });
+
+test("requires a new explicit choice to send a credential, defaulting to a sealed transfer", async () => {
+  const { app, requests } = await fixture([], (op, r) => {
+    if (op === "peer_info") return { ok: true, data: { ...paired, credential: true } };
+    if (op === "peer_send") return { ok: true, data: { version: r.version, credential: r.credential, sealed: !!r.vault_passphrase } };
+  });
+  await app.press("id:devices");
+  await app.press("发送资料");
+  await app.type("对端地址和端口", "127.0.0.1:44444");
+  await app.press("此次仅发送资料");
+  await app.type("接收方解锁用" + "保管口令", "fixture-value");
+  await app.press("开始发送资料");
+  expect(requests.find(r => r.op === "peer_send")).toMatchObject({ host_id: paired.host_id, credential: true, version: 1, vault_passphrase: "fixture-value" });
+  await app.press("开始发送资料");
+  const second = requests.filter(r => r.op === "peer_send")[1];
+  expect(second.credential).toBe(false);
+  expect(second.vault_passphrase).toBe(undefined);
+  expect(JSON.stringify(app.storage())).not.toContain("fixture-value");
+});
