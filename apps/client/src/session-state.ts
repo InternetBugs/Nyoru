@@ -105,12 +105,14 @@ export function split() {
 }
 
 export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
+  if (busy()) return;
+  if (!canQuery()) clearError();
   for (const stream of streams()) stream.invalidate();
   panelHost.set(host);
   modal.set(name);
 }
 
-export function dismiss() { modal.set(""); }
+export function dismiss() { modal.set(""); if (!canQuery()) clearError(); }
 
 async function loadList() {
   const ticket = revision;

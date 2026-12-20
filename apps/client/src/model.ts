@@ -18,7 +18,10 @@ export type HostSummary = {
   port?: number;
   tags?: string;
   unlocked?: boolean;
-  can_open?: boolean;
+  fingerprint?: string;
+  keychain?: boolean;
+  jump?: string[];
+  group?: string;
   protected?: boolean;
 };
 

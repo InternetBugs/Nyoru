@@ -1,6 +1,7 @@
 import { Image, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
+import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
 import { TerminalPane, fontSize, terminalTools } from "./terminal";
 import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
@@ -60,6 +61,10 @@ function Sidebar() {
       <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
       <View class="mt-2 flex-row items-center justify-between">
         <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
+        <View class="flex-row gap-1">
+          <Action label="导入" small quiet onPress={() => showPanel("import")} />
+          <Action label="添加" small onPress={() => showPanel("new-host")} />
+        </View>
       </View>
       <If when={!!workspace().hosts.length}>
         <Input class={fieldClass} value={filter()} placeholder="搜索名称、地址、标签" onChange={e => filter.set(e.value)} />
@@ -70,6 +75,7 @@ function Sidebar() {
             <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
             <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? hostTarget(h()) : "已锁定"}</Text>
           </View>
+          <Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} />
         </View>}
       </Each>
       <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
@@ -163,6 +169,7 @@ function Welcome() {
     <Note text="打开本地 Shell，或从侧栏接回正在运行的会话。" />
     <View class="mt-3 flex-row gap-2">
       <Action label="打开 PowerShell" accent onPress={() => openLocal("powershell")} disabled={busy() || !online()} />
+      <Action label="新建 SSH 连接" onPress={() => showPanel("new-host")} disabled={busy() || !online()} />
     </View>
   </View>;
 }
@@ -213,5 +220,8 @@ export function WorkspaceShell() {
       <Text class="text-xs text-[#939bb8]">关闭窗口后，后台会话继续运行</Text>
     </View>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
+    <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
+    <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
+    <If when={modal() === "import"}><ImportHosts /></If>
   </View>;
 }
