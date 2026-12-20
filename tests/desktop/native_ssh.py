@@ -13,12 +13,12 @@ sys.path.insert(0, str(ROOT / "tests/integration"))
 import e2e
 
 
-async def native(run, steps):
+async def native(run, steps, entry="apps/client/App.tsx"):
     nsh = shutil.which("nsh") or Path(os.environ["LOCALAPPDATA"]) / "nsh/bin/nsh.exe"
     env = dict(os.environ, NYORU_HOME=str(run.home), NYORU_SERVICE_DIR=str(run.binaries["nyoru"].parent))
     env.pop("NYORU_TOKEN", None)
     process = await asyncio.create_subprocess_exec(
-        nsh, "test", "--target", "windows", "--headless", "apps/client/App.tsx",
+        nsh, "test", "--target", "windows", "--headless", entry,
         cwd=ROOT, stdin=e2e.PIPE, stdout=e2e.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
     )
     try:
@@ -35,6 +35,9 @@ async def native(run, steps):
         for flag in ("no input", "did not", "timed out", "timeout", "unavailable", "failed to", "ended", "PROMPT 2", "ANSWER", "DONE", "INVALID_ARGUMENT", "ERR_NSH", "not supported", "on screen"):
             if flag.encode() in output:
                 print("Diagnostic", flag)
+        for stage in ("Checking isolated fixture", "Uploading", "Downloading"):
+            if ("Failed while " + stage).encode() in output:
+                print("Failed while", stage)
         raise e2e.Failure("native host steps failed")
 
 
