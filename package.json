@@ -14,7 +14,7 @@
     "check": "cargo xtask check",
     "build:web": "pnpm --filter @nyoru/web build",
     "check:web": "pnpm --filter @nyoru/web check",
-    "check:nsh": "nsh check apps/client",
+    "check:nsh": "pwsh -NoProfile -File scripts/nsh-check.ps1",
     "generate:api": "node scripts/agent-api.mjs",
     "check:api": "node scripts/agent-api.mjs --check && node --test tests/sdk/client.test.mjs && pnpm --filter @nyoru/web exec tsc --strict --noEmit --module NodeNext --target ES2022 ../../tests/sdk/types.mts",
     "agent:check": "node scripts/agent-check.mjs",
