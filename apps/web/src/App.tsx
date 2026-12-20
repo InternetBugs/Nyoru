@@ -1,5 +1,5 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
-import {ArrowRightLeft,Bell,BookOpen,ChevronRight,CircleHelp,ClipboardList,Columns2,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
+import {ArrowRightLeft,Bell,BookOpen,ChevronRight,CircleHelp,ClipboardList,Columns2,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
 import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type PeerTransport,type Reminder,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
