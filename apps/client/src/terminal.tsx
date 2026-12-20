@@ -1,6 +1,7 @@
 import { Clipboard, Scroll, Text, View, cleanup, computed, effect, keymap, signal } from "nsh";
 import { Input, Terminal, type TerminalRef } from "nsh/base";
 import { sessionLabel } from "./model";
+import { fontFamily, fontSize } from "./settings";
 import { type SessionStream, oversized } from "./session-stream";
 import { identity, modal, report, selectSession, selected, session } from "./session-state";
 import { Action, Copy, Note, copyText, fieldClass } from "./ui";
@@ -16,7 +17,6 @@ export const palette = {
 type Tools = { find(): void; copy(): void; paste(): void; compose(text?: string): void; escape(): boolean };
 const tools = new Map<string, Tools>();
 export function terminalTools() { return tools.get(selected() ?? ""); }
-export const fontSize = signal(14);
 
 // The snapshot stays local. Limit the rendered result to a few nearby lines,
 // even if the native scrollback has ten thousand lines.
@@ -239,7 +239,7 @@ export function TerminalPane(p: { stream: SessionStream }) {
     <If when={!!history()}><Find lines={history()!} close={() => history.set(null)} /></If>
     <View class="min-h-0 flex-1 px-2" selectable onSelectionChange={e => selection.set(e.text)}>
       <Terminal ref={node => ref.set(node)} class="flex-1" testID={"tty-" + s.id} accessibilityLabel="终端"
-        fontFamily="Cascadia Mono" fontSize={fontSize()} lineHeight={fontSize() + 5} palette={palette} scrollback={10000}
+        fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} palette={palette} scrollback={10000}
         readOnly={!acceptingKeys()} sendComposing={false} onData={e => receive(e.data)} onResize={e => size.set(e)} />
     </View>
     <If when={editing()}><View class="flex-row items-center gap-2 bg-[#151930] p-2">

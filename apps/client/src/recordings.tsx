@@ -4,7 +4,8 @@ import { Terminal, type TerminalRef } from "nsh/base";
 import { describeError, localCall } from "./client";
 import type { SessionSummary } from "./model";
 import { activeSession, busy, refresh, run, updateSession } from "./session-state";
-import { fontSize, palette } from "./terminal";
+import { palette } from "./terminal";
+import { fontFamily, fontSize } from "./settings";
 import { Action, Note, Panel, Title } from "./ui";
 
 type Meta = { session_id: string; host_label: string; started: number; ended_reason: string; frames: number; truncated: boolean };
@@ -74,7 +75,7 @@ function Replay(p: { meta: Meta; back: () => void }) {
     <Title text={p.meta.host_label + " · 只读回放"} />
     <View selectable class="rounded-lg bg-[#0d1020] p-2" style={{ height: Math.max(180, Math.min(windowSize().height - 300, 490)) }}>
       <Terminal testID="replay-terminal" ref={node => terminal = node} class="flex-1" readOnly palette={palette}
-        fontSize={fontSize()} lineHeight={fontSize() + 5} scrollback={10000} />
+        fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} scrollback={10000} />
     </View>
     <View class="h-1 overflow-hidden rounded bg-[#303650]"><View class="h-1 bg-[#c1b2ff]" style={{ width: `${count() / frames * 100}%` }} /></View>
     <View class="flex-row flex-wrap items-center gap-2">

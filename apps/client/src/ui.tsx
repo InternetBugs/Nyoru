@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, Text, View, keymap, signal, windowSize, type JSX } from "nsh";
+import { Clipboard, Scroll, Text, View, cleanup, keymap, signal, windowSize, type JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { busy, dismiss, error, report } from "./session-state";
 
@@ -34,8 +34,13 @@ export function Title(p: { text: string }) {
   return <Text class="text-sm font-semibold text-[#e5e7fd]">{p.text}</Text>;
 }
 
+let requestClose: (() => void) | undefined;
+export function closeCurrentPanel() { requestClose?.(); }
+
 export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean; close?: () => void }) {
   const close = () => { if (!busy()) (p.close ?? dismiss)(); };
+  requestClose = close;
+  cleanup(() => { if (requestClose === close) requestClose = undefined; });
   keymap.bind("escape", close, { when: "always", overFocused: true });
   return <Dialog animation="none" accessibilityLabel={p.title} closeOnEscape={false} closeOnBackdropPress={false}
     closeOnSwipe={false} onCancel={close} backdropClass="bg-[#050716bb]">

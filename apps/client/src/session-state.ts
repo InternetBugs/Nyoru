@@ -3,6 +3,7 @@ import { call, client, currentRoute, describeError, localCall, setRoute, RpcErro
 import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
+import { loadSettings } from "./settings";
 
 export const identity = signal<Identity | null>(null);
 export const workspace = signal<Workspace>({ hosts: [], sessions: [] });
@@ -160,6 +161,7 @@ export async function bootstrap() {
     await refresh();
     if (peer() || storageKey) return;
     storageKey = "layout.v1." + home;
+    if (identity()?.local) await loadSettings(home);
     await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);
     if (saved && !tabs().length) {

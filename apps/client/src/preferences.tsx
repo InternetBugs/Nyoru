@@ -1,0 +1,70 @@
+import { Text, View, cleanup, effect, signal } from "nsh";
+import { Tray, Window } from "nsh/desktop";
+import icon from "../nyoru.png";
+import { defaultFont, fontFamily, fontSize, saveSettings, trayEnabled, trayReady } from "./settings";
+import { busy, dismiss, modal, peer, report, run, showPanel } from "./session-state";
+import { Action, Field, Note, Panel, Title } from "./ui";
+
+export function setupTray() {
+  const focus = () => Window.get("main")?.focus();
+  let active = true;
+  const remove = () => { if (trayReady()) { Tray.set(null); trayReady.set(false); } };
+  function update() {
+    if (!active) return;
+    if (!trayEnabled()) { remove(); return; }
+    try {
+      Tray.set({ icon, tooltip: "Nyoru", onClick: focus, menu: [
+        { label: "打开 Nyoru", onSelect: focus },
+        { label: "查看收件箱", onSelect: () => { focus(); if (!peer() && !modal()) showPanel("inbox"); } },
+        { type: "separator" },
+        { label: "退出窗口，保留后台会话", onSelect: () => {
+          if (modal() || busy()) { focus(); return; }
+          remove(); Window.get("main")?.close();
+        } },
+      ] });
+      trayReady.set(true);
+    } catch {
+      trayReady.set(false);
+      report(new Error("此环境无法使用系统托盘，关闭窗口仍会正常退出界面。"));
+    }
+  }
+  effect(() => { trayEnabled(); queueMicrotask(update); });
+  cleanup(() => { active = false; remove(); });
+}
+
+export function Preferences() {
+  const font = signal(fontFamily());
+  const size = signal(fontSize());
+  const tray = signal(trayEnabled());
+  const save = () => run(async () => {
+    await saveSettings(font(), size(), tray());
+    dismiss();
+  });
+  return <Panel title="桌面设置">
+    <Title text="终端字体" />
+    <View class="flex-row flex-wrap gap-2"><Each of={[defaultFont, "Consolas", "CaskaydiaCove Nerd Font Mono"]}>{name =>
+      <Action small label={name()} selected={font() === name()} onPress={() => font.set(name())} />}
+    </Each></View>
+    <Field label="已安装的等宽字体名称" value={font()} max={96} set={font.set} />
+    <View class="flex-row items-center gap-3">
+      <Action small label="减小字号" disabled={size() <= 10} onPress={() => size.set(size() - 1)} />
+      <Title text={size() + " pt"} />
+      <Action small label="增大字号" disabled={size() >= 26} onPress={() => size.set(size() + 1)} />
+      <Action small quiet label="恢复默认字体" onPress={() => { size.set(14); font.set(defaultFont); }} />
+    </View>
+    <View class="rounded-lg bg-[#0d1020] p-3">
+      <Text class="text-[#85e5cb]" style={{ fontFamily: font() || defaultFont, fontSize: size() }}>dev@host ~ $ echo 0123456789</Text>
+      <Text class="text-[#e0e4fa]" style={{ fontFamily: font() || defaultFont, fontSize: size() }}>中文  AaBb  →  λ  0O1lI</Text>
+    </View>
+    <Title text="关闭窗口时" />
+    <View class="flex-row gap-2">
+      <Action small label="退出界面" selected={!tray()} onPress={() => tray.set(false)} />
+      <Action small label="收起到系统托盘" selected={tray()} onPress={() => tray.set(true)} />
+    </View>
+    <Note text="两种方式都会保留后台会话。收起后，点击托盘图标可恢复窗口。" />
+    <Title text="快捷键" />
+    <Note text="Ctrl + Shift + T 新建本地终端　Ctrl + Shift + W 关闭标签　Ctrl + Tab 切换标签　Ctrl + Shift + D 分屏或合并" />
+    <Note text="Ctrl + F 查找　Ctrl + Shift + C / V 复制或粘贴　Ctrl + 加号 / 减号 临时调整字号　Ctrl + 0 恢复默认字号" />
+    <Action accent label="保存桌面设置" disabled={busy()} onPress={save} />
+  </Panel>;
+}

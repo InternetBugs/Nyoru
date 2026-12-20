@@ -13,7 +13,9 @@ import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
-import { TerminalPane, fontSize, terminalTools } from "./terminal";
+import { TerminalPane, terminalTools } from "./terminal";
+import { Preferences, setupTray } from "./preferences";
+import { fontSize, trayReady } from "./settings";
 import { Action, Field, Note, Panel, Title, fieldClass } from "./ui";
 import {
   activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
@@ -209,6 +211,7 @@ function Welcome() {
 }
 
 export function WorkspaceShell() {
+  setupTray();
   void bootstrap();
   cleanup(Notifications.on("press", e => { if (!peer() && !modal() && (e.id === "nyoru-inbox" || e.id === "nyoru-due")) showPanel("inbox"); }));
   const timer = setInterval(() => {
@@ -252,9 +255,11 @@ export function WorkspaceShell() {
       <View class={online() ? "h-2 w-2 rounded-full bg-[#85e5cb]" : "h-2 w-2 rounded-full bg-[#f1cf87]"} />
       <Text class="text-xs text-[#bbc2db]">{status()}</Text>
       <Text class="flex-1 text-xs text-[#939bb8]">{activeFrame() ? activeFrame()!.cols + " × " + activeFrame()!.rows : peer() ? "对端工作区" : "本机工作区"}</Text>
-      <Text class="text-xs text-[#939bb8]">关闭窗口后，后台会话继续运行</Text>
+      <Text class="text-xs text-[#939bb8]">{trayReady() ? "关闭窗口后收起到托盘" : "关闭窗口后，后台会话继续运行"}</Text>
+      <If when={identity()?.local}><Action small quiet label="设置" onPress={() => showPanel("preferences")} /></If>
     </View>
     <If when={modal() === "devices"}><Pairing /></If>
+    <If when={modal() === "preferences"}><Preferences /></If>
     <If when={modal() === "recordings"}><Recordings /></If>
     <If when={modal() === "backups"}><Backups /></If>
     <If when={modal() === "extensions"}><Extensions /></If>
