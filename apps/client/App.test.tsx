@@ -98,3 +98,20 @@ test("keeps the input frozen through polling after a lost IPC response", async (
   expect(app.count("text:命令栏")).toBe(0);
   expect(writes().length).toBe(1);
 });
+
+test("keeps focus in local dialogs and returns bare Escape to the shell", async () => {
+  const { app, writes } = await fixture([sample()]);
+  await app.press("id:session-demo");
+  await app.press("id:handoff");
+  await app.type("接收者 Agent ID，例如 codex", "peer");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("escape");
+  expect(app.count("text:发起交接")).toBe(0);
+  await app.press("查找");
+  await app.keyboard.press("escape");
+  expect(app.count("text:关闭查找")).toBe(0);
+  expect(writes().length).toBe(0);
+  await app.press("id:tty-demo");
+  await app.keyboard.press("escape");
+  expect(writes().map(r => r.data)).toEqual(["\x1b"]);
+});

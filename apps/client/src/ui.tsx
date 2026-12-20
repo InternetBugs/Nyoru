@@ -1,5 +1,5 @@
-import { Clipboard, Scroll, Text, View, signal, windowSize, type JSX } from "nsh";
-import { Input } from "nsh/base";
+import { Clipboard, Scroll, Text, View, keymap, signal, windowSize, type JSX } from "nsh";
+import { Dialog, Input } from "nsh/base";
 import { busy, dismiss, error, report } from "./session-state";
 
 export function Action(p: { label: string; onPress: () => void; disabled?: boolean; id?: string;
@@ -35,16 +35,19 @@ export function Title(p: { text: string }) {
 }
 
 export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean; close?: () => void }) {
-  return <View class="absolute inset-0 items-center justify-center bg-[#050716bb] p-4" role="dialog" accessibilityLabel={p.title}>
+  const close = () => { if (!busy()) (p.close ?? dismiss)(); };
+  keymap.bind("escape", close, { when: "always", overFocused: true });
+  return <Dialog animation="none" accessibilityLabel={p.title} closeOnEscape={false} closeOnBackdropPress={false}
+    closeOnSwipe={false} onCancel={close} backdropClass="bg-[#050716bb]">
     <View class="overflow-hidden rounded-xl border border-[#383f60] bg-[#191d35]" style={{ width: Math.min(windowSize().width - 36, p.wide ? 860 : 540), maxHeight: windowSize().height - 40 }}>
       <View class="h-14 shrink-0 flex-row items-center border-b border-[#303650] px-5">
         <Text class="flex-1 text-base font-semibold text-[#f2f3ff]">{p.title}</Text>
-        <Action label="关闭" quiet small disabled={busy()} onPress={p.close ?? dismiss} />
+        <Action label="关闭" quiet small disabled={busy()} onPress={close} />
       </View>
       <If when={!!error()}><Text class="px-5 pt-3 text-sm text-[#ffb6c1]">{error()}</Text></If>
       <Scroll class="min-h-0 shrink"><View class="gap-3 p-5">{p.children}</View></Scroll>
     </View>
-  </View>;
+  </Dialog>;
 }
 
 export async function copyText(value: string) {

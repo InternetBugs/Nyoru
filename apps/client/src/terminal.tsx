@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, Text, View, cleanup, computed, effect, signal } from "nsh";
+import { Clipboard, Scroll, Text, View, cleanup, computed, effect, keymap, signal } from "nsh";
 import { Input, Terminal, type TerminalRef } from "nsh/base";
 import { sessionLabel } from "./model";
 import { type SessionStream, oversized } from "./session-stream";
@@ -205,6 +205,12 @@ export function TerminalPane(p: { stream: SessionStream }) {
       return true;
     },
   };
+  // Leave bare Escape with the shell whenever the terminal has no transient UI.
+  effect(() => {
+    if (active() && !modal() && (editing() || history() || preview())) {
+      return keymap.bind("escape", () => actions.escape(), { when: "always", overFocused: true });
+    }
+  });
   tools.set(s.id, actions);
   cleanup(() => { disposed = true; tools.delete(s.id); });
 
