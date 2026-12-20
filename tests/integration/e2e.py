@@ -120,6 +120,10 @@ class Runtime:
         return values
 
     async def start_worker(self):
+        # A restarted Worker leaves its old socket file behind; remove it so
+        # the wait below observes the new bind, not the stale file.
+        if os.name != "nt":
+            (self.home / "worker.sock").unlink(missing_ok=True)
         self.worker = await self.service("nyoru-worker")
         # Service::bind creates the shared pipe namespace on Windows. Do not
         # race the daemon's creation of that key or its worker startup check.
