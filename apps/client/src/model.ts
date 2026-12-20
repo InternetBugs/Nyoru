@@ -8,6 +8,7 @@ export type Identity = {
   local: boolean;
   role: "owner" | "operate" | "observe" | "approve";
   version: string;
+  demo?: boolean;
 };
 
 export type HostSummary = {

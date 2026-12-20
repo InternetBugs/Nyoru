@@ -1,5 +1,7 @@
 param(
-  [switch]$BuildOnly
+  [switch]$BuildOnly,
+  [switch]$Demo,
+  [switch]$TestOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,18 +19,24 @@ if (-not (Test-Path $nshPath)) {
 
 Push-Location $root
 try {
-  $env:CARGO_TARGET_DIR = Join-Path $root 'target\nsh-debug'
-  rustup run stable cargo build --locked -p nyoru-worker -p nyorud -p nyoru | Out-Host
-  $env:NYORU_HOME = Join-Path $root '.nyoru-dev\desktop-nsh'
-  $env:NYORU_SERVICE_DIR = Join-Path $env:CARGO_TARGET_DIR 'debug'
   Remove-Item Env:NYORU_TOKEN -ErrorAction SilentlyContinue
-  if ($BuildOnly) {
-    & $nshPath build apps/client
-    $code = $LASTEXITCODE
+  $entry = if ($Demo) { 'apps/client/Demo.tsx' } else { 'apps/client/App.tsx' }
+  if ($TestOnly) {
+    & $nshPath test apps/client
+  } elseif ($BuildOnly) {
+    & $nshPath build $entry --release -o target/nsh-bytecode
   } else {
-    & $nshPath run apps/client --target windows --port 8791
-    $code = $LASTEXITCODE
+    if (!$Demo) {
+      $target = Join-Path $root 'target\nsh-debug'
+      rustup run stable cargo build --locked --target-dir $target -p nyoru-worker -p nyorud -p nyoru
+      if ($LASTEXITCODE) { throw '构建本机服务失败。' }
+      $env:NYORU_HOME = Join-Path $root '.nyoru-dev\desktop-nsh'
+      $env:NYORU_SERVICE_DIR = Join-Path $target 'debug'
+    }
+    $port = if ($Demo) { 8792 } else { 8791 }
+    & $nshPath run $entry --target windows --port $port
   }
+  $code = $LASTEXITCODE
 } finally {
   Pop-Location
 }

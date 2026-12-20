@@ -33,9 +33,10 @@ export class NyoruClient {
   // The owner credential stays in Rust. Each window gets a separate Worker lease.
   private readonly viewer = crypto.randomUUID();
   private starting?: Promise<string>;
+  constructor(private transport: Pick<typeof Nyoru, "start" | "rpc"> = Nyoru) {}
 
   async start() {
-    this.starting ??= Nyoru.start().catch((cause) => {
+    this.starting ??= this.transport.start().catch((cause) => {
       this.starting = undefined;
       throw cause;
     });
@@ -54,7 +55,7 @@ export class NyoruClient {
     };
     let raw: string;
     try {
-      raw = await Nyoru.rpc(JSON.stringify(request));
+      raw = await this.transport.rpc(JSON.stringify(request));
     } catch {
       this.starting = undefined;
       throw new RpcError(requestId ? "RESULT_UNKNOWN" : "OFFLINE", "后台连接中断", requestId);
@@ -94,6 +95,9 @@ export function describeError(error: unknown) {
 }
 
 export type Rpc = <T>(op: string, args?: RpcArgs) => Promise<T>;
-export const client = new NyoruClient();
+export let client = new NyoruClient();
+export function useTransport(transport: Pick<typeof Nyoru, "start" | "rpc">) {
+  client = new NyoruClient(transport);
+}
 export const call: Rpc = (op, args) => client.call(op, args);
 

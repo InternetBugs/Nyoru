@@ -19,6 +19,7 @@ function TitleBar() {
   return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center pl-4">
     <Image src={logo} class="mr-2 h-6 w-6" />
     <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
+    <If when={identity()?.demo}><Text class="mr-2 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
     <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
     <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
     <Action small quiet label="片段" onPress={() => showPanel("snippets")} />
