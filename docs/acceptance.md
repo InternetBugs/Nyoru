@@ -141,21 +141,23 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 | 跨网络显式中继 | 通过（仓库内原型） | `cargo test -p nyoru-mesh` · 直连不可用后显式使用 RelayServer 完成同步，RPC 继续端到端 TLS，Relay 只配对并转发字节。 |
 | 大文件分块传输 | 通过（隔离 SSH） | `tests/integration/large_transfer.py` · 5 MiB 乱序上传、确认范围查询、分块下载、最终 SHA-256、取消临时文件、启动后版本冲突和路径逃逸。Web 文件面已切换到同一分块接口，单次业务上限为 512 MiB。 |
 
-### 里程碑四仍无法证明的项
+### Windows 自用包与 Linux 公网实测（2026-12-20）
 
-- 系统密钥库尚未在真实 Linux 图形会话和 macOS Keychain 验证。Windows 结果不能代表所有桌面会话策略。
-- RelayServer 只在本机回环测试。真实公网地址、NAT 穿透、异构网络、Relay 部署认证、容量与断线重连策略仍未验收。
-- 大文件恢复状态目前保存在 Worker 内存中，Worker 退出会丢失传输状态。远端临时分块文件不会被自动提交，需重新发起传输或显式清理。真实网络中途断开、跨 Worker 重启续传和极端磁盘空间条件仍未验收。
+- 在 WSL Debian 构建 Linux x86_64 无界面服务端包，核对归档清单、四个程序的版本和架构，运行包内隔离 SSH 交接和 Daemon 重启回归。测试服务器为 Debian 12、systemd 252。确认无活动会话后升级，保留原数据目录。服务器上的四个程序与新包逐个一致。Worker、Daemon 和 Relay 均已启动并设为开机启动。Nyoru 只有中继监听公网 TCP 39463，管理接口保持本机 IPC。
+- 原失败记录中接收端等候 10 秒后退出，发送端在第 14 秒接入。NYR2 区分等待配对和 TLS 数据交换，使用随机挑战验证票据并按角色配对。已轮换旧票据，文件权限为 root 所有、0600，systemd 通过 LoadCredential 注入。旧版与 NYR2 不能混用。
+- [公网联动脚本](../tests/integration/public_relay.py) 在两端使用隔离工作区，两次通过。主机资料单独发送时 Linux 拒绝无凭据登录。第二次接收开始 14 秒后 Windows 发送选中的临时密钥，双方收据一致。受限 RPC 仅能看到一台主机，管理请求被拒。Linux Worker 经回环反向转发连接临时 SSH 夹具，两次回答在同一终端各执行一次。撤销 Agent 后 RPC 被拒，撤销配对后导入凭据锁定。服务器正式工作区没有保留测试配对。
+- Windows 另用临时密钥验证真实 OpenSSH SFTP。服务器临时监听仅绑定回环，限制为隔离目录中的 SFTP，Windows 经 SSH 本地转发连接。系统密钥库锁定后再次解锁成功。乱序上传 5 MiB 加 137 字节，在一个分块确认后关闭隧道，离线查询已确认范围。重新建立隧道后仅补齐其余分块，Linux sha256sum 与 Windows 下载结果均匹配原文件。已清理临时服务、文件和 Windows 凭据条目。
+- [大文件回归](../tests/integration/large_transfer.py) 补验开始时指定的 SHA-256 不允许在提交时替换。Web 逐块读取上传文件并增量计算校验值，下载使用分块 Blob。通过 Web 类型检查、构建、Windows 便携包内容核对、普通与演示工作区隔离、关窗后后台存活测试。
 
-## 真实 Linux 服务器部署记录（2026-12-20）
+两个归档位于本机 release/self-8bf3470。程序源码为 8bf3470，Windows 增加了 5df64ca 的 Personal.cmd，四个 EXE 与实测程序一致。
 
-- 目标服务器是 `43.129.181.246`，系统为 Debian 12、x86_64 和 systemd 252。服务器约有 1 GiB 内存和 17 GiB 可用磁盘。
-- 当前仓库 `main` 在本机 WSL Debian 构建了 `Nyoru-0.1.0-linux-x86_64-server.tar.gz`。包内校验、四个程序版本检查、三个 systemd 单元静态检查和隔离 SSH 回归均通过。
-- 已部署 `nyoru-worker.service`、`nyorud.service` 和 `nyoru-relay.service`。三个服务在服务器上均为 `active`，Relay 监听 TCP `39463`。Relay 票据使用 systemd `LoadCredential` 从 `/etc/nyoru/relay.token` 注入，文件权限为 `0600`。
-- Windows 便携包是 `release/Nyoru-0.1.0-windows-x64-4.zip`，SHA-256 为 `DB771BC975712F9BD5B352D621740E9FB20E4FD812320B1C9822AFB141C13A67`。Linux 服务端包的 SHA-256 为 `CFAA1511E73CED357F6EB2271F1D54E835FE98FAD772B226C460143476D7DD8A`。
-- 真实网络预检显示 Windows 端通过公网 Relay 地址建立了配对连接，TLS 通道可达。主机快照导入在远端 Worker 返回 `FORBIDDEN`，随后保持 `PEER_TIMEOUT`，尚未把该次测试记为跨机同步通过。生产 `/var/lib/nyoru` 未被清空，另用 `/tmp/nyoru-cross-os-remote` 做了隔离复测。
+| 自用归档 | SHA-256 |
+|---|---|
+| Nyoru-0.1.0-windows-x64-2.zip | 8C62358448F88C3D2BF9630AF242369CC76AEF2F4C4DB2C00AFA52BB88B190D2 |
+| Nyoru-0.1.0-linux-x86_64-server.tar.gz | E24E17471F41F986FC48ECEBA2167D333977C43DE37A3898455A97977953C9FE |
 
-### 本次真实部署仍无法证明的项
+### 仍未验收的范围
 
-- Windows 与服务器 Worker 的主机快照、凭据同步和受限 RPC 仍需修复后重新验收。当前证据证明 Relay 进程可部署、端口可达和双端 TLS 会话能建立，不能证明业务同步已经完成。
-- 服务器上的 Linux 桌面端和 macOS 仍按用户要求暂缓。服务器只部署无界面后台和中继。
+- Windows 的系统密钥库结果仅适用于本次桌面会话。Linux 桌面和 macOS 暂缓。
+- 公网中继仅验证一条真实路径。NAT 穿透、跨网直连、多网络切换、长时间断线和容量仍待验证。配对依赖当前 Worker，重启后需要重新配对。
+- 续传验证使用 Worker API，在已确认分块之间断开隧道。未验证写入过程中丢包、界面自动续传、接近 512 MiB 上限和磁盘空间不足。传输状态仅保留在 Worker 内存中，Worker 重启后需重新发起并核对未提交的临时文件。
