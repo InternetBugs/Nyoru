@@ -26,6 +26,7 @@ test("opens and observes a local terminal through the native client", async () =
   let handedOff = false;
   let handoffTarget = "";
   let handoffNote = "";
+  let inputData = "";
   const app = await open("./App.tsx", {
     width: 1200,
     height: 800,
@@ -33,7 +34,7 @@ test("opens and observes a local terminal through the native client", async () =
       "nyoru-native": {
         "Nyoru.start": async () => "test-home",
         "Nyoru.rpc": async (raw: string) => {
-          const request = JSON.parse(raw) as { op: string; to?: string; note?: string };
+          const request = JSON.parse(raw) as { op: string; to?: string; note?: string; data?: string };
           if (request.op === "whoami") {
             return JSON.stringify({ ok: true, data: { id: "owner", owner: true, local: true, role: "owner", version: "test" } });
           }
@@ -50,6 +51,10 @@ test("opens and observes a local terminal through the native client", async () =
             handedOff = true;
             return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", recipient: "codex", can_write: false, cols: 80, rows: 24 } });
           }
+          if (request.op === "input") {
+            inputData = request.data ?? "";
+            return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", can_write: true, cols: 80, rows: 24 } });
+          }
           if (request.op === "resize" || request.op === "heartbeat") {
             return JSON.stringify({ ok: true, data: { session_id: "session-1", host_id: "local", name: "测试终端", epoch: 1, seq: 2, status: "live", controller: "owner", can_write: true, cols: 80, rows: 24 } });
           }
@@ -64,6 +69,9 @@ test("opens and observes a local terminal through the native client", async () =
   expect(app.texts()).toContain("画面序列");
   expect(app.texts()).toContain("2");
   expect(app.texts()).toContain("序列 2");
+  await app.type("输入命令，按 Enter 发送", "echo nsh");
+  await app.press("发送");
+  expect(inputData).toContain("echo nsh\n");
   await app.press("id:handoff");
   await app.waitFor("text:交接当前终端");
   await app.type("接收者 Agent ID，例如 codex", "codex");

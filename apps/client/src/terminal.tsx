@@ -53,37 +53,40 @@ export function TerminalPane(props: TerminalProps) {
   };
   return (
     <View class="flex-1 bg-[#090d13]" accessibilityDescription={activeSession()?.session_id ?? "empty-terminal"}>
-      {activeSession() ? <View class="flex-1 bg-[#090d13]">
-        <View class="h-10 flex-row items-center border-b border-[#27303b] bg-[#101720] px-4">
-          <Text class="text-sm font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
-          <View class="flex-1" />
-          <Text class="text-xs text-[#8290a4]">{activeFrame() ? `序列 ${activeFrame()!.seq}` : "未连接"}</Text>
-        </View>
-        <View class="flex-1 p-3">
-          <TerminalCanvas onResize={props.onResize} />
-        </View>
-        <View class="border-t border-[#27303b] bg-[#101720] p-3">
-          <View class="flex-row items-center gap-2">
-            <Text class="text-sm text-[#77869b]">›</Text>
-            <Input
-              value={command()}
-              onChange={(event: { value: string }) => command.set(event.value)}
-              onSubmit={submit}
-              submitBehavior="submit"
-              class="flex-1 rounded border border-[#394555] bg-[#0c121a] px-3 py-2 text-sm text-[#edf2ff]"
-              placeholder="输入命令，按 Enter 发送"
-              disabled={!activeSession()!.can_write || props.busy}
-            />
-            <Button onPress={submit} disabled={!activeSession()!.can_write || props.busy || !command().trim()}>
-              <Text>发送</Text>
-            </Button>
+      <If when={!!activeSession()}>
+        <View class="flex-1 bg-[#090d13]">
+          <View class="h-10 flex-row items-center border-b border-[#27303b] bg-[#101720] px-4">
+            <Text class="text-sm font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
+            <View class="flex-1" />
+            <Text class="text-xs text-[#8290a4]">{activeFrame() ? `序列 ${activeFrame()!.seq}` : "未连接"}</Text>
           </View>
-          {!activeSession()!.can_write && <Text class="mt-2 text-xs text-[#8290a4]">当前是旁观模式，领取并确认接手后才能输入。</Text>}
+          <View class="flex-1 p-3">
+            <TerminalCanvas onResize={props.onResize} />
+          </View>
+          <View class="border-t border-[#27303b] bg-[#101720] p-3">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-sm text-[#77869b]">›</Text>
+              <Input
+                value={command()}
+                onChange={(event: { value: string }) => command.set(event.value)}
+                onSubmit={submit}
+                submitBehavior="submit"
+                class="flex-1 rounded border border-[#394555] bg-[#0c121a] px-3 py-2 text-sm text-[#edf2ff]"
+                placeholder="输入命令，按 Enter 发送"
+                disabled={!activeSession()!.can_write || props.busy}
+              />
+              <Button onPress={submit} disabled={!activeSession()!.can_write || props.busy || !command().trim()}>
+                <Text>发送</Text>
+              </Button>
+            </View>
+            <If when={!activeSession()!.can_write}><Text class="mt-2 text-xs text-[#8290a4]">当前是旁观模式，领取并确认接手后才能输入。</Text></If>
+          </View>
         </View>
-      </View> : <View class="flex-1 items-center justify-center bg-[#0d131b] p-8">
+      </If>
+      <If when={!activeSession()}><View class="flex-1 items-center justify-center bg-[#0d131b] p-8">
         <Text class="text-2xl font-semibold text-[#edf2ff]">选择一个终端</Text>
         <Text class="mt-3 text-center text-sm leading-6 text-[#8d9bad]">从左侧打开本地 PowerShell 或选择一台已解锁的主机。终端画面和会话控制都在这个原生窗口内完成。</Text>
-      </View>}
+      </View></If>
     </View>
   );
 }
