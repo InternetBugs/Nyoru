@@ -27,7 +27,7 @@ $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '../..')).FullName
 $package = Get-Item -LiteralPath $PackageDir
 if (-not $package.PSIsContainer) { throw '请指定便携目录。' }
 $desktop = 'Nyoru Desktop.exe'
-$files = $desktop, 'nyoru-worker.exe', 'nyorud.exe', 'nyoru.exe', 'Demo.cmd', '使用说明.txt'
+$files = $desktop, 'nyoru-worker.exe', 'nyorud.exe', 'nyoru.exe', 'Demo.cmd', 'Personal.cmd', '使用说明.txt'
 
 function Assert-NyoruPackage {
     $archive = [IO.Path]::TrimEndingDirectorySeparator($package.FullName) + '.zip'
@@ -45,6 +45,11 @@ function Assert-NyoruPackage {
         }
         $launcher = [IO.File]::ReadAllText((Join-Path $package.FullName 'Demo.cmd'))
         if (-not $launcher.Contains('"%~dp0Nyoru Desktop.exe" --demo')) { throw 'Demo.cmd 演示启动参数不符。' }
+        $personal = [IO.File]::ReadAllText((Join-Path $package.FullName 'Personal.cmd'))
+        if (-not $personal.Contains('set "NYORU_HOME=%LOCALAPPDATA%Nyorupersonal"') -or
+            -not $personal.Contains('start "" "%~dp0Nyoru Desktop.exe"') -or $personal.Contains('--demo')) {
+            throw 'Personal.cmd 未指定独立自用工作区。'
+        }
     } finally { $zip.Dispose() }
 
     # Compare a full PNG frame in the PE resource table. A generic Explorer icon cannot pass.

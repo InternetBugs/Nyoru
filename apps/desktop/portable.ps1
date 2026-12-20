@@ -99,10 +99,15 @@ try {
     }
     $demo = '@echo off', 'setlocal DisableDelayedExpansion', 'start "" "%~dp0Nyoru Desktop.exe" --demo'
     [IO.File]::WriteAllLines((Join-Path $payload 'Demo.cmd'), $demo, [Text.Encoding]::ASCII)
+    $personal = '@echo off', 'setlocal DisableDelayedExpansion', 'if not defined LOCALAPPDATA exit /b 1',
+        'set "NYORU_HOME=%LOCALAPPDATA%Nyorupersonal"', 'start "" "%~dp0Nyoru Desktop.exe"'
+    [IO.File]::WriteAllLines((Join-Path $payload 'Personal.cmd'), $personal, [Text.Encoding]::ASCII)
     $instructions = @"
 Nyoru $version  Windows x64 技术原型
 
 请完整解压，保留四个 EXE 在同一目录。系统需要 WebView2 Runtime。
+双击 Personal.cmd 打开独立自用工作区，数据保存在 %LOCALAPPDATA%Nyorupersonal。
+首次进入时主机列表为空。以后使用同一个入口，开发预览的连接和配置不会自动迁入。
 双击 Demo.cmd 体验隔离演示，使用虚构主机，不会登录真实 SSH。
 双击 Nyoru Desktop.exe 打开普通工作区。nyoru.exe 是命令行工具。
 
