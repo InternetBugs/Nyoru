@@ -1,5 +1,7 @@
 //! Rust capabilities owned by the NSH client.
 
+mod downloads;
+
 use std::{
     env,
     path::{Path, PathBuf},
@@ -28,6 +30,21 @@ pub struct Nyoru;
 
 #[module]
 impl Nyoru {
+    /// Stage one download beside its chosen destination. Existing files stay untouched.
+    pub async fn begin_download(id: String, path: String, size: u32) -> Result<(), String> {
+        downloads::begin(&id, PathBuf::from(path), size)
+    }
+
+    /// A chunk must start at the next expected byte offset.
+    pub async fn append_download(id: String, offset: u32, data: String) -> Result<(), String> {
+        downloads::append(&id, offset, &data)
+    }
+
+    /// Publish only after the Worker has verified the final checksum.
+    pub async fn end_download(id: String, commit: bool) -> Result<(), String> {
+        downloads::end(&id, commit)
+    }
+
     /// Starts the local services when needed and returns the active data directory.
     pub async fn start() -> Result<String, String> {
         let home = nyoru_protocol::default_home();
