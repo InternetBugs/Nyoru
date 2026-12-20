@@ -48,7 +48,10 @@ export function Access() {
         <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => select(t())} />}
       </Each></View>
       <If when={tab() === "已授权"}>
-        <Action label="加密备份与恢复" disabled={busy()} onPress={() => showPanel("backups")} />
+        <View class="flex-row flex-wrap gap-2">
+          <Action small label="加密备份与恢复" disabled={busy()} onPress={() => showPanel("backups")} />
+          <Action small label="扩展管理" disabled={busy()} onPress={() => showPanel("extensions")} />
+        </View>
         <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
         <Each of={agents()}>{a => <View class="gap-2 border-t border-[#343a58] pt-3">
           <Title text={a().label + " · " + modes[a().mode]} />
