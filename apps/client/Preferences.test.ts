@@ -1,15 +1,16 @@
 import { expect, test } from "nsh/test";
 import { fixture, sample } from "./fixture";
 
-test("persists only the selected workspace font and close behavior across restarts", async () => {
+test("persists only the selected workspace font, theme, sidebar width and close behavior across restarts", async () => {
   const { app, requests } = await fixture([sample()], undefined, { width: 840 });
   await app.press("设置");
+  await app.press("晨间浅色");
   await app.press("Consolas");
   await app.press("增大字号");
   await app.press("收起到系统托盘");
   await app.press("保存桌面设置");
   const saved = app.storage();
-  expect(JSON.parse(saved["desktop.v1.test-home"])).toEqual({ font: "Consolas", size: 15, tray: true });
+  expect(JSON.parse(saved["desktop.v1.test-home"])).toEqual({ font: "Consolas", size: 15, tray: true, theme: "light", sidebarWidth: 240 });
   const restored = await fixture([], undefined, { storage: saved });
   await restored.app.press("设置");
   expect(restored.app.texts()).toContain("15 pt");

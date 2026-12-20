@@ -6,7 +6,8 @@ import { call, RpcError } from "./client";
 import { currentHost } from "./hosts";
 import { busy, dismiss, run } from "./session-state";
 import { Transfer, joinRemote, maxFileSize } from "./transfer";
-import { Action, Copy, Field, Note, Panel, Title, fieldClass } from "./ui";
+import { Action, Copy, Field, Note, Panel, Title, fieldClass, fieldStyle } from "./ui";
+import { theme } from "./theme";
 
 type Entry = { name: string; size: number; is_dir: boolean };
 type Document = { path: string; text: string; version: string };
@@ -136,7 +137,7 @@ export function Files() {
     <If when={task()}>{job => <View class="gap-2">
       <Title text={job().path} />
       <Note text={sizeLabel(job().offset()) + " / " + sizeLabel(job().size)} />
-      <View class="h-1 rounded bg-[#2d3550]"><View class="h-1 rounded bg-[#85e5cb]" style={{ width: `${job().offset() * 100 / Math.max(1, job().size)}%` }} /></View>
+      <View class="h-1 rounded" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1 rounded" style={{ backgroundColor: theme().mint, width: `${job().offset() * 100 / Math.max(1, job().size)}%` }} /></View>
       <If when={job().state() === "running"}><Action label="暂停" onPress={() => job().pause()} /></If>
       <If when={job().state() === "paused"}><Action label="查询进度并继续" disabled={busy()} onPress={() => void run(() => transfer(job()))} /></If>
       <If when={job().state() !== "running"}>
@@ -162,17 +163,17 @@ export function Files() {
       </View>
     </If>
     <If when={!draft() && !task() && !change() && !upload()}>
-      <View class="flex-row items-center gap-2">
-        <Action label="上级" disabled={busy() || dir() === "."} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "."))} />
-        <Input class={fieldClass + " flex-1"} value={address()} onChange={e => address.set(e.value)} placeholder="相对登录目录的路径" onSubmit={() => void run(() => list(address()))} />
-        <Action label="前往" onPress={() => void run(() => list(address()))} disabled={busy()} />
-        <Action label="新建目录" onPress={() => prompt("mkdir")} disabled={busy()} />
-        <Action label="上传" accent onPress={choose} disabled={busy()} />
+      <View class="flex-row flex-wrap items-center gap-1.5">
+        <Action small label="上级" disabled={busy() || dir() === "."} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "."))} />
+        <Input class={fieldClass + " min-w-[120px] flex-1"} style={fieldStyle()} value={address()} onChange={e => address.set(e.value)} placeholder="相对登录目录的路径" onSubmit={() => void run(() => list(address()))} />
+        <Action small label="前往" onPress={() => void run(() => list(address()))} disabled={busy()} />
+        <Action small label="新建目录" onPress={() => prompt("mkdir")} disabled={busy()} />
+        <Action small label="上传" accent onPress={choose} disabled={busy()} />
       </View>
       <If when={!entries().length}><Note text={busy() ? "正在读取目录…" : "目录为空"} /></If>
-      <Each of={entries()}>{item => <View class="flex-row items-center gap-2 border-b border-[#2a304b] pb-2">
-        <View role="button" class="flex-1 motion-safe:transition-colors motion-safe:duration-150 hover:bg-[#191e37] rounded-md py-2" disabled={busy()} onPress={() => open(item())}>
-          <Text class={item().is_dir ? "text-sm text-[#c1b2ff]" : "text-sm text-[#f2f3ff]"}>{item().name + (item().is_dir ? "/" : "")}</Text>
+      <Each of={entries()}>{item => <View class="flex-row items-center gap-2 border-b pb-2" style={{ borderColor: theme().borderSubtle }}>
+        <View role="button" class="flex-1 rounded-[6px] px-2 py-2 motion-safe:transition-colors motion-safe:duration-150" disabled={busy()} onPress={() => open(item())}>
+          <Text class="text-sm" style={{ color: item().is_dir ? theme().accentLabel : theme().textPrimary }}>{item().name + (item().is_dir ? "/" : "")}</Text>
         </View>
         <If when={!item().is_dir}><Note text={sizeLabel(item().size)} /><Action small label="下载" disabled={busy()} onPress={() => download(item())} /></If>
         <Action small label="重命名" disabled={busy()} onPress={() => prompt("rename", item().name)} />

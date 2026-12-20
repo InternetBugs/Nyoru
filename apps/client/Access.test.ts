@@ -37,6 +37,7 @@ test("shares the remote terminal without granting input or accepting a handoff",
     if (op === "agents") return { ok: true, data: [{ id: "muse", label: "Muse", mode: "observe", expires, host_ids: ["test-host"] }] };
   });
   await app.press("id:session-demo");
+  await app.press("更多操作");
   await app.press("协作");
   await app.press("邀请旁观");
   expect(requests.find(r => r.op === "share")).toMatchObject({ to: "muse", epoch: 1, session_id: "demo" });

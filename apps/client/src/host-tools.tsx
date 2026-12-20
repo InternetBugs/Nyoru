@@ -4,6 +4,7 @@ import { currentHost } from "./hosts";
 import { busy, run, workspace } from "./session-state";
 import { loadReminders, reminders } from "./alerts";
 import { Action, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 type Forward = { id: string; live: boolean; target_host: string; target_port: number; listen_port: number };
 type Reverse = { id: string; live: boolean; remote_port: number; local_port: number };
@@ -44,7 +45,7 @@ export function Tunnels() {
   ];
   return <Panel title={"端口转发 · " + host.name}>
     <Note text="本地转发只在回环地址监听。反向转发由 SSH 服务端监听，请确认对端可以访问所选本机服务。后台重启后需要重新建立。" />
-    <Each of={rows()} key={f => f.id}>{f => <View class="gap-2 border-b border-[#343a58] pb-3">
+    <Each of={rows()} key={f => f.id}>{f => <View class="gap-2 border-b pb-3" style={{ borderColor: theme().border }}>
       <View selectable><Title text={f().text} /></View>
       <View class="flex-row items-center justify-between">
         <Note warning={!f().live} text={f().live ? "转发中" : "已失效"} />
@@ -92,7 +93,7 @@ export function Reminders() {
   });
   return <Panel title="到期提醒">
     <Note text="收件箱显示七天内到期和已过期的事项。开启系统通知后，只提示有事项需要查看。" />
-    <Each of={reminders()} key={r => r.id}>{r => <View class="gap-1 border-b border-[#343a58] pb-3">
+    <Each of={reminders()} key={r => r.id}>{r => <View class="gap-1 border-b pb-3" style={{ borderColor: theme().border }}>
       <Title text={r().title} />
       <If when={!!r().note}><Note text={r().note!} /></If>
       <View class="flex-row items-center justify-between gap-2">

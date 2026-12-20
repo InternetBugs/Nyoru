@@ -3,6 +3,7 @@ import { Tray, Window } from "nsh/desktop";
 import icon from "../nyoru.png";
 import { defaultFont, fontFamily, fontSize, saveSettings, trayEnabled, trayReady } from "./settings";
 import { busy, dismiss, modal, peer, report, run, showPanel } from "./session-state";
+import { theme, themeChoice, themeOptions, type ThemeChoice } from "./theme";
 import { Action, Field, Note, Panel, Title } from "./ui";
 
 export function setupTray() {
@@ -36,11 +37,17 @@ export function Preferences() {
   const font = signal(fontFamily());
   const size = signal(fontSize());
   const tray = signal(trayEnabled());
+  const selectedTheme = signal<ThemeChoice>(themeChoice());
   const save = () => run(async () => {
-    await saveSettings(font(), size(), tray());
+    await saveSettings(font(), size(), tray(), selectedTheme());
     dismiss();
   });
   return <Panel title="桌面设置">
+    <Title text="外观主题" />
+    <View class="flex-row flex-wrap gap-2"><Each of={themeOptions}>{opt =>
+      <Action small label={opt().label} selected={selectedTheme() === opt().id} onPress={() => selectedTheme.set(opt().id)} />}
+    </Each></View>
+    <Note text="可选择夜猫深色、专业中性深色、晨间浅色，或跟随系统明暗。" />
     <Title text="终端字体" />
     <View class="flex-row flex-wrap gap-2"><Each of={[defaultFont, "Consolas", "CaskaydiaCove Nerd Font Mono"]}>{name =>
       <Action small label={name()} selected={font() === name()} onPress={() => font.set(name())} />}
@@ -52,9 +59,9 @@ export function Preferences() {
       <Action small label="增大字号" disabled={size() >= 26} onPress={() => size.set(size() + 1)} />
       <Action small quiet label="恢复默认字体" onPress={() => { size.set(14); font.set(defaultFont); }} />
     </View>
-    <View class="rounded-lg bg-[#0d1020] p-3">
-      <Text class="text-[#85e5cb]" style={{ fontFamily: font() || defaultFont, fontSize: size() }}>dev@host ~ $ echo 0123456789</Text>
-      <Text class="text-[#e0e4fa]" style={{ fontFamily: font() || defaultFont, fontSize: size() }}>中文  AaBb  →  λ  0O1lI</Text>
+    <View class="rounded-[10px] border p-3" style={{ backgroundColor: theme().termBg, borderColor: theme().border }}>
+      <Text style={{ fontFamily: font() || defaultFont, fontSize: size(), color: theme().mint }}>dev@host ~ $ echo 0123456789</Text>
+      <Text style={{ fontFamily: font() || defaultFont, fontSize: size(), color: theme().termFg }}>中文  AaBb  →  λ  0O1lI</Text>
     </View>
     <Title text="关闭窗口时" />
     <View class="flex-row gap-2">

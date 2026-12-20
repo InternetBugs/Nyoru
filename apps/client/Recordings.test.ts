@@ -34,7 +34,8 @@ test("only starts a recording after confirmation on a public live SSH session", 
     if (op === "recording_start") { f.recording = true; return { ok: true, data: f }; }
   });
   await app.press("id:session-demo");
-  await app.press("id:recordings");
+  await app.press("更多操作");
+  await app.press("录像");
   await app.press("录制当前会话");
   expect(requests.some(r => r.op === "recording_start")).toBe(false);
   await app.press("确认录制当前会话");

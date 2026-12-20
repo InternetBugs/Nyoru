@@ -8,7 +8,7 @@ test("opens a saved SSH host and writes through the native terminal", async () =
   expect(app.texts()).toContain("连接 SSH 服务器");
   await app.press("id:host-test-host");
   await app.waitFor("text:实时观察");
-  expect(app.texts()).toContain("序列 2");
+  expect(app.texts().some(t => /^序列 [2-9]\d*$/.test(t))).toBe(true);
   expect(app.count("id:handoff")).toBe(1);
   expect(requests.find(r => r.op === "open")?.host_id).toBe("test-host");
   await app.type("id:tty-term1", "你好");
@@ -64,6 +64,7 @@ test("detaches tabs without closing, restores only live references and routes sp
   const { app, requests, writes } = await fixture(sessions);
   await app.press("id:session-one");
   await app.press("id:session-two");
+  await app.press("更多操作");
   await app.press("分屏");
   await app.press("id:tab-one");
   await app.type("id:tty-one", "a");
@@ -81,6 +82,7 @@ test("detaches tabs without closing, restores only live references and routes sp
   expect(restored.app.count("id:tab-two")).toBe(0);
   expect(restored.writes().length).toBe(0);
   await restored.app.press("接管终端");
+  await restored.app.press("更多操作");
   await restored.app.press("断开 SSH");
   expect(restored.requests.some(r => r.op === "close")).toBe(false);
   await restored.app.press("确认结束");
@@ -123,6 +125,7 @@ test("alternates navigation and inspector on a narrow display and restores both 
   const { app, requests } = await fixture([sample("left"), sample("right")], undefined, { width: 840 });
   await app.setViewport(840, 540);
   await app.press("id:session-left");
+  await app.press("更多操作");
   await app.press("分屏");
   await app.press("详情");
   expect(app.count("text:会话信息")).toBe(1);

@@ -2,6 +2,7 @@ import { Text, View, computed, signal } from "nsh";
 import { localCall, peerRpc, type Transport } from "./client";
 import { busy, refresh, run, switchDevice, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 type Invite = { workspace: string; sync: string; rpc: string; device: string; device_key: string; proof: string };
 type Receipt = { host_id: string; version: number; credential: boolean; sealed?: boolean };
@@ -159,7 +160,7 @@ export function Pairing() {
       <If when={!!info()?.sync_addr}><Title text={"资料接收  " + info()?.sync_addr} /><Copy value={info()!.sync_addr!} /></If>
       <If when={!!info()?.rpc_addr}><Title text={"终端监听  " + info()?.rpc_addr} /><Copy value={info()!.rpc_addr!} /></If>
       <If when={receipt()}>{r => <Note text={"对端已确认版本 " + r().version + (r().sealed ? "，含密封凭据" : r().credential ? "，含凭据" : "，仅资料")} />}</If>
-      <If when={info()?.last_sync}>{r => <Text class="text-sm text-[#85e5cb]">{r().ok ? "已收到主机资料" : "接收失败，请检查两端授权和版本"}</Text>}</If>
+      <If when={info()?.last_sync}>{r => <Text class="text-sm" style={{ color: theme().mint }}>{r().ok ? "已收到主机资料" : "接收失败，请检查两端授权和版本"}</Text>}</If>
     </If>
     <View class="flex-row justify-end gap-2">
       <Action label="刷新状态" small disabled={busy()} onPress={() => void run(load)} />

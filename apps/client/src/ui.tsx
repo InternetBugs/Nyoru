@@ -1,27 +1,56 @@
 import { Canvas, Clipboard, Path2D, Scroll, Text, View, cleanup, createMotion, keymap, signal, windowSize, type JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { busy, dismiss, error, report } from "./session-state";
+import { theme } from "./theme";
 
-export type IconName = "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access" | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "minimize" | "maximize" | "close";
+export type IconName =
+  | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
+  | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
+  | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
+  | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock"
+  | "split" | "grid" | "list" | "upload" | "shield" | "cpu" | "memory" | "sparkle";
 
+// Lucide-inspired 24x24 single-weight stroke icons.
 const iconPathData: Record<IconName, string> = {
-  hosts: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
-  host: "M4 4h16v7H4z M4 13h16v7H4z M7 7.5h.01 M7 16.5h.01 M11 7.5h6 M11 16.5h6",
-  active: "M3 12h4l2-6 5 12 2-6h5",
-  handoff: "M4 8h14 M15 5l3 3-3 3 M20 16H6 M9 13l-3 3 3 3",
-  snippets: "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 4l-4 16",
-  inbox: "M4 13l3-9h10l3 9v7H4z M4 13h5l2 3h2l2-3h5",
-  access: "M12 3l8 3v6c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V6z M8 12l2.5 2.5L16 9",
-  activity: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2",
-  devices: "M3 4h13v11H3z M7 19h5 M9.5 15v4 M17 8h4v12h-4z M18.5 17h.01",
-  terminal: "M4 4h16v16H4z M7 9l3 3-3 3 M12 15h5",
+  home: "M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v6H4.5A1.5 1.5 0 0 1 3 20z",
+  hosts: "M4 5.5A1.5 1.5 0 0 1 5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5z M13 5.5A1.5 1.5 0 0 1 14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5z M4 14.5A1.5 1.5 0 0 1 5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5z M13 14.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5z",
+  host: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 9.5z M3 14.5A1.5 1.5 0 0 1 4.5 13h15a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z M7 7.5h.01 M7 16.5h.01 M11 7.5h6 M11 16.5h6",
+  active: "M2.5 12H6l2.5-6.5L13 18.5l2.5-6.5H21.5",
+  handoff: "M4 8.5h15.5 M16 5l3.5 3.5L16 12 M20 15.5H4.5 M8 12l-3.5 3.5L8 19",
+  snippets: "M8.5 7 3.5 12l5 5 M15.5 7l5 5-5 5 M13.5 4.5l-3 15",
+  inbox: "M4 13h4.5l1.8 2.8h3.4L15.5 13H20 M4 13 6.2 5.4A2 2 0 0 1 8.1 4h7.8a2 2 0 0 1 1.9 1.4L20 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z",
+  access: "M12 3 19.5 6v5.8c0 4.6-3.1 7.7-7.5 9.2-4.4-1.5-7.5-4.6-7.5-9.2V6z M9 12l2.1 2.1L15.2 10",
+  activity: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17z M12 7.5v4.8l3.2 2",
+  devices: "M3.5 5.5A1.5 1.5 0 0 1 5 4h9.5A1.5 1.5 0 0 1 16 5.5v8a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z M7.5 18.5h4.5 M9.75 15v3.5 M17.5 9.5A1.5 1.5 0 0 1 19 8h1a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19h-1a1.5 1.5 0 0 1-1.5-1.5z M19.5 16.5h.01",
+  terminal: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M7.5 9.5 10.5 12l-3 2.5 M12.5 15h4",
   plus: "M12 5v14 M5 12h14",
-  more: "M5 12h.01 M12 12h.01 M19 12h.01",
-  chevron: "M9 5l7 7-7 7",
-  minimize: "M5 12h14",
-  maximize: "M6 6h12v12H6z",
-  close: "M6 6l12 12 M18 6L6 18",
+  more: "M6 12h.01 M12 12h.01 M18 12h.01",
+  chevron: "M9.5 6 15.5 12l-6 6",
+  chevronLeft: "M14.5 6 8.5 12l6 6",
+  minimize: "M6 12h12",
+  maximize: "M6.5 6.5h11v11h-11z",
+  close: "M6.5 6.5l11 11 M17.5 6.5l-11 11",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M20 20l-4-4",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z",
+  panelLeft: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M9.5 4v16",
+  panelRight: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M14.5 4v16",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7 M20 5v6h-6",
+  moon: "M19.5 14.2A7.8 7.8 0 1 1 9.8 4.5a6.2 6.2 0 0 0 9.7 9.7z",
+  sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M12 3v2 M12 19v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M3 12h2 M19 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+  monitor: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 14.5z M8 20h8 M12 16v4",
+  folder: "M3.5 6.5A1.5 1.5 0 0 1 5 5h4.2l1.8 2H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z",
+  lock: "M6 11h12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 18 20H6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 6 11z M8 11V8a4 4 0 1 1 8 0v3",
+  unlock: "M6 11h12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 18 20H6a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 6 11z M8 11V8a4 4 0 0 1 7.6-1.7",
+  split: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M12 4v16",
+  grid: "M4 4h6.5v6.5H4z M13.5 4H20v6.5h-6.5z M4 13.5h6.5V20H4z M13.5 13.5H20V20h-6.5z",
+  list: "M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01",
+  upload: "M12 15V4 M7.5 8.5 12 4l4.5 4.5 M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2",
+  shield: "M12 3 19.5 6v5.8c0 4.6-3.1 7.7-7.5 9.2-4.4-1.5-7.5-4.6-7.5-9.2V6z",
+  cpu: "M7 7h10v10H7z M10 10h4v4h-4z M9.5 4v3 M14.5 4v3 M9.5 17v3 M14.5 17v3 M4 9.5h3 M4 14.5h3 M17 9.5h3 M17 14.5h3",
+  memory: "M5 5.5A1.5 1.5 0 0 1 6.5 4H19v16H6.5A1.5 1.5 0 0 1 5 18.5z M8.5 8.5h7 M8.5 12.5h5",
+  sparkle: "M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6-5.6-1.9 5.6-1.9z",
 };
+
 const iconPaths = new Map<IconName, Path2D>();
 function iconPath(name: IconName) {
   let path = iconPaths.get(name);
@@ -32,15 +61,15 @@ function iconPath(name: IconName) {
   return path;
 }
 
-export function Icon(p: { name: IconName; size?: number; color?: string }) {
-  const size = p.size ?? 18;
-  const color = p.color ?? "#aeb8d6";
+export function Icon(p: { name: IconName; size?: number; color?: string; stroke?: number }) {
+  const size = p.size ?? 16;
+  const stroke = p.stroke ?? (p.name === "more" ? 2.2 : 1.65);
   return <Canvas style={{ width: size, height: size, pointerEvents: "none" }} draw={(cx, canvas) => {
     const scale = Math.min(canvas.width, canvas.height) / 24;
     cx.save();
     cx.scale(scale, scale);
-    cx.strokeStyle = color;
-    cx.lineWidth = 2;
+    cx.strokeStyle = p.color ?? theme().textSecondary;
+    cx.lineWidth = stroke;
     cx.lineCap = "round";
     cx.lineJoin = "round";
     cx.stroke(iconPath(p.name));
@@ -48,39 +77,113 @@ export function Icon(p: { name: IconName; size?: number; color?: string }) {
   }} />;
 }
 
-export function Action(p: { label: string; icon?: IconName; onPress: () => void; disabled?: boolean; id?: string;
-  accent?: boolean; danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string }) {
-  const iconColor = p.danger ? "#ffb5c6" : p.accent ? "#19152c" : p.selected ? "#dcd2ff" : p.quiet ? "#aeb8d6" : "#d7dbee";
-  return <View testID={p.id} role="button" accessibilityLabel={p.hint ?? p.label}
-    disabled={!!p.disabled} onPress={() => { if (!p.disabled) p.onPress(); }}
-    class={"shrink-0 flex-row items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-[#c1b2ff] " +
-      (p.icon && p.label ? "gap-1.5 " : "") + (p.small ? "h-7 px-2 " : "h-9 px-3 ") +
-      (p.disabled ? "opacity-40 " : "motion-safe:transition motion-safe:duration-150 motion-safe:ease-out motion-safe:active:scale-95 ") +
-      (p.danger ? "bg-[#482838] hover:bg-[#603146]" : p.accent ? "bg-[#c1b2ff] hover:bg-[#d1c5ff]" :
-       p.selected ? "bg-[#40385f]" : p.quiet ? "hover:bg-[#2b304c]" : "bg-[#282d49] hover:bg-[#353a58]")}>
-    <If when={!!p.icon}><Icon name={p.icon!} size={p.small ? 14 : 16} color={iconColor} /></If>
-    <If when={!!p.label}><Text class={(p.small ? "text-xs " : "text-sm ") + (p.danger ? "text-[#ffb5c6]" : p.accent ? "font-semibold text-[#19152c]" : p.selected ? "text-[#dcd2ff]" : "text-[#d7dbee]")}>{p.label}</Text></If>
+export function StatusDot(p: { color: string; size?: number }) {
+  const size = p.size ?? 7;
+  return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.color }} class="shrink-0" />;
+}
+
+export function Action(p: {
+  label: string; icon?: IconName; onPress: () => void; disabled?: boolean; id?: string;
+  accent?: boolean; danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string;
+}) {
+  const hovered = signal(false);
+  const bg = () => {
+    const t = theme();
+    if (p.disabled && p.accent) return t.bgSurfaceActive;
+    if (p.danger) return hovered() && !p.disabled ? t.dangerHover : t.dangerSoft;
+    if (p.accent) return hovered() && !p.disabled ? t.accentHover : t.accent;
+    if (p.selected) return t.accentSoft;
+    if (p.quiet) return hovered() && !p.disabled ? t.bgSurfaceHover : "transparent";
+    return hovered() && !p.disabled ? t.bgSurfaceHover : t.bgSurface;
+  };
+  const borderColor = () => {
+    const t = theme();
+    if (p.disabled && p.accent) return t.border;
+    if (p.danger) return t.dangerBorder;
+    if (p.accent) return "transparent";
+    if (p.selected) return t.accentBorder;
+    if (p.quiet) return "transparent";
+    return hovered() && !p.disabled ? t.borderStrong : t.border;
+  };
+  const fg = () => {
+    const t = theme();
+    if (p.disabled && p.accent) return t.textMuted;
+    if (p.danger) return t.danger;
+    if (p.accent) return t.accentText;
+    if (p.selected) return t.accentLabel;
+    if (p.quiet) return hovered() && !p.disabled ? t.textPrimary : t.textSecondary;
+    return t.textPrimary;
+  };
+  const iconOnly = () => !!p.icon && !p.label;
+  return <View
+    testID={p.id}
+    role="button"
+    accessibilityLabel={p.hint ?? p.label}
+    disabled={!!p.disabled}
+    onMouseEnter={() => hovered.set(true)}
+    onMouseLeave={() => hovered.set(false)}
+    onPress={() => { if (!p.disabled) p.onPress(); }}
+    style={{
+      backgroundColor: bg(),
+      borderColor: borderColor(),
+      borderWidth: p.quiet || (p.accent && !p.disabled) ? 0 : 1,
+      borderRadius: p.small ? 6 : 8,
+    }}
+    class={
+      "shrink-0 flex-row items-center justify-center " +
+      (p.icon && p.label ? "gap-1.5 " : "") +
+      (p.small ? (iconOnly() ? "h-7 w-7 " : "h-7 px-2.5 ") : (iconOnly() ? "h-9 w-9 " : "h-9 px-3.5 ")) +
+      (p.disabled ? (p.accent ? "opacity-80 " : "opacity-45 ") : "motion-safe:transition motion-safe:duration-150 motion-safe:ease-out motion-safe:active:scale-95 ")
+    }>
+    <If when={!!p.icon}><Icon name={p.icon!} size={p.small ? 14 : 16} color={fg()} /></If>
+    <If when={!!p.label}>
+      <Text class={(p.small ? "text-xs " : "text-sm ") + (p.accent || p.selected ? "font-semibold" : "font-medium")} style={{ color: fg() }}>
+        {p.label}
+      </Text>
+    </If>
   </View>;
 }
 
-export const fieldClass = "rounded-md border border-[#414865] bg-[#101327] px-3 py-2 text-sm text-[#f2f3ff] focus:border-[#c1b2ff] motion-safe:transition-colors motion-safe:duration-150";
-export function Field(p: { value: string; set: (value: string) => void; label: string; multiline?: boolean;
-  secret?: boolean; submit?: () => void; readonly?: boolean; autoFocus?: boolean; id?: string; max?: number }) {
-  return <View class="gap-1">
-    <Text class="text-xs text-[#abb2ce]">{p.label}</Text>
-    <Input testID={p.id} value={p.value} placeholder={p.label} accessibilityLabel={p.label}
-      onChange={e => p.set(e.value)} autoCapitalize="none" autoCorrect={false} autoComplete="off"
-      pasteMaxSize={0} readonly={p.readonly} masked={p.secret} multiline={p.multiline} autoFocus={p.autoFocus}
-      maxLength={p.max} onSubmit={() => p.submit?.()} class={fieldClass + (p.multiline ? " h-28" : "")} />
+export const fieldClass = "rounded-[8px] border px-3 py-2 text-sm motion-safe:transition-colors motion-safe:duration-150";
+export function fieldStyle() {
+  const t = theme();
+  return { backgroundColor: t.bgInput, borderColor: t.border, color: t.textPrimary, placeholderColor: t.textMuted };
+}
+
+export function Field(p: {
+  value: string; set: (value: string) => void; label: string; multiline?: boolean;
+  secret?: boolean; submit?: () => void; readonly?: boolean; autoFocus?: boolean; id?: string; max?: number;
+}) {
+  return <View class="gap-1.5">
+    <Text class="text-xs font-medium" style={{ color: theme().textSecondary }}>{p.label}</Text>
+    <Input
+      testID={p.id}
+      value={p.value}
+      placeholder={p.label}
+      accessibilityLabel={p.label}
+      onChange={e => p.set(e.value)}
+      autoCapitalize="none"
+      autoCorrect={false}
+      autoComplete="off"
+      pasteMaxSize={0}
+      readonly={p.readonly}
+      masked={p.secret}
+      multiline={p.multiline}
+      autoFocus={p.autoFocus}
+      maxLength={p.max}
+      onSubmit={() => p.submit?.()}
+      style={fieldStyle()}
+      class={fieldClass + (p.multiline ? " h-28" : "")}
+    />
   </View>;
 }
 
 export function Note(p: { text: string; warning?: boolean }) {
-  return <Text class={p.warning ? "text-sm leading-5 text-[#ffd295]" : "text-sm leading-5 text-[#aab1ce]"}>{p.text}</Text>;
+  return <Text class="text-sm leading-5" style={{ color: p.warning ? theme().amber : theme().textMuted }}>{p.text}</Text>;
 }
 
 export function Title(p: { text: string }) {
-  return <Text class="text-sm font-semibold text-[#e5e7fd]">{p.text}</Text>;
+  return <Text class="text-sm font-semibold" style={{ color: theme().textPrimary }}>{p.text}</Text>;
 }
 
 export type RevealEnter = "fadeIn" | "fadeInUp" | "fadeInDown" | "fadeInLeft" | "fadeInRight" | "zoomIn";
@@ -92,21 +195,85 @@ export function Reveal(p: { class?: string; children?: JSX.Element; enter?: Reve
 let requestClose: (() => void) | undefined;
 export function closeCurrentPanel() { requestClose?.(); }
 
-export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean; close?: () => void }) {
+export type PanelMode = "modal" | "view" | "drawer";
+let panelModeResolver: () => PanelMode = () => "modal";
+export function registerPanelModeResolver(fn: () => PanelMode) { panelModeResolver = fn; }
+
+export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean; close?: () => void; mode?: PanelMode }) {
   const close = () => { if (!busy()) (p.close ?? dismiss)(); };
   requestClose = close;
   cleanup(() => { if (requestClose === close) requestClose = undefined; });
   keymap.bind("escape", close, { when: "always", overFocused: true });
-  const enter = createMotion({ enter: { duration: 180, easing: "easeOut", keyframes: { opacity: [0, 1], translateY: [10, 0], scale: [0.98, 1] } } });
-  return <Dialog animation="fade" accessibilityLabel={p.title} closeOnEscape={false} closeOnBackdropPress={false}
-    closeOnSwipe={false} onCancel={close} backdropClass="bg-[#050716bb]" class="items-center justify-center"
-    style={{ width: windowSize().width, height: windowSize().height }}>
-    <View class="overflow-hidden rounded-lg border border-[#383f60] bg-[#191d35]" style={{ width: Math.min(windowSize().width - 36, p.wide ? 860 : 540), maxHeight: windowSize().height - 40, ...enter.style }}>
-      <View class="h-12 shrink-0 flex-row items-center border-b border-[#303650] px-5">
-        <Text class="flex-1 text-base font-semibold text-[#f2f3ff]">{p.title}</Text>
-        <Action label="关闭" quiet small disabled={busy()} onPress={close} />
+  const mode = p.mode ?? panelModeResolver();
+
+  if (mode === "view") {
+    const enter = createMotion({ enter: { duration: 180, easing: "easeOut", keyframes: { opacity: [0, 1], translateY: [6, 0] } } });
+    return <View class="min-w-0 flex-1 overflow-hidden" style={{ backgroundColor: theme().bgCanvas, ...enter.style }}>
+      <View class="h-12 shrink-0 flex-row items-center gap-3 border-b px-5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
+        <Action label="返回" icon="chevronLeft" quiet small disabled={busy()} onPress={close} />
+        <View class="h-4 w-px" style={{ backgroundColor: theme().border }} />
+        <Text class="flex-1 text-base font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.title}</Text>
+        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
       </View>
-      <If when={!!error()}><Text class="px-5 pt-3 text-sm text-[#ffb6c1]">{error()}</Text></If>
+      <If when={!!error()}>
+        <View class="mx-5 mt-3 rounded-[8px] border px-3.5 py-2" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
+          <Text class="text-xs" style={{ color: theme().danger }}>{error()}</Text>
+        </View>
+      </If>
+      <Scroll class="min-h-0 flex-1">
+        <View class="gap-3.5 p-5" style={{ maxWidth: p.wide ? 1040 : 760, width: "100%" }}>
+          {p.children}
+        </View>
+      </Scroll>
+    </View>;
+  }
+
+  if (mode === "drawer") {
+    const enter = createMotion({ enter: { duration: 160, easing: "easeOut", keyframes: { opacity: [0, 1], translateX: [12, 0] } } });
+    const drawerWidth = () => Math.min(p.wide ? 520 : 360, Math.max(280, Math.floor(windowSize().width * 0.42)));
+    return <View class="shrink-0 overflow-hidden border-l" style={{ width: drawerWidth(), borderColor: theme().border, backgroundColor: theme().bgSidebar, ...enter.style }}>
+      <View class="h-11 shrink-0 flex-row items-center gap-2 border-b px-3.5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
+        <Text class="flex-1 text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.title}</Text>
+        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
+      </View>
+      <If when={!!error()}>
+        <View class="mx-3 mt-2.5 rounded-[6px] border px-2.5 py-1.5" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
+          <Text class="text-xs" style={{ color: theme().danger }}>{error()}</Text>
+        </View>
+      </If>
+      <Scroll class="min-h-0 flex-1">
+        <View class="gap-3 p-3.5">{p.children}</View>
+      </Scroll>
+    </View>;
+  }
+
+  const enter = createMotion({ enter: { duration: 180, easing: "easeOut", keyframes: { opacity: [0, 1], translateY: [8, 0], scale: [0.985, 1] } } });
+  return <Dialog
+    animation="fade"
+    accessibilityLabel={p.title}
+    closeOnEscape={false}
+    closeOnBackdropPress={false}
+    closeOnSwipe={false}
+    onCancel={close}
+    style={{ width: windowSize().width, height: windowSize().height, backgroundColor: theme().bgBackdrop }}
+    class="items-center justify-center"
+  >
+    <View
+      class="overflow-hidden border"
+      style={{
+        width: Math.min(windowSize().width - 36, p.wide ? 860 : 540),
+        maxHeight: windowSize().height - 40,
+        borderRadius: 10,
+        borderColor: theme().borderStrong,
+        backgroundColor: theme().bgElevated,
+        ...enter.style,
+      }}
+    >
+      <View class="h-12 shrink-0 flex-row items-center border-b px-5" style={{ borderColor: theme().border }}>
+        <Text class="flex-1 text-base font-semibold" style={{ color: theme().textPrimary }}>{p.title}</Text>
+        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
+      </View>
+      <If when={!!error()}><Text class="px-5 pt-3 text-sm" style={{ color: theme().danger }}>{error()}</Text></If>
       <Scroll class="min-h-0 shrink"><View class="gap-3 p-5">{p.children}</View></Scroll>
     </View>
   </Dialog>;

@@ -2,6 +2,7 @@ import { Text, View, signal } from "nsh";
 import { localCall } from "./client";
 import { busy, run } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 type Extension = { id: string; name: string; enabled: boolean; allowed_ops: string[] };
 const groups = [
@@ -35,13 +36,13 @@ export function Extensions() {
     <If when={issued()}>{item => <View class="gap-2">
       <Title text={"已签发给 " + item().id} />
       <Note warning text="长期令牌仅显示一次。妥善保存，注意剪贴板历史。" />
-      <View selectable><Text class="text-sm text-[#85e5cb]">{item().token}</Text></View>
+      <View selectable><Text class="text-sm" style={{ color: theme().mint }}>{item().token}</Text></View>
       <Copy value={item().token} label="复制扩展令牌" />
       <Action label="完成" onPress={() => { issued.set(null); void run(load); }} />
     </View>}</If>
     <If when={!issued() && !adding()}>
       <Action accent label="新建扩展" disabled={busy()} onPress={() => { confirm.set(""); adding.set(true); }} />
-      <Each of={list()} key={e => e.id}>{e => <View class="gap-2 border-t border-[#343a58] pt-3">
+      <Each of={list()} key={e => e.id}>{e => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
         <Title text={e().name + (e().enabled ? " · 已启用" : " · 已停用")} />
         <Note text={e().id} /><Note text={e().allowed_ops.join("、")} />
         <View class="flex-row gap-2">

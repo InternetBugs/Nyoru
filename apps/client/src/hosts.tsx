@@ -3,6 +3,7 @@ import { call } from "./client";
 import { hostTarget, sessionLabel, type HostSummary } from "./model";
 import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 export function currentHost() { return workspace().hosts.find(h => h.id === panelHost()); }
 
@@ -16,11 +17,11 @@ export function HostSessions() {
   return <Panel title="选择 SSH 会话">
     <Title text={currentHost()?.name ?? "主机资料已变更"} />
     <Note text={sessions().length ? "查看原会话不会抢走控制权，也不会重新登录。" : "此主机已没有运行中的会话。"} />
-    <Each of={sessions()} key={s => s.session_id}>{s => <View class="flex-row items-center gap-3 rounded-lg bg-[#11152a] p-3">
+    <Each of={sessions()} key={s => s.session_id}>{s => <View class="flex-row items-center gap-3 rounded-[8px] border p-3" style={{ backgroundColor: theme().bgSurface, borderColor: theme().border }}>
       <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-sm font-semibold text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
+        <Text class="text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{s().name}</Text>
         <Note text={sessionLabel(s(), identity() ?? undefined) + " · " + s().session_id.slice(-8)} />
-        <If when={!!s().note}><Text class="text-xs text-[#f1cf87]" style={{ numberOfLines: 2 }}>{s().note}</Text></If>
+        <If when={!!s().note}><Text class="text-xs" style={{ color: theme().amber, numberOfLines: 2 }}>{s().note}</Text></If>
       </View>
       <Action id={"view-" + s().session_id} label={s().can_write ? "继续" : "查看会话"} accent disabled={busy()} onPress={() => choose(s().session_id)} />
     </View>}</Each>
@@ -101,7 +102,7 @@ export function Connect() {
       <Action accent label="读取指纹" onPress={probe} disabled={busy() || !address().trim()} />
     </If>
     <If when={!!fp()}>
-      <View selectable><Text class="text-sm text-[#85e5cb]">{fp()}</Text></View>
+      <View selectable><Text class="text-sm" style={{ color: theme().mint }}>{fp()}</Text></View>
       <View class="flex-row gap-2"><Copy value={fp()} label="复制指纹" />
         <If when={!host}><Action label="更改地址" small disabled={busy()} onPress={() => { clear(); fp.set(""); verified.set(false); }} /></If>
       </View>

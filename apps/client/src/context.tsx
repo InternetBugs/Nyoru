@@ -4,6 +4,7 @@ import { currentHost } from "./hosts";
 import { activeSession, activeStream, busy, dismiss, identity, run } from "./session-state";
 import { terminalTools } from "./terminal";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 const layers = { host: "主机", group: "分组", service: "服务", global: "全局" };
 type Layer = keyof typeof layers;
@@ -39,9 +40,9 @@ export function Memories() {
     <Field label="维护说明，请勿填写凭据" value={body()} set={body.set} multiline />
     <Action accent label="添加记忆" onPress={add} disabled={busy() || !body().trim() || (layer() === "service" && !service().trim())} />
     <If when={!list().length && !busy()}><Note text="还没有可见的维护记录。" /></If>
-    <Each of={list()}>{entry => <View class="gap-2 border-t border-[#343a58] pt-3">
+    <Each of={list()}>{entry => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
       <Title text={(layers[entry().layer] ?? "主机") + (entry().scope ? " · " + entry().scope : "") + (entry().confirmed ? " · 已确认" : " · 待核实")} />
-      <View selectable><Text class="text-sm text-[#f2f3ff]">{entry().text}</Text></View>
+      <View selectable><Text class="text-sm" style={{ color: theme().textPrimary }}>{entry().text}</Text></View>
       <Note text={"作者 " + entry().author + " · 版本 " + entry().version + (entry().reviewer ? " · 审核 " + entry().reviewer : "")} />
       <If when={!!entry().session_id}><Note text={"来源会话 " + entry().session_id} /></If>
       <If when={!entry().confirmed && identity()?.owner}>
@@ -97,7 +98,7 @@ export function Snippets() {
     </View>}</If>
     <If when={!pending() && editing() === null}>
       <Action label="新建片段" accent onPress={() => edit()} />
-      <Each of={list()}>{item => <View class="gap-2 border-t border-[#343a58] pt-3">
+      <Each of={list()}>{item => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
         <Title text={item().name} /><Note text={item().body} />
         <View class="flex-row gap-2">
           <Action small label="插入" disabled={!activeStream()?.writable()} onPress={() => pending.set(item())} />

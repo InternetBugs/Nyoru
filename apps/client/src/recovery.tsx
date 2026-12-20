@@ -3,6 +3,7 @@ import { localCall, RpcError } from "./client";
 import type { Reply } from "./model";
 import { busy, dismiss, run } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 type Device = { id: string; label?: string | null };
 type Intake = { id: string; workspace: string; device: string; confirmed: string[]; granted: boolean };
@@ -152,7 +153,7 @@ export function RecoveryPanel() {
           <Field label="对端终端直连地址和端口" value={address()} set={address.set} />
         </If>
         <Each of={s().intakes.filter(i => i.workspace === s().workspace && !i.granted)} key={i => i.id}>{item =>
-          <View class="gap-2 border-t border-[#343a58] pt-3">
+          <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
             <View selectable><Note warning text={"待接入  " + item().device} /></View>
             <Title text={"已确认 " + item().confirmed.length + " / " + s().required} />
             <Each of={item().confirmed}>{id => <Note text={id()} />}</Each>

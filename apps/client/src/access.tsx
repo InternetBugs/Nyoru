@@ -3,6 +3,7 @@ import { call, RpcError } from "./client";
 import { dueSoon, incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
 import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+import { theme } from "./theme";
 
 const modes = { observe: "旁观", approve: "逐项审批", operate: "自主操作", browser: "浏览器本人" };
 type Agent = { id: string; label: string; mode: keyof typeof modes; host_ids: string[]; expires: number; revoked: boolean };
@@ -38,7 +39,7 @@ export function Access() {
     <If when={issued()}>{item => <View class="gap-3">
       <Title text={"已签发给 " + item().id} />
       <Note warning text="令牌仅显示一次，请存入接入端的安全设置。复制后请注意剪贴板历史。" />
-      <View selectable><Text class="text-sm text-[#85e5cb]">{item().token}</Text></View>
+      <View selectable><Text class="text-sm" style={{ color: theme().mint }}>{item().token}</Text></View>
       <Copy label="复制令牌" value={item().token} />
       <Note text={"到期时间  " + time(item().expires)} />
       <Action label="完成" accent onPress={() => { issued.set(null); select("已授权"); void run(load); }} />
@@ -54,7 +55,7 @@ export function Access() {
           <Action small label="扩展管理" disabled={busy()} onPress={() => showPanel("extensions")} />
         </View>
         <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
-        <Each of={agents()}>{a => <View class="gap-2 border-t border-[#343a58] pt-3">
+        <Each of={agents()}>{a => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
           <Title text={a().label + " · " + modes[a().mode]} />
           <Note text={a().id + " · " + (a().revoked ? "已撤销" : active(a()) ? time(a().expires) + " 到期" : "已到期")} />
           <Note text={a().host_ids.map(hostName).join("、")} />
@@ -134,10 +135,10 @@ export function Inbox() {
     </View>}</Each>
     <Title text="操作审批" />
     <If when={!items().length}><Note text="没有等待审批的操作。" /></If>
-    <Each of={items()}>{i => <View class="gap-2 border-t border-[#343a58] pt-3">
+    <Each of={items()}>{i => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
       <Title text={i().agent + " · " + i().op + " · " + (i().host_id ? hostName(i().host_id!) : i().session_id ?? "工作区")} />
       <Note text={"到期时间  " + time(i().expires)} />
-      <Scroll class="max-h-44"><View selectable><Text class="text-sm text-[#edf0ff]">{JSON.stringify(i().request, null, 2)}</Text></View></Scroll>
+      <Scroll class="max-h-44"><View selectable><Text class="text-sm" style={{ color: theme().textPrimary }}>{JSON.stringify(i().request, null, 2)}</Text></View></Scroll>
       <View class="flex-row gap-2">
         <Action label="拒绝" disabled={busy() || frozen().includes(i().request_id)} onPress={() => void decide(i(), "deny")} />
         <Action label={confirm() === i().request_id ? "确认执行这项操作" : "批准"} danger={confirm() === i().request_id}
@@ -154,7 +155,7 @@ export function ActivityLog() {
   return <Panel title="操作记录">
     <Action label="会话录像" disabled={busy()} onPress={() => showPanel("recordings")} />
     <Note text="最近的操作摘要，不含按键和终端输出。" />
-    <Each of={events()}>{e => <View class="gap-1 border-t border-[#343a58] pt-2">
+    <Each of={events()}>{e => <View class="gap-1 border-t pt-2" style={{ borderColor: theme().border }}>
       <Title text={e().actor + " · " + e().op} /><Note text={time(e().time) + (e().target ? " · " + e().target : "")} />
     </View>}</Each>
   </Panel>;

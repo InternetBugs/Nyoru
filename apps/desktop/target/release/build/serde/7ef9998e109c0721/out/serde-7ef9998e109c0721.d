@@ -1,0 +1,14 @@
+C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/7ef9998e109c0721\out\serde-7ef9998e109c0721.d: C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/f702428ca0a7b4b0\out/private.rs
+
+C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/7ef9998e109c0721\out\libserde-7ef9998e109c0721.rlib: C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/f702428ca0a7b4b0\out/private.rs
+
+C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/7ef9998e109c0721\out\libserde-7ef9998e109c0721.rmeta: C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/f702428ca0a7b4b0\out/private.rs
+
+C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs:
+C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs:
+C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs:
+C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs:
+C:\Users\suyu1\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs:
+C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\serde/f702428ca0a7b4b0\out/private.rs:
+
+# env-dep:OUT_DIR=C:\\Users\\suyu1\\Documents\\Github\\Nyoru\\apps\\desktop\\target\\release\\build\\serde/f702428ca0a7b4b0\\out
