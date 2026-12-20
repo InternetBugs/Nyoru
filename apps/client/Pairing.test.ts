@@ -5,6 +5,34 @@ import type { RpcArgs } from "./src/model";
 const invite = { workspace: "fixture", sync: "sync-a", rpc: "rpc-a", device: "a".repeat(64), device_key: "key-a", proof: "proof-a" };
 const paired = { initialized: true, invite, paired: true, host_id: "test-host", peer_device: "b".repeat(64) };
 
+test("lets a read-only peer view a host session without starting a new SSH login", async () => {
+  const frame = sample("remote-read", false);
+  const operations: unknown[] = [];
+  const { app } = await fixture([], (op, args) => {
+    if (op === "peer_info") return { ok: true, data: paired };
+    if (op !== "peer_rpc") return;
+    const r = args.request as RpcArgs;
+    operations.push(r.op);
+    const data = r.op === "whoami" ? { id: "watcher", owner: false, local: false, role: "observe" } :
+      r.op === "hosts" ? [{ id: frame.host_id, name: "peer host", unlocked: true }] : r.op === "sessions" ? [frame] : frame;
+    return { ok: true, data: { ok: true, data } };
+  });
+  await app.press("id:devices");
+  await app.press("连接终端");
+  await app.type("对端地址和端口", "127.0.0.1:49201");
+  await app.press("开始连接终端");
+  await app.waitFor("text:远端 · watcher");
+  await app.press("id:host-test-host");
+  await app.waitFor("id:view-remote-read");
+  expect(app.count("id:separate-ssh")).toBe(0);
+  await app.press("id:view-remote-read");
+  await app.waitFor("id:tty-remote-read");
+  await app.waitFor("text:实时观察");
+  expect(operations).toContain("observe");
+  expect(operations).not.toContain("open");
+  expect(operations).not.toContain("takeover");
+});
+
 test("preserves the signed identity, asks for verification and excludes credentials by default", async () => {
   const other = { ...invite, device: paired.peer_device, device_key: "key-b", proof: "proof-b", sync: "sync-b", rpc: "rpc-b" };
   const { app, requests } = await fixture([], op => {

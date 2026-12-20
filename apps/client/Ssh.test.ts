@@ -2,6 +2,55 @@ import { expect, test } from "nsh/test";
 import { fixture, sample } from "./fixture";
 import { parseTarget } from "./src/ssh-target";
 
+const saved = { id: "test-host", name: "Build", username: "tester", host: "build.example.test", unlocked: true };
+const profiles = (op: string) => op === "hosts" ? { ok: true, data: [saved] } : undefined;
+
+test("offers live Agent sessions before opening another SSH connection", async () => {
+  const ended = { ...sample("ended", false), status: "ended" };
+  const unrelated = { ...sample("other", false), host_id: "separate" };
+  const { app, requests } = await fixture([sample("one", false), sample("two", false), ended, unrelated], profiles);
+  await app.press("id:host-test-host");
+  await app.waitFor("id:view-one");
+  expect(app.count("id:view-ended") + app.count("id:view-other")).toBe(0);
+  await app.press("id:view-two");
+  await app.waitFor("id:tty-two");
+  await app.waitFor("text:接管终端");
+  expect(requests.some(r => ["open", "takeover", "input", "claim", "accept"].includes(r.op))).toBe(false);
+  expect(requests.some(r => r.op === "observe" && r.session_id === "two")).toBe(true);
+});
+
+test("requires an explicit separate login even from a matching quick SSH address", async () => {
+  const { app, requests } = await fixture([sample("agent", false)], profiles);
+  await app.type("id:quick-ssh", saved.username + "@" + saved.host);
+  await app.press("连接");
+  await app.waitFor("id:separate-ssh");
+  expect(requests.some(r => ["open", "probe", "observe"].includes(r.op))).toBe(false);
+  await app.press("id:separate-ssh");
+  await app.waitFor("id:tty-term2");
+  expect(requests.filter(r => r.op === "open").map(r => r.host_id)).toEqual([saved.id]);
+});
+
+test("can cancel or observe an existing session on a locked profile without unlocking it", async () => {
+  const { app, requests } = await fixture([sample("agent", false)], op => op === "hosts"
+    ? { ok: true, data: [{ ...saved, unlocked: false }] } : undefined);
+  await app.press("id:host-test-host");
+  await app.keyboard.press("escape");
+  expect(app.count("id:view-agent")).toBe(0);
+  expect(requests.some(r => r.op === "observe")).toBe(false);
+  await app.press("id:host-test-host");
+  await app.press("id:view-agent");
+  await app.waitFor("id:tty-agent");
+  expect(requests.some(r => ["open", "probe", "unlock", "input"].includes(r.op))).toBe(false);
+});
+
+test("resumes the latest personal session even when an Agent is on the same host", async () => {
+  const { app, requests } = await fixture([{ ...sample("old"), created: 10 }, { ...sample("new"), created: 20 },
+    { ...sample("agent", false), created: 30 }], profiles);
+  await app.press("id:host-test-host");
+  await app.waitFor("id:tty-new");
+  expect(requests.some(r => r.op === "open" || r.op === "takeover")).toBe(false);
+});
+
 test("accepts only SSH endpoints and never treats a pasted command or password as a target", () => {
   expect(parseTarget("example.test")).toEqual({ host: "example.test", username: "", port: 22 });
   expect(parseTarget("ssh://user@[::1]:2222")).toEqual({ host: "::1", username: "user", port: 2222 });

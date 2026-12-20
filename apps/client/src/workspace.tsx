@@ -10,7 +10,7 @@ import { Backups } from "./backup";
 import { Extensions } from "./extensions";
 import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
-import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
+import { Connect, HostSessions, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
 import { controllerLabel, hostTarget, sessionLabel } from "./model";
 import { TerminalPane, terminalTools } from "./terminal";
@@ -296,6 +296,7 @@ export function WorkspaceShell() {
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
+    <If when={modal() === "host-sessions"}><HostSessions /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
     <If when={modal() === "import"}><ImportHosts /></If>
     <If when={modal() === "files"}><Files /></If>

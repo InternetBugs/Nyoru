@@ -53,7 +53,9 @@ async def exercise(run):
     await native(run, r'''
 await app.waitFor("text:后台在线", {timeout: 10000});
 console.log("STEP workspace");
-await app.press("id:session-SESSION");
+await app.press("id:host-HOST");
+await app.waitFor("id:view-SESSION");
+await app.press("id:view-SESSION");
 await app.waitFor("text:接管终端");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 1"));
 console.log("STEP observe");
@@ -98,7 +100,9 @@ console.log("STEP handoff");
 await app.press("发起交接");
 await app.waitFor("text:等待接手");
 console.log("STEP offered");
-'''.replace("SESSION", sid))
+'''.replace("SESSION", sid).replace("HOST", host))
+    sessions = await e2e.rpc(run.owner, "sessions")
+    e2e.check([s["session_id"] for s in sessions if s["host_id"] == host] == [sid], "unexpected second SSH session")
     e2e.check(b"NativeEdit" in (Path(fixture["sftp_root"]) / "hello.txt").read_bytes(), "remote edit missing")
     offered = await e2e.observe(run.owner, sid, "PROMPT 2")
     e2e.dialogue(offered, 2, marker)

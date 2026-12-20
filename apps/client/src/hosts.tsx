@@ -1,10 +1,37 @@
 import { Picker, Text, View, signal } from "nsh";
 import { call } from "./client";
-import { hostTarget, type HostSummary } from "./model";
-import { busy, dismiss, initialTarget, modal, openHost, openTerminal, panelHost, refresh, run, showPanel, workspace } from "./session-state";
+import { hostTarget, sessionLabel, type HostSummary } from "./model";
+import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 
 export function currentHost() { return workspace().hosts.find(h => h.id === panelHost()); }
+
+export function HostSessions() {
+  const sessions = () => hostSessions(panelHost());
+  const choose = (id: string) => {
+    if (busy() || !sessions().some(s => s.session_id === id)) return;
+    dismiss();
+    selectSession(id);
+  };
+  return <Panel title="选择 SSH 会话">
+    <Title text={currentHost()?.name ?? "主机资料已变更"} />
+    <Note text={sessions().length ? "查看原会话不会抢走控制权，也不会重新登录。" : "此主机已没有运行中的会话。"} />
+    <Each of={sessions()} key={s => s.session_id}>{s => <View class="flex-row items-center gap-3 rounded-lg bg-[#11152a] p-3">
+      <View class="min-w-0 flex-1 gap-1">
+        <Text class="text-sm font-semibold text-[#f2f3ff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
+        <Note text={sessionLabel(s(), identity() ?? undefined) + " · " + s().session_id.slice(-8)} />
+        <If when={!!s().note}><Text class="text-xs text-[#f1cf87]" style={{ numberOfLines: 2 }}>{s().note}</Text></If>
+      </View>
+      <Action id={"view-" + s().session_id} label={s().can_write ? "继续" : "查看会话"} accent disabled={busy()} onPress={() => choose(s().session_id)} />
+    </View>}</Each>
+    <If when={!!currentHost() && (!peer() || (identity()?.role !== "observe" && !!currentHost()?.unlocked))}>
+      <View class="flex-row justify-end"><Action id="separate-ssh" label="另开 SSH 连接" disabled={busy()} onPress={() => {
+        const host = currentHost();
+        if (host) openHost(host, true);
+      }} /></View>
+    </If>
+  </Panel>;
+}
 
 function Route(p: { id?: string; value: string[]; set: (value: string[]) => void }) {
   const name = (id: string) => workspace().hosts.find(h => h.id === id)?.name ?? id;

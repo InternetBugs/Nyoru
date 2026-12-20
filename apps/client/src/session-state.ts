@@ -114,7 +114,7 @@ export function split() {
 }
 
 export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
-  if (busy() || (peer() && !["handoff", "disconnect", "memory"].includes(name))) return;
+  if (busy() || (peer() && !["handoff", "disconnect", "memory", "host-sessions"].includes(name))) return;
   if (!canQuery()) clearError();
   for (const stream of streams()) stream.invalidate();
   panelHost.set(host);
@@ -230,9 +230,19 @@ export async function openTerminal(op: "open" | "branch", args: Record<string, u
   selectSession(next.session_id);
 }
 
+export function hostSessions(hostId: string) {
+  return workspace().sessions.filter(s => s.host_id === hostId && s.status === "live")
+    .sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+}
+
 export function openHost(host: HostSummary, force = false) {
-  const recent = workspace().sessions.find(s => s.host_id === host.id && s.status === "live" && (s.can_write || s.private));
-  if (!force && recent) { dismiss(); selectSession(recent.session_id); return; }
+  if (busy()) return;
+  if (!force) {
+    const live = hostSessions(host.id);
+    const recent = live.find(s => s.can_write || s.private);
+    if (recent) { dismiss(); selectSession(recent.session_id); return; }
+    if (live.length) { showPanel("host-sessions", host.id); return; }
+  }
   if (peer() && identity()?.role === "observe") { report(new Error("此身份仅允许旁观。")); return; }
   if (!host.unlocked) {
     if (peer()) report(new Error("请先在执行设备上解锁凭据。"));
