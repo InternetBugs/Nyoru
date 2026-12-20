@@ -16,7 +16,7 @@ test("upload resumes with a status read and skips confirmed bytes", async () => 
     }
     if (op === "file_transfer_finish") return { complete: true, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" };
   }) as Rpc;
-  const t = new Transfer("example", "/file", { file: new Blob(["abc"]), overwrite: false }, rpc);
+  const t = new Transfer("example", "file", { file: new Blob(["abc"]), overwrite: false }, rpc);
   await expect(t.run()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
   expect(t.state()).toBe("paused");
   await t.run();
@@ -26,7 +26,7 @@ test("upload resumes with a status read and skips confirmed bytes", async () => 
 });
 
 test("keeps file operations within the selected directory", () => {
-  expect(joinRemote("/tmp", "中文.txt")).toBe("/tmp/中文.txt");
-  expect(() => joinRemote("/tmp", "..")).toThrow();
-  expect(() => joinRemote("/tmp", "a/b")).toThrow();
+  expect(joinRemote("tmp", "中文.txt")).toBe("tmp/中文.txt");
+  expect(() => joinRemote("tmp", "..")).toThrow();
+  expect(() => joinRemote("tmp", "a/b")).toThrow();
 });

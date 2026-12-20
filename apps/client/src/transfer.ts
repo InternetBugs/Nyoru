@@ -6,8 +6,8 @@ import { call, RpcError, type Rpc } from "./client";
 
 export const maxFileSize = 512 * 1024 * 1024;
 export function joinRemote(dir: string, name: string) {
-  if (!name.trim() || name === "." || name === ".." || /[\\/\x00-\x1f\x7f]/.test(name)) throw new Error("无效的文件名。");
-  return (dir === "/" ? "" : dir) + "/" + name;
+  if (!name.trim() || name === "." || name === ".." || /[\\/\x00-\x1f\x7f]/.test(name) || /^[a-z]:/i.test(name)) throw new Error("无效的文件名。");
+  return dir === "." ? name : dir + "/" + name;
 }
 
 type Start = { transfer_id: string; size: number; chunk_size: number };

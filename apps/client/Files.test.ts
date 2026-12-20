@@ -40,6 +40,6 @@ test("loads the selected upload from the system picker only on confirmation", as
   expect(requests.some(r => r.op === "file_transfer_start")).toBe(false);
   await app.press("确认上传");
   await app.waitFor("text:文件已传输，SHA-256 校验通过。");
-  expect(requests.find(r => r.op === "file_transfer_start")).toMatchObject({ path: "/demo.txt", overwrite: false });
+  expect(requests.find(r => r.op === "file_transfer_start")).toMatchObject({ path: "demo.txt", overwrite: false });
   expect(requests.find(r => r.op === "file_transfer_chunk")?.data_b64).toBe("YWJj");
 });

@@ -26,8 +26,8 @@ async function read(host_id: string, path: string): Promise<Document> {
 export function Files() {
   const host = currentHost()!;
   const host_id = host.id;
-  const dir = signal("/");
-  const address = signal("/");
+  const dir = signal(".");
+  const address = signal(".");
   const entries = signal<Entry[]>([]);
   const change = signal<Change | null>(null);
   const name = signal("");
@@ -45,8 +45,8 @@ export function Files() {
     dismiss();
   };
   async function list(path = dir()) {
-    if (!path.startsWith("/") || path.split("/").includes("..")) throw new Error("请填写绝对路径。");
-    const value = path.replace(/\/+$/, "") || "/";
+    if (path.startsWith("/") || path.includes("\\") || path.split("/").includes("..") || /^[a-z]:/i.test(path)) throw new Error("请使用相对登录目录的路径。");
+    const value = path.split("/").filter(part => part && part !== ".").join("/") || ".";
     const result = await call<{ entries: Entry[] }>("file_list", { host_id, path: value });
     entries.set(result.entries.filter(e => e.name !== "." && e.name !== "..").sort((a,b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)));
     dir.set(value); address.set(value); change.set(null);
@@ -163,8 +163,8 @@ export function Files() {
     </If>
     <If when={!draft() && !task() && !change() && !upload()}>
       <View class="flex-row items-center gap-2">
-        <Action label="上级" disabled={busy() || dir() === "/"} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "/"))} />
-        <Input class={fieldClass + " flex-1"} value={address()} onChange={e => address.set(e.value)} placeholder="远端绝对路径" onSubmit={() => void run(() => list(address()))} />
+        <Action label="上级" disabled={busy() || dir() === "."} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "."))} />
+        <Input class={fieldClass + " flex-1"} value={address()} onChange={e => address.set(e.value)} placeholder="相对登录目录的路径" onSubmit={() => void run(() => list(address()))} />
         <Action label="前往" onPress={() => void run(() => list(address()))} disabled={busy()} />
         <Action label="新建目录" onPress={() => prompt("mkdir")} disabled={busy()} />
         <Action label="上传" accent onPress={choose} disabled={busy()} />
