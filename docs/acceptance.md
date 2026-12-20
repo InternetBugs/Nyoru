@@ -163,4 +163,4 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 - 公网中继仅验证一条真实路径。NAT 穿透、跨网直连、多网络切换、长时间断线和容量仍待验证。配对恢复已在隔离双 Worker 中验证，Linux 桌面和 macOS 继续暂缓。
 - 续传已验证 Worker 重启后恢复 SQLite 中的传输合同和确认范围。未验证写入过程中丢包、界面自动续传、接近 512 MiB 上限和磁盘空间不足。远端临时文件仍需保留，Worker 退出会结束普通 SSH 会话，凭据不会随配对恢复自动解锁。
 
-本次增量包位于 `release/Nyoru-0.1.0-linux-x86_64-server-restart.tar.gz`，SHA-256 为 `c5f24cb6b8b6c76ce1d6b727a4122145c04faa41792c8685d8847933fe032c90`。该包已部署到 `43.129.181.246` 的 `/opt/nyoru`，服务端数据目录 `/var/lib/nyoru` 未清空，Worker、Daemon 和 Relay 重启后均为 active。
+本次增量包位于 `release/Nyoru-0.1.0-linux-x86_64-server-pairing.tar.gz`，SHA-256 为 `cfc38f8eb1621641fc6da3368aa130c082e290a51d6d8e1862a8aeb7c8ad045b`。该包已部署到 `43.129.181.246` 的 `/opt/nyoru`，服务端数据目录 `/var/lib/nyoru` 未清空，Worker、Daemon 和 Relay 重启后均为 active。旧程序目录保留在 `/opt/nyoru.backup-20261220T100901Z-pairing`。
