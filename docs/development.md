@@ -16,7 +16,7 @@
 | 检查 IPC 启动和身份后停止 | `pnpm dev:server --smoke` | `cargo xtask server --smoke` |
 | 仅检查指定范围 | `pnpm check b10` | `cargo xtask check b10` |
 
-Windows NSH 客户端使用仓库下的 `.nyoru-dev/desktop-nsh`。客户端通过 Rust 扩展启动 `target/nsh-debug/debug` 下的 Worker 和 Daemon，关闭窗口后后台继续保持会话。旧 Tauri 入口使用 `.nyoru-dev/desktop`，只用于迁移期对照。独立运行的开发后台使用 `.nyoru-dev/server`，仅开本机 IPC。用 `target/debug/nyoru --data-dir .nyoru-dev/server status` 查询。日用和开发目录不要混用。
+Windows NSH 客户端使用仓库下的 `.nyoru-dev/desktop-nsh`。客户端通过 Rust 扩展启动 `target/nsh-debug/debug` 下的 Worker 和 Daemon，关闭窗口后后台继续保持会话。独立运行的开发后台使用 `.nyoru-dev/server`，仅开本机 IPC。用 `target/debug/nyoru --data-dir .nyoru-dev/server status` 查询。日用和开发目录不要混用。
 
 首次使用桌面客户端需要安装 NSH。Windows 可以执行 `irm https://nsh.dev/install.ps1 | iex`。仓库会从 `PATH` 或 `%LOCALAPPDATA%\\nsh\\bin\\nsh.exe` 查找 `nsh`。
 

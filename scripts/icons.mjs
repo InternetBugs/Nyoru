@@ -22,6 +22,7 @@ for (const [i, size] of sizes.entries()) {
   header.writeUInt32LE(offset,pos + 12)
   offset += pngs[i].length
 }
-await writeFile(asset('apps/desktop/icons/nyoru.ico'), Buffer.concat([header,...pngs]))
+await mkdir(asset('apps/client/icons'), { recursive: true })
+await writeFile(asset('apps/client/icons/nyoru.ico'), Buffer.concat([header,...pngs]))
 await writeFile(asset('apps/web/public/icon.png'), pngs.at(-1))
 await writeFile(asset('apps/web/public/favicon.png'), pngs[3])

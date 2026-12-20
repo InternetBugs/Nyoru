@@ -7,7 +7,6 @@
     "dev": "pnpm --filter @nyoru/web dev",
     "dev:web": "pnpm --filter @nyoru/web dev",
     "dev:desktop": "pwsh -NoProfile -File scripts/nsh-desktop.ps1",
-    "dev:desktop:legacy": "cargo xtask desktop",
     "dev:demo": "pwsh -NoProfile -File scripts/nsh-desktop.ps1 -Demo",
     "dev:server": "cargo xtask server",
     "dev:doctor": "cargo xtask doctor",
@@ -22,8 +21,7 @@
     "icons": "node scripts/icons.mjs",
     "build:server": "pnpm build:web && cargo build --release -p nyoru -p nyoru-worker -p nyorud -p nyoru-relay",
     "build:desktop": "pwsh -NoProfile -File scripts/nsh-package.ps1",
-    "build:nsh": "pwsh -NoProfile -File scripts/nsh-desktop.ps1 -BuildOnly",
-    "build:desktop:legacy": "pwsh -NoProfile -File apps/desktop/portable.ps1"
+    "build:nsh": "pwsh -NoProfile -File scripts/nsh-desktop.ps1 -BuildOnly"
   },
   "devDependencies": {
     "playwright": "1.58.2",
