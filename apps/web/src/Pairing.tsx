@@ -91,7 +91,7 @@ function relayForm(value: RelayForm, t: Text): RelayForm {
 function RelayFields({ t, value, update }: { t: Text; value: RelayForm; update: (next: RelayForm) => void }) {
   return <div className="stack">
     <label>{t('Relay 地址', 'Relay address')}
-      <input autoComplete="off" value={value.relay_addr} placeholder="43.129.181.246:39463"
+      <input autoComplete="off" value={value.relay_addr} placeholder="192.0.2.10:39463"
         onChange={e => update({ ...value, relay_addr: e.target.value })}/>
     </label>
     <label>{t('Relay 路由', 'Relay route')}
@@ -102,8 +102,8 @@ function RelayFields({ t, value, update }: { t: Text; value: RelayForm; update: 
       <input type="password" autoComplete="off" spellCheck={false} value={value.relay_token}
         onChange={e => update({ ...value, relay_token: e.target.value })}/>
     </label>
-    <small>{t('两端填写相同的 Relay 地址、路由和票据。票据只保存在当前页面内存。',
-      'Use the same Relay address, route and ticket on both devices. The ticket stays in this tab’s memory.')}</small>
+    <small>{t('两端使用相同地址、随机路由名和票据。监听期间本机后台会在内存中保留票据，撤销配对可停止监听。',
+      'Use the same address, random route name and ticket on both devices. The Worker keeps the ticket in memory while listening. Unpair to stop listening.')}</small>
   </div>
 }
 
@@ -302,12 +302,12 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
         <p className="pair-line" role="status"><Spin/>{info.last_sync ? t('正在结束本次接收…', 'Finishing this transfer…') : t('将此地址交给发送端。等待一次传输，最多 120 秒。',
           'Give this address to the sender. Waiting up to 120 seconds for one transfer.')}</p>
       </> : <>
-        <label>{t('本机接收监听地址', 'Local receive bind address')}
+        {!useRelay && <><label>{t('本机接收监听地址', 'Local receive bind address')}
           <input autoComplete="off" value={syncBind} onChange={e => setSyncBind(e.target.value)} placeholder={loopback}/>
         </label>
-        <small>{bindHint}</small>
+        <small>{bindHint}</small></>}
         {host && <p className="amber">{t('本机已有此主机 ID，再次接收不会覆盖已有资料。', 'This host ID already exists here. Imports cannot overwrite it.')}</p>}
-        <button className="primary" disabled={!syncBind.trim()} onClick={() => listen('sync')}><Radio/>{t('开始接收一次', 'Receive one transfer')}</button>
+        <button className="primary" disabled={!useRelay && !syncBind.trim()} onClick={() => listen('sync')}><Radio/>{t('开始接收一次', 'Receive one transfer')}</button>
       </>}
     </>}
     {tab === 'send' && <>
@@ -346,14 +346,14 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
         <p>{t('在「访问与授权」创建仅限此主机的只读或操作 Agent。令牌只填在本机，不要交给对端。',
           'In Access & permissions, grant a read-only or operating Agent access to this host alone. Keep its token on this device.')}</p>
         {!host && <p className="amber">{t('请先接收此主机再开启监听。', 'Receive this host before starting the listener.')}</p>}
-        <label>{t('本机 RPC 监听地址', 'Local RPC bind address')}
+        {!useRelay && <><label>{t('本机 RPC 监听地址', 'Local RPC bind address')}
           <input autoComplete="off" value={rpcBind} placeholder={loopback} onChange={e => setRpcBind(e.target.value)}/>
         </label>
-        <small>{bindHint}</small>
+        <small>{bindHint}</small></>}
         <label>{t('本机单主机 Agent 令牌', 'Local single-host Agent token')}
           <input type="password" autoComplete="off" spellCheck={false} maxLength={64} value={token} onChange={e => setToken(e.target.value)}/>
         </label>
-        <button disabled={!host || !rpcBind.trim() || !token.trim()} onClick={() => listen('rpc')}><Radio/>{t('启动 RPC 监听', 'Start RPC listener')}</button>
+        <button disabled={!host || (!useRelay && !rpcBind.trim()) || !token.trim()} onClick={() => listen('rpc')}><Radio/>{t('启动 RPC 监听', 'Start RPC listener')}</button>
       </>}
     </>}
     {info.last_sync && <div aria-live="polite"><h3>{t('最近一次接收', 'Last received transfer')}</h3><Result t={t} result={info.last_sync}/></div>}

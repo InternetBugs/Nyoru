@@ -552,6 +552,8 @@ fn import(w: &mut Workspace, update: Update) -> Result<Value> {
     let id = &update.host_id;
     let mut host: Host = serde_json::from_slice(&update.metadata).map_err(|_| invalid())?;
     ensure!(host.id == *id, "INVALID_ARGUMENT");
+    // A peer cannot opt this machine into loading or deleting a local OS entry.
+    ensure!(!host.keychain, "FORBIDDEN");
     // Reuse the catalog's endpoint, fingerprint and length checks before insert.
     Host::from_request(&serde_json::to_value(&host)?)?;
     ensure!(!w.catalog.keys.contains_key(id), "DUPLICATE_ID");
@@ -715,6 +717,7 @@ async fn serve_relay(
     token: Zeroizing<String>,
     clock: Instant,
 ) {
+    let mut backoff = Duration::from_secs(1);
     loop {
         let weak_for_call = weak.clone();
         let node_for_call = node.clone();
@@ -765,8 +768,12 @@ async fn serve_relay(
             .await;
         match result {
             Err(MeshError::Revoked) => return,
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-            Ok(()) => {}
+            // Only reconnect the passive listener. Never replay a call.
+            Err(_) => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+            Ok(()) => backoff = Duration::from_secs(1),
         }
     }
 }
