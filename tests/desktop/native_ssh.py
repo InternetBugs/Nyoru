@@ -1,7 +1,8 @@
 """Exercise the NSH Windows host against an isolated, real SSH PTY and SFTP server."""
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,41 @@ sys.path.insert(0, str(ROOT / "tests/integration"))
 import e2e
 
 
+@asynccontextmanager
+async def exclusive_steps():
+    # NSH 0.10 writes stdin to a fixed .nsh/test/<entry>.steps.test.ts file.
+    # Different Worker homes alone cannot isolate concurrent Windows test runs.
+    import msvcrt
+
+    path = ROOT / "target/nsh-windows-steps.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
+        lock.seek(0)
+        async with asyncio.timeout(420):
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    await asyncio.sleep(0.1)
+        yield  # Closing the handle releases the lock even on cancellation.
+
+
 async def native(run, steps, entry="apps/client/App.tsx"):
+    async with exclusive_steps():
+        try:
+            await run_steps(run, steps, entry)
+        finally:
+            # The generated script can include short-lived fixture credentials.
+            source = ROOT / entry
+            script = source.parent / ".nsh/test" / (source.name + ".steps.test.ts")
+            if script.is_file() and steps.strip() in script.read_text(encoding="utf-8"):
+                script.unlink()
+
+
+async def run_steps(run, steps, entry):
     nsh = shutil.which("nsh") or Path(os.environ["LOCALAPPDATA"]) / "nsh/bin/nsh.exe"
     env = dict(os.environ, NYORU_HOME=str(run.home), NYORU_SERVICE_DIR=str(run.binaries["nyoru"].parent))
     env.pop("NYORU_TOKEN", None)

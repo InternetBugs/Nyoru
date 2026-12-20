@@ -30,6 +30,8 @@ Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主�
 
 按需用夹具解释器执行 `-I -B tests/desktop/native_connect.py --bin-dir <便携目录>`。相同参数也适用于 `native_ssh.py`、`native_transfer.py`、`native_peer.py`、`native_admin.py` 和 `native_recovery.py`。这些测试编译当前 NSH 源码，使用指定目录中的后台程序。打包脚本另行运行[双窗口验收](../tests/desktop/native-package.ps1)，直接启动成品 EXE。以上测试均使用临时数据目录和回环端口。
 
+NSH 0.10 会把同一入口的测试步骤写到固定文件。上述 Python 测试通过文件锁依次运行原生窗口，退出时移除本次生成的步骤，避免并行测试相互覆盖。各组 SSH 夹具和后台仍独立运行。
+
 ## Linux 构建和验收
 
 在 Linux x86_64 或 aarch64 上运行 `bash scripts/build-unix.sh --server-only` 生成后台包。去掉 `--server-only` 会一起构建桌面，需要安装脚本开头列出的依赖。WSL 可复用刚刚在 Windows 上运行 `pnpm build:web` 的产物，在上述命令后追加 `--prebuilt-web`。脚本拒绝覆盖同名归档。
