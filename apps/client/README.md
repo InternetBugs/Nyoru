@@ -1,36 +1,35 @@
-# Nyoru NSH 客户端
+# Nyoru 原生 SSH 客户端
 
-这是 Nyoru 的正式桌面客户端入口，使用 Native Shell（NSH）运行。它和 `apps/web` 共用 Nyoru Daemon 的协议和权限语义，桌面窗口、输入、布局和渲染由 NSH 原生宿主负责。
+Windows 桌面的正式入口为 [App.tsx](App.tsx)。界面使用 Native Shell（NSH），Worker 用内置 SSH 库连接服务器。桌面运行无需浏览器、WebView2、本地 Shell 或外部 SSH 命令。浏览器端继续作为独立入口。
 
-## 运行
+## 连接服务器
 
-先安装 NSH。Windows 可以执行：
+解压 Windows x64 便携包，直接双击 `Nyoru Desktop.exe`。首次使用请看[便携版说明](PORTABLE.md)。
 
-```powershell
-irm https://nsh.dev/install.ps1 | iex
-```
+1. 在首页输入 `用户名@主机:端口`，端口默认 22。也可以只输入地址，或使用 `ssh://` 开头的地址。IPv6 地址需要方括号。
+2. 首次连接时，通过可信渠道独立核对服务器指纹。确认后输入密码或选择私钥。默认只在本次后台运行期间保留凭据。
+3. 已保存的主机可以从侧栏打开。关闭标签或窗口后，仍在运行的 Worker 可以继续持有原 SSH 连接。要结束远端程序，请确认断开 SSH。
+4. 新窗口先旁观。领取交接时查看最新画面，再确认接手。输入结果不明时查询回执，客户端不会自动重发。
 
-从仓库根目录启动：
+## 原生工作区
 
-```powershell
-pnpm dev:desktop
-pnpm dev:demo
-pnpm check:nsh
-```
+- `Ctrl + Shift + T` 新建 SSH 连接。`Ctrl + Tab` 切换标签。`Ctrl + Shift + D` 分屏或合并。`Ctrl + Shift + W` 关闭标签。
+- `Ctrl + F` 查找终端历史。`Ctrl + Shift + C / V` 复制或粘贴。多行粘贴须预览确认。底部设置可调整终端字体、字号和收起到托盘行为。
+- 主机管理提供凭据、跳板、分组、SFTP、维护记忆、资源、正反向转发和到期提醒。远程编辑保存前会比对版本，下载校验通过后才生成目标文件。
+- 授权面板提供 Agent、扩展、备份、联合恢复与可选 Web 入口。设备配对默认不含凭据。对端终端使用执行设备签发的受限身份。
+- 录像需要主动开启，只保存之后的远端输出，可能包含命令回显。私密会话禁止录制。桌面通知默认关闭。
 
-客户端会编译并启动 `target/nsh-debug/debug` 下的 Worker 和 Daemon，数据保存在 `.nyoru-dev/desktop-nsh`。演示模式使用虚构数据，不能读取真实 SSH 配置。
+## 开发与验收
 
-## 目录
+从仓库根目录执行。Windows 开发需要 Rust stable、pnpm、PowerShell 7 和 NSH，已验证 NSH 0.10.1。详见[开发说明](../../docs/development.md)。
 
-- `App.tsx` 是 NSH TSX 入口
-- `ext/nyoru-native` 是 Rust 扩展，提供本地后台启动和认证 IPC
-- `nsh.json` 是 NSH 应用清单
-- `App.test.tsx` 是 headless 原生界面测试
+| 命令 | 用途 |
+|---|---|
+| `pnpm dev:desktop` | 启动开发桌面与独立后台，使用 `.nyoru-dev/desktop-nsh` |
+| `pnpm dev:demo` | 打开虚构主机演示，隔离真实 IPC 和 SSH 配置 |
+| `pnpm check:nsh` | 检查原生扩展和 TypeScript |
+| `pnpm test:nsh` | 执行原生扩展和无界面交互测试 |
+| `pnpm build:nsh` | 生成 NSH 字节码 |
+| `pnpm build:desktop` | 构建 Windows x64 便携目录和 ZIP，验证后生成 SHA-256 文件 |
 
-## 迁移边界
-
-NSH 已确定为 Nyoru 的正式桌面客户端方向。现阶段已经完成原生窗口、工作区壳层、本地后台启动、主机和会话导航、PowerShell/WSL/默认 Shell、本地终端观察、ANSI 终端画面重放、命令输入、控制权续租和主动交接。
-
-会话工具栏已经接入领取任务、确认接手、本人接管和断开入口。交接前后仍遵守 Worker 的控制权代次、最新画面确认和 `RESULT_UNKNOWN` 语义。headless 测试覆盖工作区启动、ANSI 状态、命令输入和交接载荷。
-
-后续功能继续在这个入口内实现，优先补齐完整终端交互、历史与搜索、多会话布局、文件传输、主机记忆、Agent 授权和通知。旧的 Tauri 代码仅供迁移期对照，新的桌面功能不要写入 `apps/desktop`。
+[原生扩展](ext/nyoru-native/src/lib.rs)负责本机后台、认证和下载暂存。[工作区](src/workspace.tsx)使用 NSH 控件，[终端](src/terminal.tsx)使用原生 `Terminal`，[会话流](src/session-stream.ts)维护输入队列、控制权和未知结果。`Demo.tsx` 与 `TransferProbe.tsx` 是独立演示和验收入口。实测范围与遗留事项见[验收单](../../docs/acceptance.md)。

@@ -165,7 +165,7 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 
 本次增量包位于 `release/Nyoru-0.1.0-linux-x86_64-server-pairing.tar.gz`，SHA-256 为 `9eaffff01904549c12bd4c9e1cf177ca63efc86dd358460dc6e86956f3dbee14`。该包的程序内容与已部署版本一致，服务器上的 `/opt/nyoru` 已更新，服务端数据目录 `/var/lib/nyoru` 未清空，Worker、Daemon 和 Relay 重启后均为 active。旧程序目录保留在 `/opt/nyoru.backup-20261220T100901Z-pairing`。
 
-## NSH 原生桌面迁移增量记录（2026-12-20）
+## NSH 早期原型记录（2026-12-20，已替换）
 
 | 项目 | 判定 | 证据 |
 |---|---|---|
@@ -175,4 +175,20 @@ Windows 本机用 `cargo build --locked -p nyoru-worker -p nyorud -p nyoru` 更�
 | 会话交接 | 通过 | `App.test.tsx` 覆盖弹窗、接收者、交接说明、`handoff` RPC 和交接后 `等待接手` 状态 |
 | 结果不明语义 | 已接入 | NSH RPC 客户端保留唯一 `request_id`，`RESULT_UNKNOWN` 提示要求先核对会话，未自动重发 |
 
-这组证据是 NSH headless 和本地模拟后台验收。尚未替代真实 Windows 原生窗口、真实 SSH 主机、真实多实例交接及跨平台图形会话验收。完整终端搜索、滚动历史、文件传输、主机记忆、Agent 授权和通知仍在 NSH 入口中继续迁移。
+这组证据仅对应早期无界面演示。后续版本已移除本地 Shell 启动能力，并改用 NSH 原生终端。
+
+## NSH 原生 SSH 客户端（2026-12-20）
+
+Windows x64，NSH 0.10.1。使用临时工作区、随机回环端口、一次性测试凭据和真实 SSH/SFTP 夹具。原生宿主测试通过当前源码运行界面并调用便携包内后台。双窗口验收另行直接启动成品 EXE。
+
+| 范围 | 证据与判定 |
+|---|---|
+| 客户端与 Worker | `pnpm check:nsh`、`pnpm test:nsh`（43 项）、`pnpm build:nsh`、Worker 3 项单测通过。Web 类型检查与构建通过。原生界面测试覆盖快捷键、分屏、弹窗、剪贴板、历史查找、权限、文件冲突和结果不明时暂停输入。 |
+| SSH 专用入口 | [旧请求回归](../tests/integration/local.py)验证旧本地终端请求被拒绝。[首次连接](../tests/desktop/native_connect.py)从空工作区输入地址、核对指纹、登录、关闭并重启原生窗口，确认相同 SSH 进程和两次回答各一次。 |
+| 交接、录像和编辑 | [SSH 交接](../tests/desktop/native_ssh.py)验证 Windows 原生终端直接按键、本人接管、只读回放、SFTP 保存复查、交接和迟到输入拒绝。Muse HTTP 与 Codex MCP 身份由夹具模拟。 |
+| 分块传输 | [传输验收](../tests/desktop/native_transfer.py)使用独立测试入口，在真实 SFTP 上上传和下载 1,048,713 字节。每个方向三块，首块后暂停、查询进度再继续。远端和下载文件均与原始字节一致。系统文件选择器另用模拟测试。 |
+| 设备与权限 | [双 Worker](../tests/desktop/native_peer.py)核对带设备身份的邀请和受限 Agent，SSH 仅开在执行端，返回时本机工作区不变。[三设备恢复](../tests/desktop/native_recovery.py)验证单份确认不足、第二端确认、签发后由指定设备接入。签发调用走本机 CLI，凭证通过测试内存交付。 |
+| 转发与备份 | [管理功能](../tests/desktop/native_admin.py)验证关闭窗口后正反向转发仍可传输字节。两台主机仅导出一台，恢复到空工作区后使用恢复的凭据成功登录 SSH。 |
+| 便携包 | [成品验收](../tests/desktop/native-package.ps1)通过归档逐文件 SHA-256、原生资源、默认个人目录与双窗口并发启动检查。测试经包内 CLI 打开 SSH，两个桌面窗口关闭后仍能观察同一会话的提示。 |
+
+本轮未验收真实第三方 Muse/Codex 宿主接入、Windows 系统输入法组合、系统通知送达、托盘菜单实机操作、接近 512 MiB 的传输、外网跨设备链路及其他平台的图形运行。产物为未签名的 Windows x64 便携包。构建和复验方法见[本地开发](development.md)。
