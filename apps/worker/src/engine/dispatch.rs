@@ -1,7 +1,6 @@
 //! 请求分发：Agent 入口、权限裁决与外部操作执行。
 use super::*;
 
-
 pub fn agent_request(
     state: &Shared,
     token: String,
@@ -24,7 +23,12 @@ pub fn agent_request(
 pub async fn process(state: &Shared, e: Envelope, clock: Instant) -> Result<Value> {
     dispatch(state, e, clock, false).await
 }
-pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) -> Result<Value> {
+pub(super) async fn dispatch(
+    state: &Shared,
+    e: Envelope,
+    clock: Instant,
+    from_peer: bool,
+) -> Result<Value> {
     let req = &e.request;
     let op = as_id(&req["op"])?;
     let mut w = state.lock().await;
@@ -97,14 +101,33 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
         value
     } else if peer
         || matches!(
-        op,
-        "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
-            | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-            | "file_download" | "file_transfer_start" | "file_transfer_chunk"
-            | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-            | "resources" | "branch" | "forward_add"
-            | "reverse_add" | "backup_export" | "backup_restore"
-    ) {
+            op,
+            "probe"
+                | "open"
+                | "exec"
+                | "add_host"
+                | "unlock"
+                | "file_list"
+                | "file_read"
+                | "file_write"
+                | "file_mkdir"
+                | "file_rename"
+                | "file_delete"
+                | "file_upload"
+                | "file_download"
+                | "file_transfer_start"
+                | "file_transfer_chunk"
+                | "file_transfer_status"
+                | "file_transfer_finish"
+                | "file_transfer_cancel"
+                | "resources"
+                | "branch"
+                | "forward_add"
+                | "reverse_add"
+                | "backup_export"
+                | "backup_restore"
+        )
+    {
         w.in_flight += 1;
         drop(w);
         let value = if peer {
@@ -195,11 +218,23 @@ pub(super) async fn outside(
         actor.local
             || matches!(
                 op,
-                "open" | "exec" | "file_list" | "file_read" | "file_write"
-                    | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-                    | "file_download" | "file_transfer_start" | "file_transfer_chunk"
-                    | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-                    | "resources" | "branch"
+                "open"
+                    | "exec"
+                    | "file_list"
+                    | "file_read"
+                    | "file_write"
+                    | "file_mkdir"
+                    | "file_rename"
+                    | "file_delete"
+                    | "file_upload"
+                    | "file_download"
+                    | "file_transfer_start"
+                    | "file_transfer_chunk"
+                    | "file_transfer_status"
+                    | "file_transfer_finish"
+                    | "file_transfer_cancel"
+                    | "resources"
+                    | "branch"
                     | "forward_add"
                     | "reverse_add"
             ),
@@ -247,8 +282,7 @@ pub(super) async fn outside(
             let mut sealed = None;
             let system_keychain = host.keychain;
             ensure!(
-                !system_keychain
-                    || req["vault_passphrase"].as_str().is_none_or(str::is_empty),
+                !system_keychain || req["vault_passphrase"].as_str().is_none_or(str::is_empty),
                 "INVALID_ARGUMENT"
             );
             if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
@@ -292,10 +326,10 @@ pub(super) async fn outside(
                 }
             }
             let cred = if host.keychain {
-                let bytes = nyoru_vault::platform_load(id)?
-                    .ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
-                let cred: Credentials = serde_json::from_slice(&bytes)
-                    .map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
+                let bytes =
+                    nyoru_vault::platform_load(id)?.ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
+                let cred: Credentials =
+                    serde_json::from_slice(&bytes).map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
                 catalog::validate_credential(&cred).map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
                 cred
             } else if host.protected {
@@ -333,10 +367,7 @@ pub(super) async fn outside(
                     json!({"stdout":result.stdout,"stderr":result.stderr,"exit_code":result.exit_code}),
                 );
             }
-            let (cols, rows) = chain
-                .last()
-                .map(|c| (c.cols, c.rows))
-                .unwrap_or((80, 24));
+            let (cols, rows) = chain.last().map(|c| (c.cols, c.rows)).unwrap_or((80, 24));
             let shell = nyoru_ssh::connect_chain(chain).await.map_err(ssh_failure)?;
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
@@ -445,8 +476,9 @@ pub(super) async fn outside(
                 }
                 "file_upload" => {
                     let raw = text_field(req, "content_b64", 3_000_000)?;
-                    let bytes =
-                        BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+                    let bytes = BASE64
+                        .decode(raw)
+                        .map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
                     ensure!(bytes.len() <= 2 * 1024 * 1024, "INVALID_ARGUMENT");
                     // expected 与 file_write 的版本标记同源：不一致按 SFTP_CONFLICT 拒绝。
                     let expected = req["expected"].as_str();
@@ -471,7 +503,10 @@ pub(super) async fn outside(
                         .collect::<Vec<_>>()})
                 }
                 "file_read" => {
-                    let max = req["max_bytes"].as_u64().unwrap_or(1024 * 1024).min(16 * 1024 * 1024);
+                    let max = req["max_bytes"]
+                        .as_u64()
+                        .unwrap_or(1024 * 1024)
+                        .min(16 * 1024 * 1024);
                     let (data, version) = nyoru_ssh::file_read(config, path, max)
                         .await
                         .map_err(|e| file_failure(op, e))?;
@@ -479,7 +514,9 @@ pub(super) async fn outside(
                 }
                 _ => {
                     let raw = text_field(req, "data", 1_500_000)?;
-                    let bytes = BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
+                    let bytes = BASE64
+                        .decode(raw)
+                        .map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
                     ensure!(bytes.len() <= 1024 * 1024, "INVALID_ARGUMENT");
                     let overwrite = req["overwrite"].as_bool().unwrap_or(false);
                     // Some(expected_version) refuses with SFTP_CONFLICT when the
@@ -523,9 +560,13 @@ pub(super) async fn outside(
                 bail!("LIMIT_REACHED")
             }
             let fid = Uuid::new_v4().simple().to_string();
-            w.catalog
-                .store
-                .forward_insert(&fid, id, &target_host, target_port as u16, listen_port)?;
+            w.catalog.store.forward_insert(
+                &fid,
+                id,
+                &target_host,
+                target_port as u16,
+                listen_port,
+            )?;
             let (tx, rx) = oneshot::channel::<()>();
             let shared = Arc::new(forwarder);
             let task = tokio::spawn(pump(
@@ -561,13 +602,11 @@ pub(super) async fn outside(
                     w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
                 ensure!(
                     remote_port == 0
-                        || !w.catalog
-                            .store
-                            .reverse_forward_list(Some(id))?
-                            .iter()
-                            .any(|(rid, _, remote, _, _)| {
+                        || !w.catalog.store.reverse_forward_list(Some(id))?.iter().any(
+                            |(rid, _, remote, _, _)| {
                                 *remote == remote_port as u16 && live.contains(rid)
-                            }),
+                            }
+                        ),
                     "INVALID_ARGUMENT"
                 );
             }
@@ -581,8 +620,7 @@ pub(super) async fn outside(
                 .map_err(|_| anyhow::anyhow!("REVERSE_BIND_FAILED"))?;
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
-            let live: HashSet<String> =
-                w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
+            let live: HashSet<String> = w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
             let dup = w
                 .catalog
                 .store
@@ -635,7 +673,9 @@ pub(super) async fn outside(
             let (mut picked, sealed_hosts, keep) = {
                 let w = state.lock().await;
                 let keep = keep.unwrap_or(
-                    w.catalog.store.backup_config()?["keep"].as_u64().unwrap_or(30) as usize,
+                    w.catalog.store.backup_config()?["keep"]
+                        .as_u64()
+                        .unwrap_or(30) as usize,
                 );
                 let all = w.catalog.store.list_hosts()?;
                 let mut picked: Vec<(Host, Option<crate::Credentials>)> = Vec::new();
@@ -692,11 +732,9 @@ pub(super) async fn outside(
                     }))
                 })
                 .collect::<Result<_>>()?;
-            let payload = Zeroizing::new(
-                serde_json::to_vec(&json!({
-                    "format": "nyoru-backup", "version": 1, "created": wall(), "entries": entries,
-                }))?,
-            );
+            let payload = Zeroizing::new(serde_json::to_vec(&json!({
+                "format": "nyoru-backup", "version": 1, "created": wall(), "entries": entries,
+            }))?);
             ensure!(payload.len() <= 4 * 1024 * 1024, "LIMIT_REACHED");
             let bytes = backup_seal(&payload, passphrase)?;
             let path = backup_write(dir, &bytes, wall())?;
@@ -715,8 +753,8 @@ pub(super) async fn outside(
             let file = std::fs::read(path).map_err(|_| anyhow::anyhow!("NOT_FOUND"))?;
             ensure!(file.len() <= 8 * 1024 * 1024, "BACKUP_DECRYPT");
             let payload = backup_open(&file, passphrase)?;
-            let payload: Value = serde_json::from_slice(&payload)
-                .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+            let payload: Value =
+                serde_json::from_slice(&payload).map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
             ensure!(
                 payload["format"] == "nyoru-backup"
                     && payload["version"].as_u64() == Some(BACKUP_VERSION as u64),
@@ -746,20 +784,16 @@ pub(super) async fn outside(
                 ensure!(pass.chars().count() >= 8, "INVALID_ARGUMENT");
             }
             // 自描述文件：任何缺字段/坏值都按文件损坏处理。
-            let items: Vec<(Host, crate::Credentials)> = list
-                .iter()
-                .map(backup_entry)
-                .collect::<Result<_>>()?;
+            let items: Vec<(Host, crate::Credentials)> =
+                list.iter().map(backup_entry).collect::<Result<_>>()?;
             let mut rejected: Vec<Value> = Vec::new();
             let accepted: Vec<(Host, crate::Credentials)> = {
                 let w = state.lock().await;
                 let hosts = w.catalog.store.list_hosts()?;
-                let existing_ids: HashSet<String> =
-                    hosts.iter().map(|h| h.id.clone()).collect();
+                let existing_ids: HashSet<String> = hosts.iter().map(|h| h.id.clone()).collect();
                 let existing_names: HashSet<String> =
                     hosts.iter().map(|h| h.name.clone()).collect();
-                let batch_ids: HashSet<String> =
-                    items.iter().map(|(h, _)| h.id.clone()).collect();
+                let batch_ids: HashSet<String> = items.iter().map(|(h, _)| h.id.clone()).collect();
                 let mut seen_ids = HashSet::new();
                 let mut seen_names = HashSet::new();
                 let mut accepted = Vec::new();
@@ -791,8 +825,7 @@ pub(super) async fn outside(
             let mut restored: Vec<(Host, Option<Vec<u8>>, crate::Credentials)> = Vec::new();
             if let Some(pass) = vault {
                 for (h, cred) in accepted {
-                    let (c, blob) =
-                        catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
+                    let (c, blob) = catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
                     restored.push((h, Some(blob), c));
                 }
             } else {
@@ -830,5 +863,3 @@ pub(super) async fn outside(
         _ => bail!("UNKNOWN_OPERATION"),
     }
 }
-
-

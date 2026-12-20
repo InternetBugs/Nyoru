@@ -61,7 +61,8 @@ impl Store {
         Ok(())
     }
     pub fn transfer_delete(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM transfers WHERE id=?1", [id])?;
+        self.conn
+            .execute("DELETE FROM transfers WHERE id=?1", [id])?;
         Ok(())
     }
     pub fn transfers(&self) -> Result<Vec<TransferRecord>> {
@@ -147,7 +148,8 @@ impl Store {
         Ok(())
     }
     pub fn peer_delete(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM peer_pairing WHERE id=1", [])?;
+        self.conn
+            .execute("DELETE FROM peer_pairing WHERE id=1", [])?;
         Ok(())
     }
     pub fn insert(&self, host: &Host, sealed: Option<Vec<u8>>) -> Result<()> {
@@ -215,7 +217,10 @@ impl Store {
             "group" => Some(as_id(&req["group"])?),
             "service" => Some(as_id(&req["service"])?),
             _ => {
-                ensure!(req["group"].is_null() && req["service"].is_null(), "INVALID_ARGUMENT");
+                ensure!(
+                    req["group"].is_null() && req["service"].is_null(),
+                    "INVALID_ARGUMENT"
+                );
                 None
             }
         };
@@ -310,7 +315,10 @@ impl Store {
         Ok(out)
     }
     pub fn forward_delete(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM forwards WHERE id=?1", [id])? == 1)
+        Ok(self
+            .conn
+            .execute("DELETE FROM forwards WHERE id=?1", [id])?
+            == 1)
     }
     /// 反向端口转发档案（-R）。服务端监听随 Worker 重启失效，live 以内存为准。
     /// host_id 为 None 时列出全部主机。
@@ -352,7 +360,10 @@ impl Store {
         Ok(out)
     }
     pub fn reverse_forward_delete(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM reverse_forwards WHERE id=?1", [id])? == 1)
+        Ok(self
+            .conn
+            .execute("DELETE FROM reverse_forwards WHERE id=?1", [id])?
+            == 1)
     }
     /// 到期提醒（里程碑三）：凭据/续费等到期事项。同主机同 due 同
     /// title 重复保存幂等返回原 id；删除随 forget_host 由外键级联完成。
@@ -363,11 +374,15 @@ impl Store {
         note: Option<&str>,
         due: u64,
     ) -> Result<String> {
-        if let Some(id) = self.conn.query_row(
-            "SELECT id FROM reminders WHERE host_id=?1 AND title=?2 AND due=?3",
-            params![host_id, title, due],
-            |r| r.get::<_, String>(0),
-        ).optional()? {
+        if let Some(id) = self
+            .conn
+            .query_row(
+                "SELECT id FROM reminders WHERE host_id=?1 AND title=?2 AND due=?3",
+                params![host_id, title, due],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
             return Ok(id);
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -399,6 +414,9 @@ impl Store {
         Ok(Value::Array(out))
     }
     pub fn reminder_delete(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM reminders WHERE id=?1", [id])? == 1)
+        Ok(self
+            .conn
+            .execute("DELETE FROM reminders WHERE id=?1", [id])?
+            == 1)
     }
 }

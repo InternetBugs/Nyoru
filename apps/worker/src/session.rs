@@ -107,8 +107,8 @@ impl Recorder {
     fn open(home: &Path, id: &str) -> Result<Arc<Self>> {
         let dir = home.join("recordings").join(id);
         std::fs::create_dir_all(&dir).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
-        let file =
-            std::fs::File::create(dir.join("frames.jsonl")).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
+        let file = std::fs::File::create(dir.join("frames.jsonl"))
+            .map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
         Ok(Arc::new(Self {
             dir,
             out: Mutex::new(Some(file)),
@@ -176,7 +176,9 @@ pub struct Session {
 
 impl Session {
     pub fn live(pty: Shell, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now, None)
+        Self::spawn(
+            "ssh", pty, &host.id, &host.name, actor, cols, rows, now, None,
+        )
     }
     /// 分支会话：同主机第二条独立 SSH 连接，尺寸沿用父会话，血统记入 parent。
     pub fn branch(

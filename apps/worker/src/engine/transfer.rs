@@ -89,7 +89,10 @@ pub(super) async fn transfer_start(
     let host_id = as_id(&req["host_id"])?;
     let path = checked_path(text_field(req, "path", 4096)?)?.to_owned();
     let direction = text_field(req, "direction", 8)?;
-    ensure!(matches!(direction, "upload" | "download"), "INVALID_ARGUMENT");
+    ensure!(
+        matches!(direction, "upload" | "download"),
+        "INVALID_ARGUMENT"
+    );
     let size = req["size"].as_u64().ok_or_else(invalid)?;
     ensure!(size <= TRANSFER_LIMIT, "FILE_TOO_LARGE");
     let expected_version = req["expected_version"].as_str().map(str::to_owned);
@@ -107,7 +110,10 @@ pub(super) async fn transfer_start(
             .await
             .map_err(|e| file_failure("file_transfer_start", e))?;
         if let Some(expected) = expected_version.as_deref() {
-            ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == Some(expected), "SFTP_CONFLICT");
+            ensure!(
+                current.as_ref().and_then(|(_, v)| v.as_deref()) == Some(expected),
+                "SFTP_CONFLICT"
+            );
         } else if current.is_some() {
             ensure!(overwrite, "SFTP_FILE_EXISTS");
         }
@@ -117,15 +123,9 @@ pub(super) async fn transfer_start(
                 .await
                 .catalog
                 .config_for(actor, host_id, 80, 24)?;
-            nyoru_ssh::file_write_chunk(
-                config,
-                &transfer_temp_path(&path, &id),
-                0,
-                &[],
-                None,
-            )
-            .await
-            .map_err(|e| file_failure("file_transfer_start", e))?;
+            nyoru_ssh::file_write_chunk(config, &transfer_temp_path(&path, &id), 0, &[], None)
+                .await
+                .map_err(|e| file_failure("file_transfer_start", e))?;
         }
         let transfer = FileTransfer {
             committing: false,
@@ -204,7 +204,10 @@ pub(super) async fn transfer_chunk(
     if snapshot.upload {
         let raw = text_field(req, "data_b64", 800_000)?;
         let data = BASE64.decode(raw).map_err(|_| invalid())?;
-        ensure!(!data.is_empty() && data.len() <= TRANSFER_CHUNK_LIMIT, "INVALID_ARGUMENT");
+        ensure!(
+            !data.is_empty() && data.len() <= TRANSFER_CHUNK_LIMIT,
+            "INVALID_ARGUMENT"
+        );
         let end = offset.checked_add(data.len() as u64).ok_or_else(invalid)?;
         ensure!(end <= snapshot.size, "INVALID_ARGUMENT");
         if range_covered(&snapshot.ranges, offset, end) {
@@ -226,7 +229,8 @@ pub(super) async fn transfer_chunk(
         .map_err(|e| file_failure("file_transfer_chunk", e))?;
         let mut w = state.lock().await;
         recheck(&w.catalog.store, reauth, req)?;
-        let transfer = confirm_chunk(&mut w, id, offset, end).map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
+        let transfer =
+            confirm_chunk(&mut w, id, offset, end).map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
         return Ok(transfer_progress(id, transfer, false));
     }
 
@@ -259,8 +263,16 @@ pub(super) async fn transfer_chunk(
     }))
 }
 
-pub(super) fn confirm_chunk<'a>(w: &'a mut Workspace, id: &str, start: u64, end: u64) -> Result<&'a FileTransfer> {
-    let transfer = w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
+pub(super) fn confirm_chunk<'a>(
+    w: &'a mut Workspace,
+    id: &str,
+    start: u64,
+    end: u64,
+) -> Result<&'a FileTransfer> {
+    let transfer = w
+        .transfers
+        .get_mut(id)
+        .ok_or_else(|| anyhow!("NOT_FOUND"))?;
     let mut ranges = transfer.ranges.clone();
     add_range(&mut ranges, start, end);
     w.catalog.store.transfer_update_ranges(id, &ranges)?;
@@ -294,12 +306,18 @@ pub(super) async fn transfer_finish(
     let _gate = first.gate.lock().await;
     let snapshot = transfer_snapshot(state, actor, id).await?;
     ensure!(!snapshot.committing, "RESULT_UNKNOWN");
-    ensure!(ranges_complete(&snapshot.ranges, snapshot.size), "TRANSFER_INCOMPLETE");
+    ensure!(
+        ranges_complete(&snapshot.ranges, snapshot.size),
+        "TRANSFER_INCOMPLETE"
+    );
     let supplied_hash = transfer_hash(req, "sha256")?;
     if let (Some(initial), Some(final_hash)) = (&snapshot.expected_sha256, &supplied_hash) {
         ensure!(initial == final_hash, "TRANSFER_HASH_MISMATCH");
     }
-    let expected_hash = snapshot.expected_sha256.as_ref().or(supplied_hash.as_ref())
+    let expected_hash = snapshot
+        .expected_sha256
+        .as_ref()
+        .or(supplied_hash.as_ref())
         .ok_or_else(invalid)?;
     let config = state
         .lock()
@@ -310,7 +328,10 @@ pub(super) async fn transfer_finish(
     let (size, digest, _) = nyoru_ssh::file_sha256(config, hash_path, TRANSFER_LIMIT)
         .await
         .map_err(|e| file_failure("file_transfer_finish", e))?;
-    ensure!(size == snapshot.size && &digest == expected_hash, "TRANSFER_HASH_MISMATCH");
+    ensure!(
+        size == snapshot.size && &digest == expected_hash,
+        "TRANSFER_HASH_MISMATCH"
+    );
 
     if snapshot.upload {
         let config = state
@@ -341,7 +362,10 @@ pub(super) async fn transfer_finish(
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
             w.catalog.store.transfer_begin_commit(id)?;
-            w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?.committing = true;
+            w.transfers
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("NOT_FOUND"))?
+                .committing = true;
         }
         nyoru_ssh::file_promote(config, temp, &snapshot.path, &backup)
             .await
@@ -355,7 +379,10 @@ pub(super) async fn transfer_finish(
         let current = nyoru_ssh::file_stat(config, &snapshot.path)
             .await
             .map_err(|e| file_failure("file_transfer_finish", e))?;
-        ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(), "SFTP_CONFLICT");
+        ensure!(
+            current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(),
+            "SFTP_CONFLICT"
+        );
     }
     let mut w = state.lock().await;
     recheck(&w.catalog.store, reauth, req)?;
@@ -383,7 +410,9 @@ pub(super) async fn transfer_cancel(
             .await
             .catalog
             .config_for(actor, &snapshot.host_id, 80, 24)?;
-        match nyoru_ssh::file_delete(config, snapshot.temp_path.as_deref().ok_or_else(invalid)?).await {
+        match nyoru_ssh::file_delete(config, snapshot.temp_path.as_deref().ok_or_else(invalid)?)
+            .await
+        {
             Ok(()) => {}
             Err(error) if error.to_string() == "NOT_FOUND" => {}
             Err(error) => return Err(file_failure("file_transfer_cancel", error)),
@@ -399,14 +428,25 @@ pub(super) async fn transfer_cancel(
     Ok(json!({"transfer_id":id,"cancelled":true}))
 }
 
-pub(super) async fn transfer_snapshot(state: &Shared, actor: &Actor, id: &str) -> Result<FileTransfer> {
+pub(super) async fn transfer_snapshot(
+    state: &Shared,
+    actor: &Actor,
+    id: &str,
+) -> Result<FileTransfer> {
     let w = state.lock().await;
     let transfer = w.transfers.get(id).ok_or_else(|| anyhow!("NOT_FOUND"))?;
-    ensure!(actor.can_host(&transfer.host_id) && actor.write, "FORBIDDEN");
+    ensure!(
+        actor.can_host(&transfer.host_id) && actor.write,
+        "FORBIDDEN"
+    );
     Ok(transfer.clone())
 }
 
-pub(super) fn transfer_progress(id: &str, transfer: &FileTransfer, already_confirmed: bool) -> Value {
+pub(super) fn transfer_progress(
+    id: &str,
+    transfer: &FileTransfer,
+    already_confirmed: bool,
+) -> Value {
     json!({
         "transfer_id": id,
         "offset": transfer.ranges.iter().map(|(_, end)| *end).max().unwrap_or(0),
@@ -423,7 +463,10 @@ pub(super) fn transfer_hash(req: &Value, field: &str) -> Result<Option<String>> 
         return Ok(None);
     };
     let value = raw.as_str().ok_or_else(invalid)?;
-    ensure!(value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()), "INVALID_ARGUMENT");
+    ensure!(
+        value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "INVALID_ARGUMENT"
+    );
     Ok(Some(value.to_ascii_lowercase()))
 }
 
@@ -435,7 +478,9 @@ pub(super) fn transfer_temp_path(path: &str, id: &str) -> String {
 }
 
 pub(super) fn range_covered(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
-    ranges.iter().any(|(left, right)| *left <= start && *right >= end)
+    ranges
+        .iter()
+        .any(|(left, right)| *left <= start && *right >= end)
 }
 
 pub(super) fn add_range(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
@@ -456,13 +501,19 @@ pub(super) fn add_range(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
 }
 
 pub(super) fn ranges_complete(ranges: &[(u64, u64)], size: u64) -> bool {
-    size == 0 || ranges.iter().any(|(start, end)| *start == 0 && *end >= size)
+    size == 0
+        || ranges
+            .iter()
+            .any(|(start, end)| *start == 0 && *end >= size)
 }
 
 /// 新增文件 op 的路径校验：必须是根内相对路径。拒绝 ".." 路段、
 /// 绝对路径（POSIX 与 Windows 盘符），防止把请求映射到主机根的其他位置。
 pub(super) fn checked_path(path: &str) -> Result<&str> {
-    ensure!(!path.starts_with('/') && !path.starts_with('\\'), "INVALID_ARGUMENT");
+    ensure!(
+        !path.starts_with('/') && !path.starts_with('\\'),
+        "INVALID_ARGUMENT"
+    );
     ensure!(!path.contains('\0'), "INVALID_ARGUMENT");
     let bytes = path.as_bytes();
     let windows_drive = bytes.len() >= 2
@@ -490,8 +541,14 @@ pub(super) fn file_failure(op: &str, e: anyhow::Error) -> anyhow::Error {
         anyhow::anyhow!(s)
     } else if matches!(
         op,
-        "file_write" | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-            | "file_transfer_chunk" | "file_transfer_finish" | "file_transfer_cancel"
+        "file_write"
+            | "file_mkdir"
+            | "file_rename"
+            | "file_delete"
+            | "file_upload"
+            | "file_transfer_chunk"
+            | "file_transfer_finish"
+            | "file_transfer_cancel"
     ) {
         anyhow::anyhow!("RESULT_UNKNOWN")
     } else {

@@ -227,13 +227,7 @@ impl Catalog {
         let (id, cols, rows) = self.geometry(req)?;
         self.chain_for(actor, &id, cols, rows)
     }
-    pub fn chain_for(
-        &self,
-        actor: &Actor,
-        id: &str,
-        cols: u16,
-        rows: u16,
-    ) -> Result<Vec<Config>> {
+    pub fn chain_for(&self, actor: &Actor, id: &str, cols: u16, rows: u16) -> Result<Vec<Config>> {
         ensure!(actor.can_host(id) && actor.write, "FORBIDDEN");
         let host = self.store.host(id)?;
         let mut chain = vec![];

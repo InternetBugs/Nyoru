@@ -70,7 +70,11 @@ pub async fn file_list(config: Config, path: &str) -> Result<Vec<FileEntry>> {
 
 /// Read one remote file in full, refusing anything above max_bytes. The
 /// version marker (mtime and size) is taken on the same connection.
-pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<(Vec<u8>, Option<String>)> {
+pub async fn file_read(
+    config: Config,
+    path: &str,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, Option<String>)> {
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
     let version = version_of(&mut sftp, path).await?;
     let data = read(&mut sftp, path, max_bytes).await?;
@@ -133,7 +137,11 @@ pub async fn file_promote(config: Config, temp: &str, target: &str, backup: &str
 
 /// Stream a remote file through SFTP and return its SHA-256 digest without
 /// materializing the whole file in the Worker.
-pub async fn file_sha256(config: Config, path: &str, max_bytes: u64) -> Result<(u64, String, Option<String>)> {
+pub async fn file_sha256(
+    config: Config,
+    path: &str,
+    max_bytes: u64,
+) -> Result<(u64, String, Option<String>)> {
     let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
     let version = version_of(&mut sftp, path).await?;
     let handle = sftp.open_remote(path, FX_READ).await?;
@@ -356,7 +364,8 @@ impl Sftp {
         let rest = c.rest().to_vec();
         Ok(match kind {
             FXP_STATUS => Reply::Status(u32::from_be_bytes(
-                rest.get(..4).ok_or_else(|| anyhow!("SSH SFTP 应答格式错误"))?
+                rest.get(..4)
+                    .ok_or_else(|| anyhow!("SSH SFTP 应答格式错误"))?
                     .try_into()
                     .unwrap(),
             )),
@@ -410,7 +419,11 @@ impl Sftp {
             Reply::Attrs(attrs) => {
                 let mut c = Cursor::new(&attrs);
                 let (size, permissions, mtime) = parse_attrs(&mut c)?;
-                Ok(Some((size.unwrap_or(0), permissions.unwrap_or(0), mtime.unwrap_or(0))))
+                Ok(Some((
+                    size.unwrap_or(0),
+                    permissions.unwrap_or(0),
+                    mtime.unwrap_or(0),
+                )))
             }
             Reply::Status(FX_NO_SUCH_FILE) => Ok(None),
             Reply::Status(code) => Err(status_error(code)),
@@ -556,10 +569,7 @@ async fn read_range(sftp: &mut Sftp, path: &str, offset: u64, max_bytes: u64) ->
             Reply::Data(chunk) if chunk.is_empty() => break,
             Reply::Data(chunk) => {
                 data.extend_from_slice(&chunk);
-                ensure!(
-                    data.len() as u64 <= max_bytes,
-                    "SFTP_TOO_LARGE"
-                );
+                ensure!(data.len() as u64 <= max_bytes, "SFTP_TOO_LARGE");
             }
             _ => bail!("SSH SFTP 应答类型错误"),
         }
@@ -577,7 +587,10 @@ async fn write_chunk(
     confirmed_end: Option<u64>,
 ) -> Result<()> {
     let flags = if let Some(end) = confirmed_end {
-        let (size, _, _) = sftp.stat(path).await?.ok_or_else(|| anyhow!("SFTP_NOT_FOUND"))?;
+        let (size, _, _) = sftp
+            .stat(path)
+            .await?
+            .ok_or_else(|| anyhow!("SFTP_NOT_FOUND"))?;
         ensure!(size >= end, "SFTP_CONFLICT");
         FX_WRITE
     } else {
@@ -608,10 +621,7 @@ async fn write(
     // mtime or size before this open, the conflict is caught here.
     if let Some(expected) = expected_version {
         let current = version_of(sftp, path).await?;
-        ensure!(
-            current.as_deref() == Some(expected),
-            "SFTP_CONFLICT"
-        );
+        ensure!(current.as_deref() == Some(expected), "SFTP_CONFLICT");
     }
     if sftp.stat(path).await?.is_some() {
         ensure!(overwrite, "SFTP_FILE_EXISTS");

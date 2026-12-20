@@ -14,8 +14,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 mod sftp;
 pub use sftp::{
-    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_read, file_read_range,
-    file_promote, file_rename, file_sha256, file_stat, file_write, file_write_chunk,
+    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_promote, file_read,
+    file_read_range, file_rename, file_sha256, file_stat, file_write, file_write_chunk,
 };
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,7 +55,10 @@ enum HostKey {
     Pinned(Fingerprint),
     /// 反向转发（-R）：链尾连接校验指纹后，服务端回开的
     /// forwarded-tcpip 通道转回本机 local 端口。
-    PinnedReverse { expected: Fingerprint, local: u16 },
+    PinnedReverse {
+        expected: Fingerprint,
+        local: u16,
+    },
 }
 
 #[derive(Debug)]
@@ -392,9 +395,13 @@ async fn hop(
 ) -> Result<client::Handle<HostKey>> {
     let connect = |handler: HostKey| async move {
         match prev {
-            None => client::connect(client_config(), (config.host.as_str(), config.port), handler)
-                .await
-                .map_err(hop_error),
+            None => client::connect(
+                client_config(),
+                (config.host.as_str(), config.port),
+                handler,
+            )
+            .await
+            .map_err(hop_error),
             Some(client) => {
                 let stream = client
                     .channel_open_direct_tcpip(
@@ -445,7 +452,10 @@ async fn chain_client_reverse(
         bail!("INVALID_ARGUMENT");
     };
     let tail = match pinned(&last)? {
-        HostKey::Pinned(expected) => HostKey::PinnedReverse { expected, local: local_port },
+        HostKey::Pinned(expected) => HostKey::PinnedReverse {
+            expected,
+            local: local_port,
+        },
         _ => bail!("INVALID_ARGUMENT"),
     };
     let mut hops = chain.into_iter();
