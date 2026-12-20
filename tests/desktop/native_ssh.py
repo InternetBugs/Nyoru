@@ -28,7 +28,7 @@ async def native(run, steps):
         await e2e.stop(process)
     if process.returncode:
         # Never echo the native test log. It may include a complete screen.
-        for step in ("workspace", "observe", "takeover", "typed", "entered", "answer", "sftp", "edit", "handoff", "offered"):
+        for step in ("workspace", "invited", "paired", "peer", "observe", "takeover", "typed", "entered", "answer", "sftp", "edit", "handoff", "offered", "local"):
             if ("STEP " + step).encode() in output:
                 print("STEP", step)
         for flag in ("no input", "did not", "timed out", "timeout", "unavailable", "failed to", "ended", "PROMPT 2", "ANSWER", "DONE", "INVALID_ARGUMENT", "ERR_NSH", "not supported", "on screen"):
