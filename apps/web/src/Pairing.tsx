@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, ArrowUpFromLine, Check, Link2, Radio, RefreshCw, Unlink } from 'lucide-react'
-import { peerClient, type Identity, type Rpc, type Text } from './api'
+import { peerClient, type Identity, type PeerTransport, type Rpc, type Text } from './api'
 import { CopyText, Dialog, IconButton, Spin, useRun, type Shared } from './ui'
 import './pairing.css'
 
-type PairingProps = Shared & { onConnect?: (addr: string) => Promise<void> }
+type PairingProps = Shared & { onConnect?: (target: PeerTransport) => Promise<void> }
 type Invite = { workspace: string; sync: string; rpc: string }
 type Receipt = { host_id: string; version: number; credential: boolean }
 type SyncResult = { ok: true; data: Receipt } | { ok: false; code: string; message: string }
@@ -65,6 +65,46 @@ function address(value: string, bind: boolean, t: Text) {
     throw new Error(t('仅支持回环地址、IPv4 私网或 IPv6 本地唯一地址。', 'Use a loopback, private IPv4 or unique-local IPv6 address.'))
   }
   return addr
+}
+
+function relayAddress(value: string, t: Text) {
+  const addr = value.trim()
+  const parts = /^(\d{1,3}(?:\.\d{1,3}){3}|\[[\da-fA-F:.]+\]):(\d{1,5})$/.exec(addr)
+  if (!parts || Number(parts[2]) === 0 || Number(parts[2]) > 65535) {
+    throw new Error(t('请输入 Relay 的 IP 和端口。', 'Enter the Relay IP address and port.'))
+  }
+  return addr
+}
+
+type RelayForm = { relay_addr: string; relay_route: string; relay_token: string }
+
+function relayForm(value: RelayForm, t: Text): RelayForm {
+  const relay_addr = relayAddress(value.relay_addr, t)
+  const relay_route = value.relay_route.trim()
+  const relay_token = value.relay_token.trim()
+  if (!relay_route || /[\s\x00-\x1f]/.test(relay_route) || relay_route.length > 128 || !relay_token || relay_token.length > 256) {
+    throw new Error(t('请填写有效的 Relay 路由和共享票据。', 'Enter a valid Relay route and shared ticket.'))
+  }
+  return { relay_addr, relay_route, relay_token }
+}
+
+function RelayFields({ t, value, update }: { t: Text; value: RelayForm; update: (next: RelayForm) => void }) {
+  return <div className="stack">
+    <label>{t('Relay 地址', 'Relay address')}
+      <input autoComplete="off" value={value.relay_addr} placeholder="43.129.181.246:39463"
+        onChange={e => update({ ...value, relay_addr: e.target.value })}/>
+    </label>
+    <label>{t('Relay 路由', 'Relay route')}
+      <input autoComplete="off" value={value.relay_route} placeholder="nyoru-personal"
+        onChange={e => update({ ...value, relay_route: e.target.value })}/>
+    </label>
+    <label>{t('Relay 共享票据', 'Relay shared ticket')}
+      <input type="password" autoComplete="off" spellCheck={false} value={value.relay_token}
+        onChange={e => update({ ...value, relay_token: e.target.value })}/>
+    </label>
+    <small>{t('两端填写相同的 Relay 地址、路由和票据。票据只保存在当前页面内存。',
+      'Use the same Relay address, route and ticket on both devices. The ticket stays in this tab’s memory.')}</small>
+  </div>
 }
 
 function CopyField({ label, value, t }: { label: string; value: string; t: Text }) {
@@ -185,6 +225,8 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
   const [rpcBind, setRpcBind] = useState(loopback)
   const [destination, setDestination] = useState('')
   const [rpcAddress, setRpcAddress] = useState('')
+  const [useRelay, setUseRelay] = useState(false)
+  const [relay, setRelay] = useState<RelayForm>({ relay_addr: '', relay_route: '', relay_token: '' })
   const [remoteAgent, setRemoteAgent] = useState<string>()
   const [token, setToken] = useState('')
   const [version, setVersion] = useState('1')
@@ -202,10 +244,10 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
 
   function connect() {
     return run(async () => {
-      const addr = address(rpcAddress, false, t)
-      if (onConnect) return onConnect(addr)
+      const target = useRelay ? relayForm(relay, t) : address(rpcAddress, false, t)
+      if (onConnect) return onConnect(target)
       setRemoteAgent(undefined)
-      const agent = await peerClient(call, addr)<Identity>('whoami')
+      const agent = await peerClient(call, target)<Identity>('whoami')
       if (agent.local || agent.owner) throw new Error(t('对端必须是受限 Agent。', 'Expected a restricted remote Agent.'))
       setRemoteAgent(agent.id)
     })
@@ -213,8 +255,8 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
 
   function listen(kind: 'sync' | 'rpc') {
     return run(async () => {
-      const bind = address(kind === 'rpc' ? rpcBind : syncBind, true, t)
-      const args = kind === 'rpc' ? { kind, bind, agent_token: token.trim() } : { kind, bind }
+      const transport = useRelay ? relayForm(relay, t) : { bind: address(kind === 'rpc' ? rpcBind : syncBind, true, t) }
+      const args = kind === 'rpc' ? { kind, ...transport, agent_token: token.trim() } : { kind, ...transport }
       setToken('')
       const { addr } = await call<{ addr: string }>('peer_listen', args)
       update(kind === 'rpc' ? { ...info, rpc_addr: addr } : { ...info, sync_addr: addr, last_sync: null })
@@ -223,11 +265,11 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
 
   function send() {
     return run(async () => {
-      const addr = address(destination, false, t)
+      const transport = useRelay ? relayForm(relay, t) : { addr: address(destination, false, t) }
       setSent(undefined)
       setCredential(false)
       const receipt = await call<Receipt>('peer_send', {
-        addr, host_id: info.host_id, version: Number(version), credential: withKey && credential,
+        ...transport, host_id: info.host_id, version: Number(version), credential: withKey && credential,
       })
       setSent(receipt)
       setDestination('')
@@ -251,6 +293,9 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
       <button aria-pressed={tab === 'send'} onClick={() => select('send')}><ArrowUpFromLine/>{t('发送', 'Send')}</button>
       <button aria-pressed={tab === 'rpc'} onClick={() => select('rpc')}><Radio/>RPC</button>
     </div>
+    <label className="check"><input type="checkbox" checked={useRelay} onChange={e => setUseRelay(e.target.checked)}/>
+      {t('使用显式 Relay 中继', 'Use explicit Relay')}</label>
+    {useRelay && <RelayFields t={t} value={relay} update={setRelay}/>}
     {tab === 'receive' && <>
       {info.sync_addr ? <>
         <CopyField label={t('本机接收地址', 'Local receive address')} value={info.sync_addr} t={t}/>
@@ -268,10 +313,10 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
     {tab === 'send' && <>
       {!host && <p className="amber">{t('本机没有此主机，请先接收。', 'Receive this host before sending it from here.')}</p>}
       <div className="pair-send">
-        <label>{t('对端接收地址', 'Peer receive address')}
+        {!useRelay && <label>{t('对端接收地址', 'Peer receive address')}
           <input value={destination} placeholder="192.168.1.20:49152" autoComplete="off"
             onChange={e => { setDestination(e.target.value); setCredential(false); setSent(undefined) }}/>
-        </label>
+        </label>}
         <label>{t('版本号', 'Version')}<input inputMode="numeric" value={version} maxLength={16}
           onChange={e => { setVersion(e.target.value); setCredential(false); setSent(undefined) }}/></label>
       </div>
@@ -282,17 +327,17 @@ function Channels({ info, t, call, run, busy, hosts, refresh, update, onConnect 
           'Include the unlocked credential in this transfer, in peer memory only.')}</label>
       {!withKey && <small>{!info.credential ? t('配对时未允许传输凭据。', 'Credential transfer was not enabled at pairing.') :
         t('发送凭据前请先在本机解锁。', 'Unlock the local credential before sending it.')}</small>}
-      <button className="primary" disabled={!host || !destination.trim() || !validVersion} onClick={send}>
+      <button className="primary" disabled={!host || (!useRelay && !destination.trim()) || !validVersion} onClick={send}>
         <ArrowUpFromLine/>{withKey && credential ? t('发送主机和凭据', 'Send host and credential') : t('仅发送主机资料', 'Send profile only')}
       </button>
       {sent && <div ref={reveal}><Result sent t={t} result={{ ok: true, data: sent }}/></div>}
     </>}
     {tab === 'rpc' && <>
-      <label>{t('对端 RPC 地址', 'Peer RPC address')}
+      {!useRelay && <label>{t('对端 RPC 地址', 'Peer RPC address')}
         <input autoComplete="off" placeholder="192.168.1.20:49153" value={rpcAddress}
           onChange={e => { setRpcAddress(e.target.value); setRemoteAgent(undefined) }}/>
-      </label>
-      <button className="primary" disabled={!rpcAddress.trim()} onClick={connect}>
+      </label>}
+      <button className="primary" disabled={!useRelay && !rpcAddress.trim()} onClick={connect}>
         <Link2/>{onConnect ? t('连接对端 RPC', 'Connect to peer RPC') : t('测试 RPC 连接', 'Test RPC connection')}
       </button>
       {!onConnect && remoteAgent && <p className="mint" role="status">{t('连接成功，对端 Agent 为 ', 'Connected as remote Agent ')}{remoteAgent}</p>}

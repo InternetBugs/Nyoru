@@ -1,6 +1,6 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
 import {ArrowRightLeft,Bell,BookOpen,Cat,ChevronRight,CircleHelp,ClipboardList,Columns2,Compass,Copy,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Minus,Monitor,PanelLeft,PanelRight,Play,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,Square,SquareTerminal,Unplug,Users,X} from 'lucide-react'
-import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type Reminder,type Rpc,type Session,type Text} from './api'
+import {connect,desktopWindow,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type PeerTransport,type Reminder,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
 import {Files} from './Files'
@@ -198,12 +198,12 @@ export default function App(){
   useEffect(()=>{document.documentElement.lang=language==='zh'?'zh-CN':'en'},[language])
   function leave(){if(remote)setRemote(undefined);else setLocal(undefined)}
   const route=remote??local
-  const peer=async(addr:string)=>{
+  const peer=async(target:PeerTransport)=>{
     if(!local?.me.local)return
-    const call=peerClient(local.call,addr)
+    const call=peerClient(local.call,target)
     const me=await call<Identity>('whoami')
     if(me.owner||me.local)throw new Error(t('对端身份必须是受限实例','Expected a restricted identity'))
-    setRemote({call,me,peer:addr})
+    setRemote({call,me,peer:typeof target==='string'?target:target.relay_addr})
   }
   const banner=!net&&<div className="banner" role="status"><Unplug size={15}/>{t('网络已离线，页面为缓存副本，操作暂不可用。','You are offline. This is a cached copy; actions are unavailable.')}</div>
   if(!route)return <>{banner}<main className="entry" data-tauri-drag-region={native?'':undefined}>
@@ -221,7 +221,7 @@ export default function App(){
   return <>{banner}<Workspace key={route.me.id+'|'+route.peer} {...route} t={t} en={language==='en'} pro={pro} theme={theme} changeLang={changeLang} leave={leave} onPeer={peer} stopped={()=>{leave();stop(true)}}/></>
 }
 
-function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}:Route&{t:Text;pro:boolean;theme:()=>void;en:boolean;changeLang:()=>void;leave:()=>void;onPeer:(addr:string)=>Promise<void>;stopped:()=>void}){
+function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}:Route&{t:Text;pro:boolean;theme:()=>void;en:boolean;changeLang:()=>void;leave:()=>void;onPeer:(target:PeerTransport)=>Promise<void>;stopped:()=>void}){
   const [data,replace]=useState<Snapshot>(empty), [active,activate]=useState(''), [tabs,openTabs]=useState<string[]>([])
   const [ready,setReady]=useState(false),[offline,disconnected]=useState(false),[fault,report]=useState<unknown>()
   const [side,sidebar]=useState(()=>!matchMedia('(max-width:780px)').matches)

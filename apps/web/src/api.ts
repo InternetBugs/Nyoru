@@ -76,10 +76,12 @@ const reads: Record<string, true> = {
   backup_config_get: true,
 }
 
-export function peerClient(local:Rpc,addr:string):Rpc {
+export type PeerTransport = string | { relay_addr: string; relay_route: string; relay_token: string }
+export function peerClient(local:Rpc,target:PeerTransport):Rpc {
   return async <T>(op:string,args:Record<string,unknown>={})=>{
     const request_id=reads[op]!==undefined?undefined:crypto.randomUUID()
-    const result=await local<Reply<T>>('peer_rpc',{addr,request:{...args,op,request_id}})
+    const transport=typeof target==='string'?{addr:target}:target
+    const result=await local<Reply<T>>('peer_rpc',{...transport,request:{...args,op,request_id}})
     if(!result.ok)throw new Fault(result.code,result.message,request_id)
     return result.data
   }
