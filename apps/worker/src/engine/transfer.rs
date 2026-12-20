@@ -41,7 +41,7 @@ pub(super) async fn pump(
     listener: TcpListener,
     forwarder: Arc<nyoru_ssh::Forwarder>,
     host: String,
-    pub(super) port: u16,
+    port: u16,
     mut stop: oneshot::Receiver<()>,
 ) {
     loop {
