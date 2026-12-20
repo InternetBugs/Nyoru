@@ -7,12 +7,12 @@ $package = Get-Item -LiteralPath $PackageDir
 $dir = $package.FullName
 $zip = [IO.Compression.ZipFile]::OpenRead("$dir.zip")
 try {
-    foreach ($path in 'Nyoru Desktop.exe','nyoru.exe','nyoru-worker.exe','nyorud.exe','Personal.cmd','nsh/app.json','nsh/bundle.nshc','nsh/icon.ico','使用说明.md') {
+    foreach ($path in 'Nyoru Desktop.exe','nyoru.exe','nyoru-worker.exe','nyorud.exe','nsh/app.json','nsh/bundle.nshc','nsh/icon.ico','使用说明.md') {
         if (!$zip.GetEntry($package.Name + '/' + $path)) { throw "缺少包文件 $path" }
     }
     foreach ($entry in $zip.Entries) {
         if (!$entry.Name) { continue }
-        if ($entry.Name -match '(?i)webview2|\.sqlite|\.token$|\.key$|index\.html|\.pdb$') { throw '发现不应分发的文件。' }
+        if ($entry.Name -match '(?i)webview2|\.sqlite|\.token$|\.key$|index\.html|\.pdb$|\.(cmd|ps1|bat)$') { throw '发现不应分发的文件。' }
         $source = $entry.Open()
         try { $expected = (Get-FileHash -InputStream $source -Algorithm SHA256).Hash }
         finally { $source.Dispose() }
@@ -69,7 +69,7 @@ public static class NyoruNativeWindows {
 
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('nyoru-nsh-check-' + [guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($sandbox)
-$homeDir = Join-Path $sandbox 'isolated'
+$homeDir = Join-Path $sandbox 'Nyoru/personal'
 function New-NativeProcessInfo([string]$Name) {
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $dir $Name))
     $info.WorkingDirectory = $sandbox
@@ -82,27 +82,32 @@ function New-NativeProcessInfo([string]$Name) {
         if ($value) { $info.Environment[$key] = $value }
     }
     foreach ($key in 'LOCALAPPDATA','APPDATA','USERPROFILE','HOME','TEMP','TMP') { $info.Environment[$key] = $sandbox }
-    $info.Environment['NYORU_HOME'] = $homeDir
+    if ($Name -ne 'Nyoru Desktop.exe') { $info.Environment['NYORU_HOME'] = $homeDir }
     return $info
 }
 function Invoke-NativeCheck([hashtable]$Request) {
     $info = New-NativeProcessInfo 'nyoru.exe'
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.RedirectStandardInput = $true
+    $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
-    if ($Request.op -in 'local_open','close','shutdown') { $Request.request_id = [guid]::NewGuid().ToString('N') }
+    if ($Request.op -in 'add_host','open','close','shutdown') { $Request.request_id = [guid]::NewGuid().ToString('N') }
     $info.ArgumentList.Add('rpc')
-    $info.ArgumentList.Add(($Request | ConvertTo-Json -Compress))
+    $info.ArgumentList.Add('--stdin')
     $child = [Diagnostics.Process]::Start($info)
     try {
         $out = $child.StandardOutput.ReadToEndAsync()
         $null = $child.StandardError.ReadToEndAsync()
+        $child.StandardInput.Write(($Request | ConvertTo-Json -Compress -Depth 6))
+        $child.StandardInput.Close()
         if (!$child.WaitForExit(12000)) { $child.Kill(); throw 'CLI 连接超时。' }
         if ($child.ExitCode) { return $null }
         return ($out.GetAwaiter().GetResult() | ConvertFrom-Json).data
     } finally { $child.Dispose() }
 }
 $windows = @()
+$fixture = $null
 $pty = $null
 $ready = $false
 try {
@@ -118,8 +123,28 @@ try {
         }
     }
     if (!$ready) { throw '独立后台或 NSH 窗口未就绪。' }
-    $pty = Invoke-NativeCheck @{op='local_open';shell='powershell'}
-    if (!$pty) { throw '隔离 PowerShell 启动失败。' }
+    $python = if ($env:NYORU_TEST_PYTHON) { $env:NYORU_TEST_PYTHON } else { Join-Path $PSScriptRoot '../../target/ssh-fixture-venv/Scripts/python.exe' }
+    if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw '缺少 SSH 验收夹具，请按 tests/fixtures/README.md 准备或设置 NYORU_TEST_PYTHON。' }
+    $readyPath = Join-Path $sandbox 'fixture.json'
+    $start = New-NativeProcessInfo 'fixture'
+    $start.FileName = (Resolve-Path -LiteralPath $python).Path
+    $start.RedirectStandardInput = $true
+    foreach ($arg in '-I','-B',(Join-Path $PSScriptRoot '../fixtures/ssh_server.py'),'--ready-file',$readyPath,'--exit-on-stdin-close') { $start.ArgumentList.Add($arg) }
+    $fixture = [Diagnostics.Process]::Start($start)
+    foreach ($attempt in 1..100) {
+        if ($fixture.HasExited) { throw 'SSH 验收服务启动失败。' }
+        if (Test-Path -LiteralPath $readyPath) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $server = Get-Content -Raw -LiteralPath $readyPath | ConvertFrom-Json
+    if ($server.host -ne '127.0.0.1') { throw '验收仅允许本机回环 SSH。' }
+    $endpoint = @{host=$server.host; port=$server.port}
+    $pin = Invoke-NativeCheck (@{op='probe'} + $endpoint)
+    if (!$pin -or $pin.fingerprint -cne $server.host_fingerprint) { throw 'SSH 测试指纹不匹配。' }
+    $profile = Invoke-NativeCheck (@{op='add_host'; name='test'; username=$server.username; fingerprint=$pin.fingerprint;
+        auth=@{kind='key'; pem=$server.client_private_key}} + $endpoint)
+    $pty = Invoke-NativeCheck @{op='open';host_id=$profile.id}
+    if (!$pty -or $pty.kind -ne 'ssh') { throw '隔离 SSH 连接失败。' }
     foreach ($window in $windows) {
         $window.Refresh()
         if (![NyoruNativeWindows]::Close($window.Id)) { throw "无法请求关闭窗口 $($window.Id)。" }
@@ -127,13 +152,20 @@ try {
     }
     $list = @(Invoke-NativeCheck @{op='sessions'})
     if ($list.Count -ne 1 -or $list[0].session_id -ne $pty.session_id -or $list[0].status -ne 'live') { throw '关闭窗口后原会话已丢失。' }
-    Write-Output 'PASS  Concurrent native windows, local IPC and a live PTY after both windows exit'
+    $frame = Invoke-NativeCheck @{op='observe';session_id=$pty.session_id}
+    if (!$frame -or $frame.screen -notmatch 'PROMPT 1') { throw '关闭窗口后 SSH 画面缺失。' }
+    Write-Output 'PASS  Concurrent native windows, default personal home and live SSH after both windows exit'
 } finally {
     foreach ($window in $windows) {
         if (!$window.HasExited) { $window.Kill(); [void]$window.WaitForExit(3000) }
         $window.Dispose()
     }
     if ($pty) { $null = Invoke-NativeCheck @{op='close'; session_id=$pty.session_id; epoch=$pty.epoch} }
+    if ($fixture) {
+        $fixture.StandardInput.Close()
+        if (!$fixture.WaitForExit(5000)) { $fixture.Kill(); [void]$fixture.WaitForExit(3000) }
+        $fixture.Dispose()
+    }
     if (Test-Path -LiteralPath (Join-Path $homeDir 'daemon.lock')) {
         $reply = Invoke-NativeCheck @{op='shutdown'}
         if (!$reply -or !$reply.stopping) { throw '测试后台未确认退出。' }

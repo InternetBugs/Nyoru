@@ -19,6 +19,18 @@ use tokio::time::{sleep, timeout};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+// A double-click opens the same personal workspace as the previous Windows
+// launcher. Development, tests and explicitly selected homes remain isolated.
+fn desktop_home() -> PathBuf {
+    #[cfg(windows)]
+    if env::var_os("NYORU_HOME").is_none_or(|value| value.is_empty()) {
+        if let Some(base) = env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty()) {
+            return PathBuf::from(base).join("Nyoru").join("personal");
+        }
+    }
+    nyoru_protocol::default_home()
+}
+
 /// Native calls exposed to the Nyoru TSX client.
 #[native_module("nyoru-native")]
 fn native(registry: &mut Registry) {
@@ -48,7 +60,7 @@ impl Nyoru {
 
     /// Starts the local services when needed and returns the active data directory.
     pub async fn start() -> Result<String, String> {
-        let home = nyoru_protocol::default_home();
+        let home = desktop_home();
         nyoru_protocol::private_dir(&home).map_err(|error| error.to_string())?;
         let _lock = timeout(Duration::from_secs(30), startup_lock(&home))
             .await
@@ -75,7 +87,7 @@ impl Nyoru {
     /// Sends one authenticated request to the local Nyoru daemon.
     pub async fn rpc(request: String) -> Result<String, String> {
         let request = serde_json::from_str(&request).map_err(|error| error.to_string())?;
-        let home = nyoru_protocol::default_home();
+        let home = desktop_home();
         nyoru_protocol::private_dir(&home).map_err(|error| error.to_string())?;
         let token = nyoru_protocol::owner_token(&home).map_err(|error| error.to_string())?;
         let reply = nyoru_protocol::call(&home, &token, request)

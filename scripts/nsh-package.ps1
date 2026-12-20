@@ -35,15 +35,6 @@ try {
     foreach ($exe in 'nyoru.exe', 'nyoru-worker.exe', 'nyorud.exe') {
         Copy-Item -LiteralPath (Join-Path $bin $exe) -Destination $app
     }
-    $launch = @'
-@echo off
-setlocal
-set "NYORU_HOME=%LOCALAPPDATA%\Nyoru\personal"
-set "NYORU_SERVICE_DIR="
-set "NYORU_TOKEN="
-start "" "%~dp0Nyoru Desktop.exe"
-'@
-    [IO.File]::WriteAllText((Join-Path $app 'Personal.cmd'), $launch.ReplaceLineEndings("`r`n"), [Text.Encoding]::ASCII)
     Copy-Item -LiteralPath 'apps/client/PORTABLE.md' -Destination (Join-Path $app '使用说明.md')
     $null = [IO.Directory]::CreateDirectory($release)
     # Copy only the fresh app tree, never the temporary NSH zip or installer script.
