@@ -1,7 +1,7 @@
 {
   "name": "Nyoru",
   "id": "dev.nyoru.desktop",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "build": 1,
   "dependencies": {
     "nyoru-native": {
