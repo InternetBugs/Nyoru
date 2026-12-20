@@ -12,7 +12,7 @@ tar -C "$work" -xzf "$archive"
 bin="$work/$name"
 (cd "$bin" && sha256sum --check SHA256SUMS)
 machine=$(readelf -h /bin/sh | grep 'Machine:')
-for program in nyoru nyoru-worker nyorud; do
+for program in nyoru nyoru-worker nyorud nyoru-relay; do
   "$bin/$program" --version
   [[ $(readelf -h "$bin/$program" | grep 'Machine:') == "$machine" ]]
 done
@@ -21,9 +21,13 @@ if [[ $name == *-desktop ]]; then
   [[ $(readelf -h "$bin/nyoru-desktop" | grep 'Machine:') == "$machine" ]]
 fi
 # Redirect only the executable path for the static unit check. Do not start systemd.
-for service in nyorud nyoru-worker; do
+for service in nyorud nyoru-worker nyoru-relay; do
   unit="$bin/systemd/$service.service"
-  grep -Fxq "ExecStart=/opt/nyoru/$service --data-dir /var/lib/nyoru" "$unit"
+  if [[ $service == nyoru-relay ]]; then
+    grep -Fxq 'ExecStart=/opt/nyoru/nyoru-relay' "$unit"
+  else
+    grep -Fxq "ExecStart=/opt/nyoru/$service --data-dir /var/lib/nyoru" "$unit"
+  fi
   sed "s|^ExecStart=/opt/nyoru/|ExecStart=$bin/|" "$unit" > "$work/$service.service"
 done
 systemd-analyze verify "$work/nyoru-worker.service" "$work/nyorud.service"

@@ -1,0 +1,13 @@
+[package]
+name = "nyoru-relay"
+version.workspace = true
+authors = ["Nyoru contributors"]
+edition.workspace = true
+publish = false
+description = "Nyoru opaque TCP relay for mutually authenticated device links"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+nyoru-mesh = { path = "../../crates/mesh" }
+tokio.workspace = true

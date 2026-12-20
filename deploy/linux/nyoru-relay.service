@@ -1,0 +1,26 @@
+[Unit]
+Description=Nyoru opaque device relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=relay-token:/etc/nyoru/relay.token
+Environment=NYORU_RELAY_TOKEN_FILE=%d/relay-token
+ExecStart=/opt/nyoru/nyoru-relay
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

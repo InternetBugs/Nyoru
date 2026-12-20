@@ -4,9 +4,15 @@
 
 ## 服务部署
 
-后台自带 Web 资源，运行时无需 Node.js。将三个后台和命令行程序放在 `/opt/nyoru/`，文件由管理员维护。为服务单独建立无特权的 `nyoru` 系统用户。把两个服务单元放在 `/etc/systemd/system/` 后，运行 `systemctl daemon-reload` 和 `systemctl enable --now nyorud.service`。启用管理服务时会同时启动 Worker。首次启动时若 Worker 尚未就绪，管理服务会在三秒后重试启动。
+后台自带 Web 资源，运行时无需 Node.js。将四个后台和命令行程序放在 `/opt/nyoru/`，文件由管理员维护。为服务单独建立无特权的 `nyoru` 系统用户。把服务单元放在 `/etc/systemd/system/` 后，运行 `systemctl daemon-reload` 和 `systemctl enable --now nyorud.service`。启用管理服务时会同时启动 Worker。首次启动时若 Worker 尚未就绪，管理服务会在三秒后重试启动。
 
 默认只开放本机 IPC。两项服务使用同一个私有目录 `/var/lib/nyoru`。以该服务身份运行 `/opt/nyoru/nyoru --data-dir /var/lib/nyoru whoami` 核对实例。独立桌面使用当前用户的私有目录，默认不会连接系统服务。
+
+## 公网中继
+
+`nyoru-relay` 只配对带路由和共享票据的两条 TCP 字节流，设备之间的双向 TLS 仍在两端完成。中继不会解析主机、凭据或 Agent RPC。需要公网中继时创建 `/etc/nyoru/relay.token`，写入一行随机票据，并设置 `root:root` 与 `0600` 权限。systemd 会通过 `LoadCredential` 把它放入服务的临时凭据目录，不把票据放进命令行或普通环境文件。可选地设置 `NYORU_RELAY_LISTEN=0.0.0.0:39463`。
+
+安装 `nyoru-relay.service` 后运行 `systemctl enable --now nyoru-relay.service`。防火墙只开放选定的 TCP 端口，并限制来源地址。设备调用 `peer_listen`、`peer_send` 或 `peer_rpc` 时使用相同的 `relay_addr`、`relay_route` 和 `relay_token`。Relay 路径必须由调用方明确选择，直连失败或结果未知时不会自动切换或重发。
 
 ## 升级与兼容
 

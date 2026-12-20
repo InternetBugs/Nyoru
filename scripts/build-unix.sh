@@ -27,8 +27,8 @@ fi
 [[ -s apps/web/dist/index.html ]] || { echo 'Run pnpm build:web first' >&2; exit 1; }
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/linux-$arch}"
 bin="$CARGO_TARGET_DIR/release"
-programs=(nyoru nyorud nyoru-worker)
-cargo build --locked --release -p nyoru -p nyorud -p nyoru-worker
+programs=(nyoru nyorud nyoru-worker nyoru-relay)
+cargo build --locked --release -p nyoru -p nyorud -p nyoru-worker -p nyoru-relay
 if [[ $kind == desktop ]]; then
   cargo build --locked --release --manifest-path apps/desktop/Cargo.toml
   programs+=(nyoru-desktop)

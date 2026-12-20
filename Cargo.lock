@@ -2064,6 +2064,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyoru-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nyoru-mesh",
+ "tokio",
+]
+
+[[package]]
 name = "nyoru-screen"
 version = "0.1.0"
 dependencies = [
