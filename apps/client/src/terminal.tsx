@@ -1,5 +1,6 @@
 import { Canvas, CanvasRenderingContext2D, Text, View, signal } from "nsh";
 import { Button, Input } from "nsh/base";
+import { AnsiTerminal } from "./ansi-terminal";
 import type { Frame, SessionSummary } from "./model";
 import { activeFrame, activeSession } from "./session-state";
 
@@ -15,22 +16,46 @@ const canvasHeight = 17;
 
 function TerminalCanvas(props: { onResize: (cols: number, rows: number) => void }) {
   let lastResize = "";
+  let appliedSeq = -1;
+  const terminal = new AnsiTerminal(80, 24);
   const draw = (cx: CanvasRenderingContext2D, size: { width: number; height: number }) => {
     const current = activeFrame();
     cx.fillStyle = "#090d13";
     cx.fillRect(0, 0, size.width, size.height);
     cx.font = "14px Cascadia Code";
     cx.textBaseline = "top";
-    cx.fillStyle = "#d8e0ef";
     if (!current) {
       cx.fillStyle = "#78869a";
       cx.fillText("等待终端画面…", 18, 18);
       return;
     }
-    const lines = current.screen.replace(/\r/g, "").split("\n");
-    const maxRows = Math.max(1, Math.floor(size.height / canvasHeight));
-    for (let index = 0; index < Math.min(lines.length, maxRows); index += 1) {
-      cx.fillText(lines[index], 16, 10 + index * canvasHeight);
+    if (current.seq !== appliedSeq || current.reset || current.cols !== terminal.cols || current.rows !== terminal.rows) {
+      terminal.apply(current.ansi, current.reset, current.cols, current.rows, current.screen);
+      appliedSeq = current.seq;
+    }
+    const maxRows = Math.min(terminal.rows, Math.max(1, Math.floor(size.height / canvasHeight)));
+    const maxCols = Math.min(terminal.cols, Math.max(1, Math.floor((size.width - 16) / canvasWidth)));
+    for (let row = 0; row < maxRows; row += 1) {
+      for (let col = 0; col < maxCols; col += 1) {
+        const cell = terminal.cell(col, row);
+        const x = 16 + col * canvasWidth;
+        const y = 10 + row * canvasHeight;
+        if (cell.bg !== "#090d13") {
+          cx.fillStyle = cell.bg;
+          cx.fillRect(x, y, canvasWidth, canvasHeight);
+        }
+        if (cell.char) {
+          cx.fillStyle = cell.dim ? "#8791a5" : cell.fg;
+          cx.fillText(cell.char, x, y);
+          if (cell.underline) {
+            cx.fillRect(x, y + canvasHeight - 2, Math.max(canvasWidth, cell.char.length * canvasWidth), 1);
+          }
+        }
+      }
+    }
+    if (terminal.cursorVisible && terminal.cursorY < maxRows && terminal.cursorX < maxCols) {
+      cx.fillStyle = "#c1b2ff99";
+      cx.fillRect(16 + terminal.cursorX * canvasWidth, 10 + terminal.cursorY * canvasHeight, 2, canvasHeight);
     }
     const cols = Math.max(20, Math.floor((size.width - 16) / canvasWidth));
     const rows = Math.max(4, Math.floor((size.height - 10) / canvasHeight));

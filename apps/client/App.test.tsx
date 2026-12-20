@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { AnsiTerminal } from "./src/ansi-terminal";
 
 test("renders the native workspace shell", async () => {
   const app = await open("./App.tsx", {
@@ -20,6 +21,16 @@ test("renders the native workspace shell", async () => {
   expect(app.texts()).toContain("Native Shell 工作区");
   expect(app.texts()).toContain("选择一个终端");
   expect(app.texts()).toContain("PowerShell");
+});
+
+test("replays ANSI terminal state for colors, cursor and wide text", () => {
+  const terminal = new AnsiTerminal(12, 4);
+  terminal.apply("\x1b[31mred\x1b[0m\x1b[2;3H中\x1b[?25l", true, 12, 4);
+  expect(terminal.text()).toContain("red");
+  expect(terminal.text()).toContain("中");
+  expect(terminal.cell(0, 0).fg).toContain("#ff91a2");
+  expect(String(terminal.cursorVisible)).toContain("false");
+  expect(String(terminal.cursorX)).toContain("4");
 });
 
 test("opens and observes a local terminal through the native client", async () => {
