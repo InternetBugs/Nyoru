@@ -131,7 +131,7 @@ test("alternates navigation and inspector on a narrow display and restores both 
   expect(app.count("id:navigation")).toBe(1);
   expect(app.count("text:会话信息")).toBe(1);
   await app.setViewport(840, 540);
-  await app.press("侧栏");
+  await app.press("打开导航");
   expect(app.count("text:会话信息")).toBe(0);
   expect(app.count("id:navigation")).toBe(1);
   expect(requests.some(r => r.op === "close" || r.op === "input")).toBe(false);

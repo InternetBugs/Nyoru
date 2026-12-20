@@ -29,33 +29,33 @@ const contentWidth = () => windowSize().width - 16 - (navigation() ? 232 : 0) - 
 const stackPanes = () => contentWidth() < (windowSize().height < 650 ? 580 : 780);
 
 function TitleBar() {
-  const unread = () => waiting() + dueSoon().length;
-  return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center pl-4">
-    <Image src={logo} class="mr-2 h-6 w-6" />
-    <Text class="mr-4 text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
-    <If when={identity()?.demo}><Text class="mr-2 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
-    <Action small quiet label="侧栏" selected={navigation()} onPress={() => {
+  const title = () => activeSession()?.name ?? (peer() ? "对端工作区" : "主机与会话");
+  const subtitle = () => activeSession() ? sessionLabel(activeSession()!, identity() ?? undefined) :
+    (identity()?.demo ? "演示工作区 · 仅使用虚构数据" : peer() ? "远端 · " + identity()?.id : "内置 SSH 客户端");
+  return <View desktop={{ windowDrag: true }} class="h-12 shrink-0 flex-row items-center gap-3 border-b border-[#282d49] bg-[#111326] px-4">
+    <Image src={logo} class="h-7 w-7" />
+    <View class="w-28 shrink-0 gap-0.5">
+      <Text class="text-base font-semibold text-[#f2f3ff]">Nyoru</Text>
+      <Text class="text-[10px] text-[#8f99b8]">SSH 客户端</Text>
+    </View>
+    <If when={identity()?.demo}><Text class="shrink-0 text-xs text-[#f1cf87]">演示 · 虚构数据</Text></If>
+    <View class="min-w-0 flex-1 gap-0.5">
+      <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{title()}</Text>
+      <Text class="text-xs text-[#9da7c7]" style={{ numberOfLines: 1 }}>{subtitle()}</Text>
+    </View>
+    <If when={!navigation()}><Action small quiet label="打开导航" onPress={() => {
       const show = !navigation();
       if (show && windowSize().width < 1080) inspector.set(false);
       sidebar.set(show); focused.set(false);
-    }} />
-    <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
+    }} /></If>
     <If when={peer()}>
-      <Text class="mx-2 max-w-[150px] text-xs text-[#f1cf87]" style={{ numberOfLines: 1 }}>{"远端 · " + identity()?.id}</Text>
       <Action small label="返回本机" disabled={busy()} onPress={() => void run(() => switchDevice())} />
-    </If>
-    <If when={!peer()}><Action small quiet label="片段" onPress={() => showPanel("snippets")} /></If>
-    <If when={!peer() && !!identity()?.local}>
-      <Action small quiet id="inbox" label={unread() ? "收件箱 · " + unread() : "收件箱"} selected={!!unread()} onPress={() => showPanel("inbox")} />
-      <Action small quiet label="授权" onPress={() => showPanel("access")} />
-      <Action small quiet label="活动" onPress={() => showPanel("log")} />
-      <If when={!identity()?.demo}><Action small quiet id="devices" label="设备" onPress={() => showPanel("devices")} /></If>
     </If>
     <View class="flex-1" />
     <If when={!!selected()}>
       <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
-      <Action small quiet label={focused() ? "退出专注" : "专注"} onPress={() => focused.set(!focused())} />
-      <Action small quiet label="详情" selected={inspector() && !focused()} onPress={() => { inspector.set(!inspector()); focused.set(false); }} />
+      <Action small quiet label={focused() ? "退出专注模式" : "专注模式"} onPress={() => focused.set(!focused())} />
+      <Action small quiet label="详情" hint="会话详情" selected={inspector() && !focused()} onPress={() => { inspector.set(!inspector()); focused.set(false); }} />
     </If>
     <View class="w-4" />
     <Each of={["minimize", "maximize", "close"] as const}>{kind =>
@@ -67,14 +67,33 @@ function TitleBar() {
   </View>;
 }
 
+function SidebarItem(p: { id?: string; label: string; description?: string; badge?: number; selected?: boolean; onPress: () => void }) {
+  return <View testID={p.id} role="button" accessibilityLabel={p.label} onPress={p.onPress}
+    class={(p.selected ? "bg-[#393459] " : "hover:bg-[#282c47] ") + "min-h-9 cursor-pointer flex-row items-center rounded-md px-3 py-2"}>
+    <View class="min-w-0 flex-1 gap-0.5">
+      <Text class={(p.selected ? "text-[#e2d9ff] " : "text-[#d7dbee] ") + "text-sm"}>{p.label}</Text>
+      <If when={!!p.description}><Text class="text-[10px] text-[#8f99b8]" style={{ numberOfLines: 1 }}>{p.description}</Text></If>
+    </View>
+    <If when={!!p.badge}><Text class="rounded-md bg-[#5d4eb2] px-1.5 text-xs text-[#f2efff]">{p.badge}</Text></If>
+  </View>;
+}
+
 function Sidebar() {
   const filter = signal("");
   const hosts = computed(() => workspace().hosts.filter(h => [h.name, hostTarget(h), h.tags].join(" ").toLowerCase().includes(filter().trim().toLowerCase())));
+  const unread = () => waiting() + dueSoon().length;
   return <View class="w-56 shrink-0 gap-3 rounded-lg bg-[#1d2039] p-3">
+    <View class="flex-row items-center justify-between">
+      <Title text={peer() ? "对端工作区" : "主机与会话"} />
+      <Action small quiet label="重新加载" disabled={busy()} onPress={() => void bootstrap()} />
+    </View>
+    <If when={identity()?.demo}><Note text="演示工作区 · 仅使用虚构数据" /></If>
+    <If when={peer()}>
+      <Note text={identity()?.role === "observe" ? "当前身份只能旁观" : "可按对端授予的权限操作"} />
+    </If>
     <If when={!peer() && !identity()?.demo}>
       <Action accent id="new-ssh" label="＋  新建 SSH 连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
     </If>
-    <If when={peer()}><Title text="对端工作区" /><Note text={identity()?.role === "observe" ? "仅可旁观" : "按对端授予的权限操作"} /></If>
     <Scroll class="min-h-0 flex-1" testID="navigation"><View class="gap-2">
       <Text class="mt-2 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
       <Each of={workspace().sessions} key={s => s.session_id}>{s =>
@@ -104,6 +123,16 @@ function Sidebar() {
         </View>}
       </Each>
       <If when={!hosts().length}><Note text={filter() ? "没有匹配的主机" : "还没有主机资料"} /></If>
+      <If when={!peer() && !!identity()?.local}>
+        <View class="mt-3 gap-1 border-t border-[#303650] pt-3">
+          <Text class="px-3 text-xs font-semibold text-[#9da7c7]">工作区工具</Text>
+          <SidebarItem label="片段" description="可复用命令" onPress={() => showPanel("snippets")} />
+          <SidebarItem id="inbox" label="收件箱" description="交接与审批请求" badge={unread() || undefined} selected={!!unread()} onPress={() => showPanel("inbox")} />
+          <SidebarItem label="授权" description="Agent 与 Web 访问权限" onPress={() => showPanel("access")} />
+          <SidebarItem label="活动" description="会话与系统记录" onPress={() => showPanel("log")} />
+          <If when={!identity()?.demo}><SidebarItem id="devices" label="设备" description="设备配对与恢复" onPress={() => showPanel("devices")} /></If>
+        </View>
+      </If>
     </View></Scroll>
   </View>;
 }
