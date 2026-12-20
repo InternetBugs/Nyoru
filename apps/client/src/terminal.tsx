@@ -83,6 +83,8 @@ export function TerminalPane(props: TerminalProps) {
           <View class="h-10 flex-row items-center border-b border-[#27303b] bg-[#101720] px-4">
             <Text class="text-sm font-semibold text-[#edf2ff]">{activeSession()!.name}</Text>
             <View class="flex-1" />
+            <If when={activeFrame()?.gap}><Text class="mr-3 text-xs text-[#f1cf87]">较早输出缺失</Text></If>
+            <If when={activeFrame()?.alt}><Text class="mr-3 text-xs text-[#c1b2ff]">全屏</Text></If>
             <Text class="text-xs text-[#8290a4]">{activeFrame() ? `序列 ${activeFrame()!.seq}` : "未连接"}</Text>
           </View>
           <View class="flex-1 p-3">
