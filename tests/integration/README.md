@@ -47,3 +47,13 @@ cmd.exe /d /c "target\ssh-fixture-venv\Scripts\python.exe -I -B tests\integratio
 ```
 
 中继的加密字节转发由 `cargo test -p nyoru-mesh` 覆盖。该测试使用回环 RelayServer，不能作为公网、NAT 穿透或跨操作系统网络验收证据。
+
+## 公网中继联动（手动启用）
+
+[public_relay.py](public_relay.py) 适用于已按 [Linux 部署说明](../../deploy/linux/README.md) 安装 NYR2 的测试机。运行前核对 SSH 主机指纹并写入本机已知主机列表。需要能通过密钥以 root 登录，允许 SSH 回环反向转发，并设置环境变量 `NYORU_TEST_IP`、`NYORU_TEST_IDENTITY` 和 `NYORU_TEST_BIN`，分别指向已授权的公网 IPv4、SSH 身份文件路径和本机程序目录。
+
+```powershell
+target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/public_relay.py --server $env:NYORU_TEST_IP --identity $env:NYORU_TEST_IDENTITY --bin-dir $env:NYORU_TEST_BIN
+```
+
+脚本从已验证的 SSH 管道读取中继票据，以 nyoru 用户启动临时 Worker 和 Daemon，使用独立数据目录。反向转发只供 Linux 端访问 Windows 的临时 SSH 夹具。同步、授权范围内的 RPC 和撤销验证走公网中继。两端不导入管理服务器的 SSH 私钥。测试结束后回收进程、目录和转发。
