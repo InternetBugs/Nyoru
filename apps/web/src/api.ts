@@ -1,6 +1,6 @@
 export type Rpc = <T = unknown>(op: string, args?: Record<string, unknown>) => Promise<T>
 export type Identity = { id: string; owner: boolean; local: boolean; demo: boolean; role: 'owner'|'operate'|'observe'; version: string }
-export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; unlocked:boolean; jump?:string[] }
+export type Host = { id:string; name:string; host?:string; username?:string; port?:number; tags:string; fingerprint?:string; protected?:boolean; keychain?:boolean; unlocked:boolean; jump?:string[] }
 export type Agent = { id:string; label:string; mode:'browser'|'operate'|'observe'|'approve'; host_ids:string[]; expires:number; revoked:boolean }
 export type Session = {
   session_id:string; task_id:string; host_id:string; name:string; epoch:number; seq:number; created:number;
@@ -109,6 +109,12 @@ export function describe(error:unknown,t:Text) {
     if(error.code==='RESULT_UNKNOWN') return t('无法确认结果，请核对现场。未自动重试。','Outcome unknown. Check the session. Nothing was retried.')+(error.requestId?' · '+error.requestId:'')
     if(error.code==='OFFLINE') return error.message || t('暂时无法连接后台，正在尝试恢复读取。','Service unavailable. Retrying reads.')
     if(error.code==='FORBIDDEN'||error.code==='UNAUTHORIZED') return t('访问被拒绝。请检查授权及有效期。','Access denied. Check your grant and its expiry.')
+    if(error.code==='KEYCHAIN_UNAVAILABLE') return t('系统密钥库不可用，凭据保持锁定。','The system credential store is unavailable. The credential remains locked.')
+    if(error.code==='KEYCHAIN_MISSING') return t('系统密钥库中没有这条凭据。','This credential is missing from the system credential store.')
+    if(error.code==='KEYCHAIN_INVALID') return t('系统密钥库中的凭据无效。','The credential in the system credential store is invalid.')
+    if(error.code==='KEYCHAIN_READ_FAILED') return t('读取系统密钥库失败。','The system credential store could not be read.')
+    if(error.code==='KEYCHAIN_WRITE_FAILED') return t('写入系统密钥库失败，凭据没有保存。','The credential was not saved because the system credential store could not be written.')
+    if(error.code==='KEYCHAIN_DELETE_FAILED') return t('删除系统密钥库条目失败，主机资料没有移除。','The host was not removed because its system credential entry could not be deleted.')
     return t(error.message || error.code, error.code.replaceAll('_',' ').toLowerCase())
   }
   return error instanceof Error?error.message:t('操作未完成','Action was not completed')
