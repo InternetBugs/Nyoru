@@ -8,6 +8,7 @@ import { Pairing } from "./pairing";
 import { Recordings } from "./recordings";
 import { Backups } from "./backup";
 import { Extensions } from "./extensions";
+import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
 import { Connect, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
@@ -257,6 +258,7 @@ export function WorkspaceShell() {
     <If when={modal() === "recordings"}><Recordings /></If>
     <If when={modal() === "backups"}><Backups /></If>
     <If when={modal() === "extensions"}><Extensions /></If>
+    <If when={modal() === "recovery"}><RecoveryPanel /></If>
     <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>

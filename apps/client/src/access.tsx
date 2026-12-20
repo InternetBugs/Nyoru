@@ -50,6 +50,7 @@ export function Access() {
       <If when={tab() === "已授权"}>
         <View class="flex-row flex-wrap gap-2">
           <Action small label="加密备份与恢复" disabled={busy()} onPress={() => showPanel("backups")} />
+          <Action small label="联合恢复" disabled={busy()} onPress={() => showPanel("recovery")} />
           <Action small label="扩展管理" disabled={busy()} onPress={() => showPanel("extensions")} />
         </View>
         <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
