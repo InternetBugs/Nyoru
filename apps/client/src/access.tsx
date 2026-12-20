@@ -1,0 +1,173 @@
+import { Scroll, Text, View, signal } from "nsh";
+import { call, RpcError } from "./client";
+import { incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
+import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, workspace } from "./session-state";
+import { Action, Copy, Field, Note, Panel, Title } from "./ui";
+
+const modes = { observe: "旁观", approve: "逐项审批", operate: "自主操作", browser: "浏览器本人" };
+type Agent = { id: string; label: string; mode: keyof typeof modes; host_ids: string[]; expires: number; revoked: boolean };
+type Issued = { id: string; token: string; expires: number };
+type Site = { url: string | null };
+const active = (a: Agent) => !a.revoked && a.expires > Date.now() / 1000;
+const time = (t: number) => new Date(t * 1000).toLocaleString();
+const hostName = (id: string) => workspace().hosts.find(h => h.id === id)?.name ?? id;
+
+export function Access() {
+  const agents = signal<Agent[]>([]);
+  const mode = signal<keyof typeof modes>("observe");
+  const id = signal("");
+  const label = signal("");
+  const ttl = signal(3600);
+  const hosts = signal<string[]>([]);
+  const confirm = signal("");
+  const site = signal<Site | null>(null);
+  const tab = signal("已授权");
+  const issued = signal<Issued | null>(null);
+  const load = async () => agents.set(await call<Agent[]>("agents"));
+  void run(load);
+  function select(name: string) {
+    confirm.set(""); tab.set(name);
+    if (name === "Web 入口") void run(async () => site.set(await call<Site>("web_status")));
+  }
+  const grant = () => run(async () => {
+    const result = await call<Issued>("grant", { id: id().trim(), label: label().trim() || id().trim(),
+      host_ids: hosts(), mode: mode(), ttl_seconds: ttl() });
+    issued.set(result); id.set(""); label.set(""); hosts.set([]); mode.set("observe");
+  });
+  return <Panel title="访问与授权">
+    <If when={issued()}>{item => <View class="gap-3">
+      <Title text={"已签发给 " + item().id} />
+      <Note warning text="令牌仅显示一次，请存入接入端的安全设置。复制后请注意剪贴板历史。" />
+      <View selectable><Text class="text-sm text-[#85e5cb]">{item().token}</Text></View>
+      <Copy label="复制令牌" value={item().token} />
+      <Note text={"到期时间  " + time(item().expires)} />
+      <Action label="完成" accent onPress={() => { issued.set(null); select("已授权"); void run(load); }} />
+    </View>}</If>
+    <If when={!issued()}>
+      <View class="flex-row gap-2"><Each of={["已授权", "授权 Agent", "Web 入口"]}>{t =>
+        <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => select(t())} />}
+      </Each></View>
+      <If when={tab() === "已授权"}>
+        <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
+        <Each of={agents()}>{a => <View class="gap-2 border-t border-[#343a58] pt-3">
+          <Title text={a().label + " · " + modes[a().mode]} />
+          <Note text={a().id + " · " + (a().revoked ? "已撤销" : active(a()) ? time(a().expires) + " 到期" : "已到期")} />
+          <Note text={a().host_ids.map(hostName).join("、")} />
+          <If when={active(a())}><Action small danger label={confirm() === a().id ? "确认撤销授权" : "撤销"} disabled={busy()} onPress={() => {
+            if (confirm() !== a().id) { confirm.set(a().id); return; }
+            void run(async () => { await call("revoke", { id: a().id }); confirm.set(""); await load(); await refresh(); });
+          }} /></If>
+        </View>}</Each>
+        <Action label={notifications() ? "关闭桌面通知" : "开启桌面通知"} onPress={() => void run(toggleAlerts)} disabled={busy()} />
+        <Note text="新交接和审批只通知有待办，不显示主机名或命令。" />
+      </If>
+      <If when={tab() === "授权 Agent"}>
+        <Field label="实例 ID" value={id()} set={id.set} />
+        <Field label="显示名称，可选" value={label()} set={label.set} />
+        <View class="flex-row gap-2"><Each of={["observe", "approve", "operate"] as const}>{m =>
+          <Action small label={modes[m()]} selected={mode() === m()} onPress={() => mode.set(m())} />}
+        </Each></View>
+        <Note warning={mode() === "operate"} text={mode() === "operate" ? "允许直接操作所选主机，执行命令无需逐项确认。" : mode() === "approve" ? "需要审批的操作会出现在收件箱。" : "仅允许读取已授权的内容。"} />
+        <Title text="选择主机" />
+        <If when={!workspace().hosts.length}><Note text="请先添加主机。" /></If>
+        <Each of={workspace().hosts} key={h => h.id}>{h => <Action label={h().name + " · " + h().id} selected={hosts().includes(h().id)}
+          onPress={() => hosts.set(hosts().includes(h().id) ? hosts().filter(v => v !== h().id) : [...hosts(), h().id])} />}</Each>
+        <View class="flex-row gap-2"><Each of={[3600, 86400, 604800, 2592000]}>{t =>
+          <Action small label={t() === 3600 ? "1 小时" : t() / 86400 + " 天"} selected={ttl() === t()} onPress={() => ttl.set(t())} />}
+        </Each></View>
+        <Action label="签发令牌" accent disabled={busy() || !hosts().length || !id().trim()} onPress={grant} />
+      </If>
+      <If when={tab() === "Web 入口" && !!site()}>
+        <Note warning text="入口仅监听本机回环。浏览器令牌拥有本人权限，可接管终端，有效期一小时。" />
+        <If when={!!site()?.url}>
+          <Title text={site()!.url!} /><Copy value={site()!.url!} label="复制地址" />
+          <Action label="生成浏览器令牌" disabled={busy()} onPress={() => void run(async () => issued.set(await call<Issued>("web_login")))} />
+        </If>
+        <Action label={site()?.url ? "关闭入口" : "开启入口"} disabled={busy()} onPress={() => void run(async () => {
+          site.set(await call<Site>(site()?.url ? "web_stop" : "web_start"));
+        })} />
+      </If>
+    </If>
+  </Panel>;
+}
+
+export function Inbox() {
+  const items = signal<Approval[]>([]);
+  const confirm = signal("");
+  const frozen = signal<string[]>([]);
+  const incomingSessions = () => workspace().sessions.filter(s => incoming(s, identity()));
+  const load = async () => {
+    const next = await call<{ items: Approval[] }>("approval_list");
+    items.set(next.items); confirm.set("");
+    await refresh();
+  };
+  void run(load);
+  async function decide(item: Approval, decision: "approve" | "deny") {
+    const request_id = item.request_id;
+    if (decision === "approve" && confirm() !== request_id) { confirm.set(request_id); return; }
+    await run(async () => {
+      try { await call("approval_decide", { request_id, decision }); }
+      catch (cause) {
+        if (cause instanceof RpcError && cause.code === "RESULT_UNKNOWN") frozen.set([...frozen(), request_id]);
+        throw cause;
+      }
+      await load();
+      await pollInbox(workspace().sessions, identity()!);
+    });
+  }
+  return <Panel wide title="收件箱">
+    <View class="flex-row items-center justify-between"><Title text="待接手的终端" /><Action small label="刷新收件箱" disabled={busy()} onPress={() => void run(load)} /></View>
+    <If when={!incomingSessions().length}><Note text="没有待接手的终端。" /></If>
+    <Each of={incomingSessions()}>{s => <View class="gap-2">
+      <Title text={s().name} /><Note text={s().note ?? ""} />
+      <Action label="先查看终端" onPress={() => { dismiss(); selectSession(s().session_id); }} />
+    </View>}</Each>
+    <Title text="操作审批" />
+    <If when={!items().length}><Note text="没有等待审批的操作。" /></If>
+    <Each of={items()}>{i => <View class="gap-2 border-t border-[#343a58] pt-3">
+      <Title text={i().agent + " · " + i().op + " · " + (i().host_id ? hostName(i().host_id!) : i().session_id ?? "工作区")} />
+      <Note text={"到期时间  " + time(i().expires)} />
+      <Scroll class="max-h-44"><View selectable><Text class="text-sm text-[#edf0ff]">{JSON.stringify(i().request, null, 2)}</Text></View></Scroll>
+      <View class="flex-row gap-2">
+        <Action label="拒绝" disabled={busy() || frozen().includes(i().request_id)} onPress={() => void decide(i(), "deny")} />
+        <Action label={confirm() === i().request_id ? "确认执行这项操作" : "批准"} danger={confirm() === i().request_id}
+          disabled={busy() || frozen().includes(i().request_id) || i().expires * 1000 <= Date.now()} onPress={() => void decide(i(), "approve")} />
+      </View>
+    </View>}</Each>
+  </Panel>;
+}
+
+type Activity = { op: string; actor: string; time: number; target?: string };
+export function ActivityLog() {
+  const events = signal<Activity[]>([]);
+  void run(async () => events.set(await call<Activity[]>("events")));
+  return <Panel title="操作记录">
+    <Note text="最近的操作摘要，不含按键和终端输出。" />
+    <Each of={events()}>{e => <View class="gap-1 border-t border-[#343a58] pt-2">
+      <Title text={e().actor + " · " + e().op} /><Note text={time(e().time) + (e().target ? " · " + e().target : "")} />
+    </View>}</Each>
+  </Panel>;
+}
+
+export function Collaboration() {
+  const stream = activeStream()!;
+  const frame = stream.frame()!;
+  const agents = signal<Agent[]>([]);
+  const warning = signal("");
+  const invalid = () => !stream.ready() || stream.frame()?.epoch !== frame.epoch || busy();
+  void run(async () => agents.set((await call<Agent[]>("agents")).filter(a => active(a) && a.host_ids.includes(frame.host_id))));
+  return <Panel title={"协作 · " + frame.name}>
+    <Note text="受邀实例可以读取画面和可用历史。输入权需要另行交接。" />
+    <Each of={agents()}>{a => <View class="flex-row items-center justify-between">
+      <Title text={a().label + " · " + modes[a().mode]} />
+      <If when={!frame.participants?.includes(a().id)}><Action small label="邀请旁观" disabled={invalid()} onPress={() => void control(stream, "share", { to: a().id }, frame.epoch)} /></If>
+      <If when={frame.participants?.includes(a().id)}><Action small danger label={warning() === a().id ? "确认移除" : "移除参与者"} disabled={invalid()}
+        onPress={() => warning() === a().id ? void control(stream, "unshare", { to: a().id }, frame.epoch) : warning.set(a().id)} /></If>
+    </View>}</Each>
+    <If when={!agents().length}><Note text="还没有在这台主机上获授权的 Agent。" /></If>
+    <Action label="在同一主机新开分支" disabled={invalid()} onPress={() => void run(() => openTerminal("branch", { session_id: stream.id }))} />
+    <If when={warning() === "private"}><Note warning text="将接管终端，移除所有 Agent 并停止录制。此会话无法再次分享。" /></If>
+    <Action danger label={warning() === "private" ? "确认转为私密" : "转为私密会话"} disabled={invalid()}
+      onPress={() => warning() === "private" ? void control(stream, "private", {}, frame.epoch) : warning.set("private")} />
+  </Panel>;
+}

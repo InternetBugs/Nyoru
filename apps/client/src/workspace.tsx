@@ -1,4 +1,6 @@
-import { Image, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { Image, Notifications, Scroll, Text, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { Access, ActivityLog, Collaboration, Inbox } from "./access";
+import { waiting } from "./alerts";
 import { Input } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
@@ -20,6 +22,11 @@ function TitleBar() {
     <Action small quiet label="侧栏" selected={sidebar() && !focused()} onPress={() => { sidebar.set(!sidebar()); focused.set(false); }} />
     <Action small quiet label="刷新" disabled={busy()} onPress={() => void bootstrap()} />
     <Action small quiet label="片段" onPress={() => showPanel("snippets")} />
+    <If when={!!identity()?.local}>
+      <Action small quiet id="inbox" label={waiting() ? "收件箱 · " + waiting() : "收件箱"} selected={!!waiting()} onPress={() => showPanel("inbox")} />
+      <Action small quiet label="授权" onPress={() => showPanel("access")} />
+      <Action small quiet label="活动" onPress={() => showPanel("log")} />
+    </If>
     <View class="flex-1" />
     <If when={!!selected()}>
       <Action small quiet label={panes().length === 2 ? "合并" : "分屏"} disabled={workspace().sessions.length < 2} onPress={split} />
@@ -139,6 +146,9 @@ function Toolbar() {
     <If when={live() && !activeStream()?.writable() && identity()?.owner}>
       <Action label="接管终端" small disabled={busy()} onPress={() => act("takeover")} />
     </If>
+    <If when={live() && identity()?.owner && !activeFrame()?.private && activeFrame()?.kind !== "local"}>
+      <Action small label="协作" onPress={() => showPanel("collab")} />
+    </If>
     <If when={live() && activeStream()?.writable()}>
       <If when={!activeFrame()?.private && activeFrame()?.kind !== "local"}>
         <Action label="交接" id="handoff" small disabled={busy()} onPress={() => showPanel("handoff")} />
@@ -184,6 +194,7 @@ function Welcome() {
 
 export function WorkspaceShell() {
   void bootstrap();
+  cleanup(Notifications.on("press", e => { if (!modal() && e.id === "nyoru-inbox") showPanel("inbox"); }));
   const timer = setInterval(() => {
     if (!identity() || !online()) void bootstrap();
     else if (!busy()) void refresh().catch(cause => { online.set(false); report(cause); });
@@ -235,5 +246,9 @@ export function WorkspaceShell() {
     <If when={modal() === "memory"}><Memories /></If>
     <If when={modal() === "resources"}><Resources /></If>
     <If when={modal() === "snippets"}><Snippets /></If>
+    <If when={modal() === "access"}><Access /></If>
+    <If when={modal() === "log"}><ActivityLog /></If>
+    <If when={modal() === "inbox"}><Inbox /></If>
+    <If when={modal() === "collab"}><Collaboration /></If>
   </View>;
 }

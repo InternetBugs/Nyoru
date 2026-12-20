@@ -43,7 +43,9 @@ export class NyoruClient {
   }
 
   async rpc<T>(op: string, args: RpcArgs = {}) {
-    const requestId = readOperations.has(op) ? undefined : crypto.randomUUID();
+    // approval_decide consumes the composite agent/request reference from approval_list.
+    const requestId = op === "approval_decide" ? String(args.request_id ?? "") :
+      readOperations.has(op) ? undefined : crypto.randomUUID();
     const request = {
       ...args,
       op,

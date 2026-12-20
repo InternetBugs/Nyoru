@@ -2,6 +2,7 @@ import { Storage, batch, computed, signal } from "nsh";
 import { call, client, describeError, RpcError } from "./client";
 import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
+import { pollInbox, setupAlerts } from "./alerts";
 
 export const identity = signal<Identity | null>(null);
 export const workspace = signal<Workspace>({ hosts: [], sessions: [] });
@@ -37,7 +38,7 @@ export function session(id: string | null) {
 }
 
 export function report(cause: unknown) {
-  if (cause instanceof RpcError && cause.code === "RESULT_UNKNOWN" && cause.requestId) {
+  if (cause instanceof RpcError && cause.code === "RESULT_UNKNOWN" && cause.requestId && !cause.requestId.includes("/")) {
     lostRequest = cause.requestId;
     canQuery.set(true);
   }
@@ -128,6 +129,7 @@ async function loadList() {
   workspace.set({ hosts, sessions: fresh });
   if (tabs().some(id => !session(id))) layout(tabs(), panes(), selected());
   online.set(true);
+  if (identity()?.local) void pollInbox(fresh, identity()!).catch(report);
 }
 
 export async function refresh() {
@@ -151,6 +153,7 @@ export async function bootstrap() {
     await refresh();
     if (storageKey) return;
     storageKey = "layout.v1." + home;
+    await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);
     if (saved && !tabs().length) {
       try {
