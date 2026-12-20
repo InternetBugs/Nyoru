@@ -62,11 +62,22 @@ function TitleBar() {
   </View>;
 }
 
-function SidebarItem(p: { id?: string; label: string; description?: string; badge?: number; selected?: boolean; onPress: () => void }) {
+function SidebarSection(p: { label: string; count?: number }) {
+  return <View class="mt-2 flex-row items-center gap-2 px-2.5">
+    <Text class="text-[11px] font-semibold text-[#8f99b8]">{p.label}</Text>
+    <View class="h-px flex-1 bg-[#303650]" />
+    <If when={p.count !== undefined}><Text class="text-[11px] text-[#727da2]">{p.count}</Text></If>
+  </View>;
+}
+
+function SidebarItem(p: { id?: string; icon: string; label: string; description?: string; badge?: number; selected?: boolean; onPress: () => void }) {
   return <View testID={p.id} role="button" accessibilityLabel={p.label} onPress={p.onPress}
-    class={(p.selected ? "bg-[#393459] " : "hover:bg-[#282c47] ") + "min-h-9 cursor-pointer flex-row items-center rounded-md px-3 py-2"}>
+    class={(p.selected ? "bg-[#3d3767] " : "hover:bg-[#282c47] ") + "min-h-10 cursor-pointer flex-row items-center gap-2.5 rounded-lg px-2.5 py-2"}>
+    <View class={(p.selected ? "bg-[#6e5bc3] text-[#ffffff] " : "bg-[#282d49] text-[#aeb8d6] ") + "h-7 w-7 shrink-0 items-center justify-center rounded-md"}>
+      <Text class="text-sm font-semibold">{p.icon}</Text>
+    </View>
     <View class="min-w-0 flex-1 gap-0.5">
-      <Text class={(p.selected ? "text-[#e2d9ff] " : "text-[#d7dbee] ") + "text-sm"}>{p.label}</Text>
+      <Text class={(p.selected ? "text-[#f0edff] " : "text-[#d7dbee] ") + "text-sm"}>{p.label}</Text>
       <If when={!!p.description}><Text class="text-[10px] text-[#8f99b8]" style={{ numberOfLines: 1 }}>{p.description}</Text></If>
     </View>
     <If when={!!p.badge}><Text class="rounded-md bg-[#5d4eb2] px-1.5 text-xs text-[#f2efff]">{p.badge}</Text></If>
@@ -95,26 +106,31 @@ function Sidebar() {
     <Scroll class="min-h-0 flex-1" testID="navigation"><View class="gap-2">
       <If when={!!workspace().sessions.length || !home()}>
         <View class="gap-1">
-          <Text class="mt-2 px-3 text-xs font-semibold text-[#9da7c7]">会话 · {workspace().sessions.length}</Text>
+          <SidebarSection label="会话" count={workspace().sessions.length} />
           <Each of={workspace().sessions} key={s => s.session_id}>{s =>
-            <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer gap-1 rounded-md px-2 py-2 " + (selected() === s().session_id ? "bg-[#393459]" : "hover:bg-[#282c47]")}
+            <View testID={"session-" + s().session_id} role="button" class={"cursor-pointer flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 " + (selected() === s().session_id ? "bg-[#3d3767]" : "hover:bg-[#282c47]")}
               onPress={() => selectSession(s().session_id)}>
-              <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
-              <Text class={s().can_write ? "text-xs text-[#85e5cb]" : "text-xs text-[#a7b0cd]"} style={{ numberOfLines: 1 }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
+              <View class={(selected() === s().session_id ? "bg-[#6e5bc3] " : "bg-[#282d49] ") + "h-7 w-7 shrink-0 items-center justify-center rounded-md"}>
+                <Text class="text-sm font-semibold text-[#f0edff]">›</Text>
+              </View>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-sm font-semibold text-[#e7eaff]" style={{ numberOfLines: 1 }}>{s().name}</Text>
+                <Text class={s().can_write ? "text-xs text-[#85e5cb]" : "text-xs text-[#a7b0cd]"} style={{ numberOfLines: 1 }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
+              </View>
             </View>}
           </Each>
           <If when={!workspace().sessions.length}><Note text="还没有打开的会话" /></If>
         </View>
       </If>
       <If when={home()}>
-        <Text class="mt-2 px-3 text-xs font-semibold text-[#9da7c7]">主机视图</Text>
-        <SidebarItem label="全部主机" badge={workspace().hosts.length || undefined} selected={libraryFilter() === "all"} onPress={() => libraryFilter.set("all")} />
-        <SidebarItem label="活跃会话" badge={activeCount() || undefined} selected={libraryFilter() === "active"} onPress={() => libraryFilter.set("active")} />
-        <SidebarItem label="待接手" badge={handoffCount() || undefined} selected={libraryFilter() === "handoff"} onPress={() => libraryFilter.set("handoff")} />
+        <SidebarSection label="主机库" />
+        <SidebarItem icon="▦" label="全部主机" badge={workspace().hosts.length || undefined} selected={libraryFilter() === "all"} onPress={() => libraryFilter.set("all")} />
+        <SidebarItem icon="●" label="活跃会话" badge={activeCount() || undefined} selected={libraryFilter() === "active"} onPress={() => libraryFilter.set("active")} />
+        <SidebarItem icon="↔" label="待接手" badge={handoffCount() || undefined} selected={libraryFilter() === "handoff"} onPress={() => libraryFilter.set("handoff")} />
       </If>
       <If when={!home()}>
         <View class="mt-2 flex-row items-center justify-between">
-          <Text class="text-xs font-semibold text-[#9da7c7]">主机 · {workspace().hosts.length}</Text>
+          <SidebarSection label="主机" count={workspace().hosts.length} />
           <If when={!peer() && !identity()?.demo}><View class="flex-row gap-1">
             <Action label="导入" small quiet onPress={() => showPanel("import")} />
           </View></If>
@@ -125,8 +141,13 @@ function Sidebar() {
         <Each of={hosts()} key={h => h.id}>{h =>
           <View class="flex-row items-center gap-1">
             <View role="button" testID={"host-" + h().id} class="flex-1 cursor-pointer gap-1 rounded-md px-2 py-2 hover:bg-[#282c47]" onPress={() => openHost(h())}>
-              <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
-              <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? (peer() ? "对端已授权" : hostTarget(h())) : "已锁定"}</Text>
+              <View class="flex-row items-center gap-2">
+                <View class="h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#40376c]"><Text class="text-xs font-semibold text-[#f4f2ff]">{h().name.slice(0, 1).toUpperCase()}</Text></View>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-sm text-[#e7eaff]" style={{ numberOfLines: 1 }}>{h().name}</Text>
+                  <Text class="text-xs text-[#a7b0cd]" style={{ numberOfLines: 1 }}>{h().unlocked ? (peer() ? "对端已授权" : hostTarget(h())) : "已锁定"}</Text>
+                </View>
+              </View>
             </View>
             <If when={!peer()}><Action small quiet label="•••" hint={"管理 " + h().name} id={"manage-" + h().id} onPress={() => showPanel("host", h().id)} /></If>
           </View>}
@@ -135,12 +156,12 @@ function Sidebar() {
       </If>
       <If when={!peer() && !!identity()?.local}>
         <View class="mt-3 gap-1 border-t border-[#303650] pt-3">
-          <Text class="px-3 text-xs font-semibold text-[#9da7c7]">工作区工具</Text>
-          <SidebarItem label="片段" description="可复用命令" onPress={() => showPanel("snippets")} />
-          <SidebarItem id="inbox" label="收件箱" description="交接与审批请求" badge={unread() || undefined} selected={!!unread()} onPress={() => showPanel("inbox")} />
-          <SidebarItem label="授权" description="Agent 与 Web 访问权限" onPress={() => showPanel("access")} />
-          <SidebarItem label="活动" description="会话与系统记录" onPress={() => showPanel("log")} />
-          <If when={!identity()?.demo}><SidebarItem id="devices" label="设备" description="设备配对与恢复" onPress={() => showPanel("devices")} /></If>
+          <SidebarSection label="工作区工具" />
+          <SidebarItem icon="⌘" label="片段" description="可复用命令" onPress={() => showPanel("snippets")} />
+          <SidebarItem icon="✉" id="inbox" label="收件箱" description="交接与审批请求" badge={unread() || undefined} selected={!!unread()} onPress={() => showPanel("inbox")} />
+          <SidebarItem icon="◈" label="授权" description="Agent 与 Web 访问权限" onPress={() => showPanel("access")} />
+          <SidebarItem icon="◷" label="活动" description="会话与系统记录" onPress={() => showPanel("log")} />
+          <If when={!identity()?.demo}><SidebarItem icon="⌁" id="devices" label="设备" description="设备配对与恢复" onPress={() => showPanel("devices")} /></If>
         </View>
       </If>
     </View></Scroll>
