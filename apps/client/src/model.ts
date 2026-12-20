@@ -1,0 +1,87 @@
+export type Reply<T = unknown> =
+  | { ok: true; data: T }
+  | { ok: false; code: string; message: string };
+
+export type Identity = {
+  id: string;
+  owner: boolean;
+  local: boolean;
+  role: "owner" | "operate" | "observe" | "approve";
+  version: string;
+};
+
+export type HostSummary = {
+  id: string;
+  name: string;
+  host?: string;
+  username?: string;
+  port?: number;
+  tags?: string;
+  unlocked?: boolean;
+  can_open?: boolean;
+  protected?: boolean;
+};
+
+export type SessionSummary = {
+  session_id: string;
+  task_id?: string;
+  host_id: string;
+  kind?: string;
+  name: string;
+  epoch: number;
+  seq: number;
+  created?: number;
+  status: "live" | "ended" | string;
+  controller?: string | null;
+  recipient?: string | null;
+  claimed_by?: string | null;
+  private?: boolean;
+  can_write?: boolean;
+  note?: string;
+  participants?: string[];
+  cols?: number;
+  rows?: number;
+};
+
+export type Frame = SessionSummary & {
+  events: { actor: string; op: string; time: number }[];
+  screen: string;
+  ansi: string;
+  cols: number;
+  rows: number;
+  reset: boolean;
+  gap: boolean;
+  alt: boolean;
+};
+
+export type Workspace = {
+  hosts: HostSummary[];
+  sessions: SessionSummary[];
+};
+
+export type RpcArgs = Record<string, unknown>;
+
+export function sessionLabel(session: SessionSummary, identity?: Identity) {
+  if (session.status === "ended") return "已结束";
+  if (session.can_write) return "输入已启用";
+  if (session.claimed_by) return "等待确认";
+  if (session.recipient) return "等待接手";
+  if (session.controller && identity && session.controller === identity.id) return "你在控制";
+  return session.controller ? `旁观 · ${session.controller}` : "旁观模式";
+}
+
+export function controllerLabel(session: SessionSummary, identity?: Identity) {
+  if (!session.controller) return "无人控制";
+  if (identity && session.controller === identity.id) return "你";
+  if (session.controller === "owner" || session.controller.startsWith("owner@")) return "本人";
+  if (session.controller === "codex" || session.controller === "muse") {
+    return session.controller[0].toUpperCase() + session.controller.slice(1);
+  }
+  return session.controller;
+}
+
+export function hostTarget(host: HostSummary) {
+  if (!host.host) return "本地工作区";
+  return `${host.username ? `${host.username}@` : ""}${host.host}${host.port && host.port !== 22 ? `:${host.port}` : ""}`;
+}
+
