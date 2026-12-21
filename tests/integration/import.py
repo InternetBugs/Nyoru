@@ -92,6 +92,21 @@ async def sources(run):
     print("PASS  import_scan previews OpenSSH, CSV and JSON, defaults and UTF-8 included")
 
 
+async def client_formats(run):
+    csv_text = '\ufeff"Name","Address","Port","Username","Extra"\r\n"Dev, ""East""",dev.test,2222,ops,ignore\r\n'
+    json_text = '\ufeff[{"name":"Dev, \\"East\\"","host":"dev.test","port":"2222","username":"ops","extra":true}]'
+    expected = [{"hostname": "dev.test", "user": "ops", "label": 'Dev, "East"', "port": 2222, "exists": False}]
+    for source, text in (("csv", csv_text), ("json", json_text)):
+        check(await scan(run, source, text) == expected, f"{source} profile mapping failed")
+    config = 'Host dev\n  HostName = dev.test # comment\n  User "ops"\n  Port=2222\nMatch exec ignored\n  User other\n'
+    check(await scan(run, "openssh", config) == [{**expected[0], "label": "dev"}],
+          "Match changed a host outside its block")
+    await rpc(run.owner, "import_commit", entries=[expected[0], {"hostname": "invalid host"}],
+              denied={"IMPORT_PARSE_FAILED"})
+    check(await rpc(run.owner, "hosts") == [], "failed import left partial profiles")
+    print("PASS  Quoted CSV, client field names, OpenSSH conditions and atomic import")
+
+
 async def commit_and_exists(run):
     picked = [
         {"hostname": "bastion.example.com", "port": 2222, "user": "suyuu", "label": "bastion"},
@@ -163,6 +178,7 @@ async def run_test(options):
             await run.start_worker()
             await run.start_daemon()
             await sources(run)
+            await client_formats(run)
             await commit_and_exists(run)
             await duplicates_and_empty(run)
             await parse_failures(run)

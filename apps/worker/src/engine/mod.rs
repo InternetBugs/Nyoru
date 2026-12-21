@@ -558,7 +558,7 @@ impl Workspace {
                     .into_iter()
                     .map(|h| (h.host, h.port, h.username))
                     .collect();
-                let mut added = vec![];
+                let mut pending = vec![];
                 for (i, item) in list.iter().enumerate() {
                     let line = i + 1;
                     let hostname = import_hostname(item["hostname"].as_str().unwrap_or(""), line)?
@@ -589,9 +589,10 @@ impl Workspace {
                         group: None,
                         jump: vec![],
                     };
-                    db.insert(&host, None)?;
-                    added.push(host.id.clone());
+                    pending.push(host);
                 }
+                db.import_hosts(&pending)?;
+                let added: Vec<_> = pending.into_iter().map(|host| host.id).collect();
                 Ok(json!({"added":added}))
             }
             // 命令片段是 owner 的全工作区功能，不入 Agent 面，CLI/MCP 不透出。

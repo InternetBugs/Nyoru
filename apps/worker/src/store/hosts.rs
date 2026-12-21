@@ -167,6 +167,14 @@ impl Store {
         );
         Ok(())
     }
+    pub fn import_hosts(&self, hosts: &[Host]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for host in hosts {
+            self.insert(host, None)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn sealed(&self, id: &str) -> Result<Vec<u8>> {
         self.conn
             .query_row(

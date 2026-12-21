@@ -63,9 +63,14 @@ pub(super) fn parse_openssh(content: &str) -> Result<Vec<Imported>> {
         if block.wildcard {
             return;
         }
-        let hostname = block
-            .hostname
-            .unwrap_or_else(|| block.alias.split_whitespace().next().unwrap_or_default().to_owned());
+        let hostname = block.hostname.unwrap_or_else(|| {
+            block
+                .alias
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        });
         out.push(Imported {
             hostname,
             port: block.port.unwrap_or(22),
@@ -74,20 +79,24 @@ pub(super) fn parse_openssh(content: &str) -> Result<Vec<Imported>> {
         });
     }
     let mut open: Option<Block> = None;
+    let mut conditional = false;
     let mut out = vec![];
     for (i, raw) in content.lines().enumerate() {
-        let line = raw.trim();
+        let line = raw.trim_start_matches('\u{feff}').trim();
         let n = i + 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut words = line.split_whitespace();
-        let Some(keyword) = words.next() else {
-            continue;
+        let keyword = line.split([' ', '\t', '=']).next().unwrap_or_default();
+        let rest = line[keyword.len()..].trim_start();
+        let value = rest.strip_prefix('=').unwrap_or(rest).trim();
+        let args = match value.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+            None => value.split('#').next().unwrap_or_default().trim_end(),
         };
-        let args = line[keyword.len()..].trim();
         match keyword.to_ascii_lowercase().as_str() {
             "host" => {
+                conditional = false;
                 if let Some(block) = open.take() {
                     finish(block, &mut out);
                 }
@@ -102,13 +111,19 @@ pub(super) fn parse_openssh(content: &str) -> Result<Vec<Imported>> {
                     wildcard: args.contains('*') || args.contains('?') || args.contains('!'),
                 });
             }
-            "hostname" | "port" | "user" => {
-                let block = open
-                    .as_mut()
-                    .ok_or_else(|| parse_failed(format!("第 {n} 行 {keyword} 出现在 Host 块之外")))?;
+            "match" => {
+                if let Some(block) = open.take() {
+                    finish(block, &mut out);
+                }
+                conditional = true;
+            }
+            "hostname" | "port" | "user" if !conditional => {
+                let block = open.as_mut().ok_or_else(|| {
+                    parse_failed(format!("第 {n} 行 {keyword} 出现在 Host 块之外"))
+                })?;
                 match keyword.to_ascii_lowercase().as_str() {
                     "hostname" => {
-                        block.hostname = Some(import_hostname(args, n)?.to_owned());
+                        block.hostname = Some(import_hostname(args, n)?.replace("%%", "%"));
                     }
                     "port" => block.port = Some(import_port(Some(args), n)?),
                     _ => block.user = Some(import_text(Some(args), 128, n)?),
@@ -124,37 +139,49 @@ pub(super) fn parse_openssh(content: &str) -> Result<Vec<Imported>> {
     Ok(out)
 }
 
-/// CSV 首行为表头 host,port,user,label，列序按表头名匹配，不按位置。
+/// Accept the profile and wire names used by different SSH clients.
 pub(super) fn parse_csv(content: &str) -> Result<Vec<Imported>> {
-    let mut lines = content
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty());
-    let (_, header) = lines
-        .next()
-        .ok_or_else(|| parse_failed("内容为空，缺少表头"))?;
-    let columns: Vec<String> = header
-        .split(',')
-        .map(|c| c.trim().to_lowercase())
+    let mut reader = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .flexible(true)
+        .from_reader(content.trim_start().as_bytes());
+    let columns: Vec<String> = reader
+        .headers()
+        .map_err(|_| parse_failed("CSV 表头无效"))?
+        .iter()
+        .map(str::to_ascii_lowercase)
         .collect();
     let index = |name: &str| columns.iter().position(|c| c == name);
     let host_col = index("host")
         .or_else(|| index("hostname"))
+        .or_else(|| index("address"))
         .ok_or_else(|| parse_failed("第 1 行表头缺少 host 列"))?;
     let port_col = index("port");
-    let user_col = index("user");
-    let label_col = index("label");
+    let user_col = index("user").or_else(|| index("username"));
+    let label_col = index("label")
+        .or_else(|| index("name"))
+        .or_else(|| index("alias"));
     let mut out = vec![];
-    for (i, line) in lines {
-        let n = i + 1;
-        let cells: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
-        let cell = |col: Option<usize>| col.and_then(|c| cells.get(c)).copied().unwrap_or("");
+    for (i, record) in reader.records().enumerate() {
+        let cells = record.map_err(|_| parse_failed(format!("第 {} 条 CSV 记录无效", i + 1)))?;
+        if cells.len() > columns.len() {
+            return Err(parse_failed(format!(
+                "第 {} 条 CSV 记录多出列，请检查逗号和引号",
+                i + 1
+            )));
+        }
+        let n = cells.position().map_or(i + 2, |p| p.line() as usize);
+        let cell = |col: Option<usize>| col.and_then(|c| cells.get(c)).unwrap_or("");
         let hostname = import_hostname(cell(Some(host_col)), n)?.to_owned();
         let port = import_port(Some(cell(port_col)), n)?;
         let user = import_text(Some(cell(user_col)), 128, n)?;
         let label = import_text(Some(cell(label_col)), 96, n)?;
         out.push(Imported {
-            label: if label.is_empty() { hostname.clone() } else { label },
+            label: if label.is_empty() {
+                hostname.clone()
+            } else {
+                label
+            },
             hostname,
             port,
             user,
@@ -163,9 +190,9 @@ pub(super) fn parse_csv(content: &str) -> Result<Vec<Imported>> {
     Ok(out)
 }
 
-/// JSON 顶层为主机对象数组，字段 hostname/port/user/label，均可缺省 port 之外。
+/// JSON 顶层为主机对象数组，端口、用户名和名称可省略。
 pub(super) fn parse_json(content: &str) -> Result<Vec<Imported>> {
-    let value: Value = serde_json::from_str(content)
+    let value: Value = serde_json::from_str(content.trim_start_matches('\u{feff}'))
         .map_err(|_| parse_failed("JSON 语法无效，无法解析"))?;
     let array = value
         .as_array()
@@ -178,22 +205,36 @@ pub(super) fn parse_json(content: &str) -> Result<Vec<Imported>> {
             .ok_or_else(|| parse_failed(format!("第 {n} 项不是对象")))?;
         let field = |name: &str| object.get(name).and_then(Value::as_str);
         let hostname = import_hostname(
-            field("hostname").or_else(|| field("host")).unwrap_or(""),
+            field("hostname")
+                .or_else(|| field("host"))
+                .or_else(|| field("address"))
+                .unwrap_or(""),
             n,
         )?
         .to_owned();
         let port = match object.get("port").filter(|v| !v.is_null()) {
             None => 22,
+            Some(Value::String(text)) => import_port(Some(text), n)?,
             Some(v) => v
                 .as_u64()
                 .filter(|p| (1..=65535).contains(p))
                 .map(|p| p as u16)
                 .ok_or_else(|| parse_failed(format!("第 {n} 项端口无效")))?,
         };
-        let user = import_text(field("user"), 128, n)?;
-        let label = import_text(field("label"), 96, n)?;
+        let user = import_text(field("user").or_else(|| field("username")), 128, n)?;
+        let label = import_text(
+            field("label")
+                .or_else(|| field("name"))
+                .or_else(|| field("alias")),
+            96,
+            n,
+        )?;
         out.push(Imported {
-            label: if label.is_empty() { hostname.clone() } else { label },
+            label: if label.is_empty() {
+                hostname.clone()
+            } else {
+                label
+            },
             hostname,
             port,
             user,
