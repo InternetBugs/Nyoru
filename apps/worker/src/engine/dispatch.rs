@@ -98,7 +98,7 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     } else if peer
         || matches!(
         op,
-        "probe" | "open" | "quick_open" | "auth_respond" | "exec" | "add_host" | "edit_host" | "unlock"
+        "ssh_key_generate" | "ssh_key_import" | "probe" | "open" | "quick_open" | "auth_respond" | "exec" | "add_host" | "edit_host" | "unlock"
             | "file_list" | "file_read" | "file_write"
             | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
             | "file_download" | "file_transfer_start" | "file_transfer_chunk"
@@ -241,42 +241,22 @@ pub(super) async fn outside(
             };
             Ok(json!({"fingerprint":fingerprint}))
         }
+        "ssh_key_generate" | "ssh_key_import" => {
+            ensure!(actor.owner && actor.local, "FORBIDDEN");
+            ssh_keys::create(state, req, op).await
+        }
         "add_host" => {
-            let mut host = Host::from_request(req)?;
-            ensure!(host.jump.len() <= 16, "INVALID_ARGUMENT");
-            let mut cred = catalog::credential(req)?;
-            let mut sealed = None;
-            let system_keychain = host.keychain;
-            ensure!(
-                !system_keychain
-                    || req["vault_passphrase"].as_str().is_none_or(str::is_empty),
-                "INVALID_ARGUMENT"
-            );
-            if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
-                let (c, b) = catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
-                cred = c;
-                sealed = Some(b);
-                host.protected = true;
-                host.keychain = false;
-            }
-            let mut w = state.lock().await;
-            validate_jump(&w.catalog.store, &host.id, &host.jump)?;
-            if system_keychain {
-                let serialized = Zeroizing::new(serde_json::to_vec(&cred)?);
-                nyoru_vault::platform_store(&host.id, &serialized)?;
-            }
-            if let Err(error) = w.catalog.store.insert(&host, sealed) {
-                if system_keychain {
-                    let _ = nyoru_vault::platform_remove(&host.id);
-                }
-                return Err(error);
-            }
-            w.catalog.keys.insert(host.id.clone(), cred);
-            Ok(host.public(actor, true))
+            let host = Host::from_request(req)?;
+            ssh_keys::save_login(state, actor, req, host, None, reauth).await
         }
         "unlock" => {
             let id = as_id(&req["host_id"])?;
-            let mut host = state.lock().await.catalog.store.host(id)?;
+            let (mut host, link) = {
+                let w = state.lock().await;
+                (w.catalog.store.host(id)?, w.catalog.store.host_key_id(id)?)
+            };
+            ensure!(ssh_keys::selected(req)? == link.as_deref(), "HOST_CHANGED");
+            let original = host.clone();
             // 导入的主机初始没有指纹：owner 独立核实后可随解锁补写。已
             // pin 的主机只接受相同值，解锁不得成为指纹改写入口。
             if let Some(fp) = req["fingerprint"].as_str().filter(|s| !s.is_empty()) {
@@ -289,7 +269,7 @@ pub(super) async fn outside(
                     "FINGERPRINT_CHANGED"
                 );
                 if host.fingerprint.is_empty() {
-                    host = state.lock().await.catalog.store.set_fingerprint(id, fp)?;
+                    host.fingerprint = fp.to_owned();
                 }
             }
             let cred = if host.keychain {
@@ -307,10 +287,14 @@ pub(super) async fn outside(
                 )
                 .await?
             } else {
-                catalog::credential(req)?
+                ssh_keys::resolve(state, req).await?
             };
             let mut w = state.lock().await;
-            w.catalog.store.host(id)?;
+            let db = &w.catalog.store;
+            ensure!(db.host(id)? == original && db.host_key_id(id)? == link, "HOST_CHANGED");
+            if host.fingerprint != original.fingerprint {
+                db.set_fingerprint(id, &host.fingerprint)?;
+            }
             w.catalog.keys.insert(id.to_string(), cred);
             w.sftp_pool.invalidate();
             Ok(host.public(actor, true))
@@ -318,7 +302,10 @@ pub(super) async fn outside(
         "edit_host" => {
             ensure!(actor.owner && actor.local, "FORBIDDEN");
             let id = as_id(&req["host_id"])?;
-            let existing = state.lock().await.catalog.store.host(id)?;
+            let (existing, link) = {
+                let w = state.lock().await;
+                (w.catalog.store.host(id)?, w.catalog.store.host_key_id(id)?)
+            };
             let name = match req["name"].as_str() {
                 Some(s) if !s.trim().is_empty() => {
                     ensure!(s.len() <= 96, "INVALID_ARGUMENT");
@@ -377,11 +364,6 @@ pub(super) async fn outside(
                 }
                 None => existing.fingerprint.clone(),
             };
-            let new_cred = if req.get("auth").is_some() && !req["auth"].is_null() {
-                Some(catalog::credential(req)?)
-            } else {
-                None
-            };
             let mut updated = existing.clone();
             updated.name = name;
             updated.host = host_addr;
@@ -391,32 +373,14 @@ pub(super) async fn outside(
             updated.group = group;
             updated.jump = jump;
             updated.fingerprint = fingerprint;
-            let mut sealed = None;
-            if let Some(ref cred) = new_cred {
-                if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
-                    let (_, b) = catalog::seal(cred.clone(), Zeroizing::new(pass.to_owned())).await?;
-                    sealed = Some(b);
-                    updated.protected = true;
-                    updated.keychain = false;
-                } else if req["system_keychain"].as_bool().unwrap_or(false) {
-                    let serialized = Zeroizing::new(serde_json::to_vec(cred)?);
-                    nyoru_vault::platform_store(&updated.id, &serialized)?;
-                    updated.keychain = true;
-                    updated.protected = false;
-                }
+            if !req["auth"].is_null() {
+                return ssh_keys::save_login(state, actor, req, updated, Some((&existing, link)), reauth).await;
             }
-            let mut w = state.lock().await;
+            let w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
+            ensure!(w.catalog.store.host(id)? == existing, "HOST_CHANGED");
             validate_jump(&w.catalog.store, &updated.id, &updated.jump)?;
             let saved = w.catalog.store.update_host(&updated)?;
-            if let Some(b) = sealed {
-                w.catalog.store.set_sealed(&saved.id, Some(b))?;
-            } else if new_cred.is_some() && req["clear_saved_credential"].as_bool().unwrap_or(false) {
-                w.catalog.store.set_sealed(&saved.id, None)?;
-            }
-            if let Some(cred) = new_cred {
-                w.catalog.keys.insert(saved.id.clone(), cred);
-            }
             w.sftp_pool.invalidate();
             let unlocked = w.catalog.keys.contains_key(&saved.id);
             Ok(saved.public(actor, unlocked))
@@ -427,7 +391,7 @@ pub(super) async fn outside(
             let username = text_field(req, "username", 128)?;
             let fingerprint = text_field(req, "fingerprint", 100)?;
             ensure!(fingerprint.starts_with("SHA256:") && fingerprint.len() == 50, "INVALID_ARGUMENT");
-            let cred = catalog::credential(req)?;
+            let cred = ssh_keys::resolve(state, req).await?;
             let (cols, rows) = crate::session::size(req)?;
             let record = req["record"].as_bool().unwrap_or(false);
             let eph_host = Host {
@@ -1027,7 +991,12 @@ pub(super) async fn outside(
                 let mut sealed_hosts: Vec<(Host, Vec<u8>)> = Vec::new();
                 match req.get("ids") {
                     None | Some(Value::Null) => {
+                        let linked = w.catalog.store.host_keys()?;
                         for h in all {
+                            // A library key requires explicit selection for backup.
+                            if linked.contains_key(&h.id) {
+                                continue;
+                            }
                             if let Some(cred) = w.catalog.keys.get(&h.id) {
                                 picked.push((h, Some(cred.clone())));
                             } else if h.protected && vault.is_some() {

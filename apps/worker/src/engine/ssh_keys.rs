@@ -1,0 +1,126 @@
+use super::*;
+use nyoru_ssh::keys::LoginKey;
+
+pub(super) fn key_name(req: &Value) -> Result<&str> {
+    let name = text_field(req, "name", 128)?.trim();
+    ensure!(
+        !name.is_empty() && !name.contains(char::is_control),
+        "INVALID_ARGUMENT"
+    );
+    Ok(name)
+}
+
+pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Value> {
+    let name = key_name(req)?;
+    let pass = Zeroizing::new(text_field(req, "key_passphrase", 1024)?.to_owned());
+    ensure!(
+        !pass.trim().is_empty() && pass.chars().count() >= 8,
+        "INVALID_ARGUMENT"
+    );
+    let input = if op == "ssh_key_import" {
+        let pem = Zeroizing::new(text_field(req, "pem", 128 * 1024)?.to_owned());
+        let original = req["passphrase"].as_str().filter(|s| !s.is_empty());
+        ensure!(original.is_none_or(|p| p.len() <= 4096), "INVALID_ARGUMENT");
+        Some((pem, Zeroizing::new(original.map(str::to_owned))))
+    } else {
+        None
+    };
+    let mut key = tokio::task::spawn_blocking(move || match input {
+        Some((pem, original)) => LoginKey::import(&pem, original.as_deref()),
+        None => LoginKey::generate(),
+    })
+    .await??;
+    let summary = json!({
+        "id": Uuid::new_v4().simple().to_string(), "name": name, "algorithm": key.algorithm,
+        "fingerprint": key.fingerprint, "public_key": key.public, "host_count": 0,
+    });
+    let credential = Credentials::Key {
+        pem: std::mem::take(&mut *key.private),
+        passphrase: None,
+    };
+    let (_, sealed) = catalog::seal(credential, pass).await?;
+    state
+        .lock()
+        .await
+        .catalog
+        .store
+        .insert_ssh_key(&summary, &sealed)?;
+    Ok(summary)
+}
+
+pub(super) fn selected(req: &Value) -> Result<Option<&str>> {
+    if req["auth"]["kind"] != "saved_key" {
+        return Ok(None);
+    }
+    ensure!(
+        req["system_keychain"] != true
+            && req["vault_passphrase"].as_str().is_none_or(str::is_empty),
+        "INVALID_ARGUMENT"
+    );
+    Ok(Some(as_id(&req["auth"]["key_id"])?))
+}
+
+pub(super) async fn resolve(state: &Shared, req: &Value) -> Result<Credentials> {
+    let Some(id) = selected(req)? else {
+        return catalog::credential(req);
+    };
+    let pass = Zeroizing::new(text_field(&req["auth"], "passphrase", 1024)?.to_owned());
+    let bytes = state.lock().await.catalog.store.ssh_key_secret(id)?;
+    let cred = catalog::unlock(bytes, pass).await?;
+    ensure!(matches!(cred, Credentials::Key { .. }), "SSH_KEY_INVALID");
+    catalog::validate_credential(&cred)?;
+    Ok(cred)
+}
+
+pub(super) async fn save_login(
+    state: &Shared,
+    actor: &Actor,
+    req: &Value,
+    mut host: Host,
+    previous: Option<(&Host, Option<String>)>,
+    reauth: &Reauth<'_>,
+) -> Result<Value> {
+    let key_id = selected(req)?;
+    let mut cred = resolve(state, req).await?;
+    let pass = req["vault_passphrase"].as_str().filter(|s| !s.is_empty());
+    let platform = req["system_keychain"] == true;
+    ensure!(!platform || pass.is_none(), "INVALID_ARGUMENT");
+    let replace = previous.is_none()
+        || key_id.is_some()
+        || platform
+        || pass.is_some()
+        || req["clear_saved_credential"] == true;
+    let mut sealed = None;
+    if replace {
+        host.protected = pass.is_some();
+        host.keychain = platform;
+        if let Some(pass) = pass {
+            let (secret, bytes) = catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
+            cred = secret;
+            sealed = Some(bytes);
+        }
+    }
+    let mut w = state.lock().await;
+    let db = &w.catalog.store;
+    recheck(db, reauth, req)?;
+    validate_jump(db, &host.id, &host.jump)?;
+    if let Some((old, old_key)) = &previous {
+        ensure!(
+            db.host(&host.id)? == **old && db.host_key_id(&host.id)? == *old_key,
+            "HOST_CHANGED"
+        );
+        ensure!(replace || old_key.is_none(), "INVALID_ARGUMENT");
+    }
+    if replace {
+        db.save_login(&host, previous.map(|(old, _)| old), key_id, sealed, &cred)?;
+    } else {
+        db.update_host(&host)?;
+    }
+    w.catalog.keys.insert(host.id.clone(), cred);
+    w.sftp_pool.invalidate();
+    let mut result = host.public(actor, true);
+    if let Some(id) = key_id {
+        result["ssh_key_id"] = json!(id);
+    }
+    Ok(result)
+}

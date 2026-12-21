@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
     pub id: String,
@@ -185,12 +185,17 @@ impl Catalog {
             .trim()
             .to_lowercase();
         let mut results = vec![];
+        let links = if actor.local { self.store.host_keys()? } else { HashMap::new() };
         for host in self.store.list_hosts()? {
             if !actor.can_host(&host.id) {
                 continue;
             }
             let id = &host.id;
             let mut item = host.public(actor, self.keys.contains_key(id));
+            if let Some((key_id, name)) = links.get(id) {
+                item["ssh_key_id"] = json!(key_id);
+                item["ssh_key_name"] = json!(name);
+            }
             if req["op"] == "prepare" {
                 item["memory"] = self.store.notes(id, actor, None)?;
                 item["can_open"] = json!(actor.write && self.keys.contains_key(id));

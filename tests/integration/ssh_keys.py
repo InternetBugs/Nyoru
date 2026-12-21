@@ -1,0 +1,101 @@
+"""Exercise the local SSH key library with synthetic keys and a loopback server."""
+import argparse
+import asyncio
+from contextlib import AsyncExitStack
+import json
+import os
+from pathlib import Path
+import tempfile
+from uuid import uuid4
+
+import asyncssh
+import e2e
+from e2e import check, rpc
+
+
+async def exercise(run):
+    fixture = await run.fixture()
+    await run.start_worker()
+    await run.start_daemon()
+    owner = run.owner
+    phrase = uuid4().hex
+    original = uuid4().hex
+    private = asyncssh.import_private_key(fixture["client_private_key"])
+    pem = private.export_private_key("openssh", passphrase=original).decode()
+
+    async def write(op, **args):
+        return await rpc(owner, op, request_id=uuid4().hex, **args)
+
+    generated = await write("ssh_key_generate", name="new", key_passphrase=phrase)
+    public = asyncssh.import_public_key(generated["public_key"])
+    check(generated["algorithm"] == "ssh-ed25519" and
+          public.get_fingerprint("sha256") == generated["fingerprint"], "bad public key")
+    await write("ssh_key_import", name="test", pem=pem, passphrase="wrong",
+                key_passphrase=phrase, denied={"SSH_KEY_INVALID"})
+    key = await write("ssh_key_import", name="test", pem=pem, passphrase=original,
+                      key_passphrase=phrase)
+    check(key["fingerprint"] == fixture["client_fingerprint"], "wrong imported key")
+    await write("ssh_key_import", name="duplicate", pem=fixture["client_private_key"],
+                key_passphrase=phrase, denied={"SSH_KEY_EXISTS"})
+    await write("ssh_key_rename", key_id=key["id"], name="dev")
+    keys = await rpc(owner, "ssh_key_list")
+    check(len(keys) == 2 and keys[0]["name"] == "dev", "wrong key list")
+    check(all(value not in json.dumps(keys) for value in (original, phrase, "PRIVATE KEY")),
+          "credential exposed by listing")
+    print("PASS  Generate, encrypted import, wrong passphrase, duplicates and public metadata")
+
+    endpoint = dict(host=e2e.LOOPBACK, port=fixture["port"], username=fixture["username"],
+                    fingerprint=fixture["host_fingerprint"])
+    auth = dict(kind="saved_key", key_id=key["id"], passphrase=phrase)
+    await write("add_host", name="invalid", **endpoint, auth={**auth, "passphrase": "wrong"},
+                denied={"UNLOCK_FAILED"})
+    check(not await rpc(owner, "hosts"), "bad passphrase created a host")
+    first = await write("add_host", name="one", **endpoint, auth=auth)
+    second = await write("add_host", name="two", **endpoint, auth={"kind": "agent"})
+    await write("edit_host", host_id=second["id"], auth=auth)
+    await write("ssh_key_delete", key_id=key["id"], denied={"SSH_KEY_IN_USE"})
+    check((await rpc(owner, "ssh_key_list"))[0]["host_count"] == 2, "wrong usage count")
+    grant = await write("grant", id="viewer", label="viewer", mode="operate",
+                        host_ids=[first["id"]], ttl_seconds=600)
+    run.muse_token = grant["token"]
+    await rpc(run.muse, "ssh_key_list", denied={"FORBIDDEN"})
+    await rpc(run.muse, "ssh_key_delete", key_id=key["id"], request_id=uuid4().hex,
+              denied={"FORBIDDEN"})
+    check("ssh_key_id" not in (await rpc(run.muse, "hosts"))[0], "agent saw local association")
+    await write("shutdown")
+    await asyncio.wait_for(run.worker.wait(), e2e.WAIT)
+    await e2e.stop(run.daemon)
+    data = (run.home / "workspace.sqlite3").read_bytes()
+    check(all(secret.encode() not in data for secret in (phrase, original, "PRIVATE KEY")),
+          "unencrypted credentials on disk")
+    await run.start_worker()
+    await run.start_daemon()
+    hosts = await rpc(owner, "hosts")
+    check(len(hosts) == 2 and all(h["ssh_key_id"] == key["id"] and not h["unlocked"]
+                                  for h in hosts), "key bindings did not survive restart")
+    await write("unlock", host_id=first["id"], auth=auth)
+    await write("open", host_id=second["id"], denied={"CREDENTIAL_REQUIRED"})
+    for op, args in [("open", {"host_id": first["id"]}), ("quick_open", {**endpoint, "auth": auth})]:
+        session = await write(op, **args)
+        await e2e.observe(owner, session["session_id"], "PROMPT 1")
+        await write("close", session_id=session["session_id"], epoch=session["epoch"])
+    await write("edit_host", host_id=second["id"], auth={"kind": "agent"}, clear_saved_credential=True)
+    await write("forget_host", host_id=first["id"])
+    await write("ssh_key_delete", key_id=key["id"])
+    check(len(await rpc(owner, "ssh_key_list")) == 1, "wrong remaining keys")
+    print("PASS  Host binding, access control, restart, independent unlock, real SSH PTYs and removal")
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin-dir", type=Path, default=e2e.ROOT / "target/debug")
+    directory = parser.parse_args().bin_dir.resolve()
+    suffix = ".exe" if os.name == "nt" else ""
+    binaries = {name: directory / (name + suffix) for name in ("nyoru", "nyoru-worker", "nyorud")}
+    with tempfile.TemporaryDirectory(prefix="nyoru-keys-") as temp:
+        async with AsyncExitStack() as stack:
+            await exercise(e2e.Runtime(Path(temp).resolve(), binaries, stack))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

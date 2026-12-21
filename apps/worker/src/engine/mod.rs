@@ -31,6 +31,7 @@ mod dispatch;
 mod backup;
 mod import;
 mod resources;
+mod ssh_keys;
 mod transfer;
 
 use approvals::*;
@@ -204,6 +205,7 @@ const KNOWN_OPS: &[&str] = &[
     // 主机与连接
     "probe", "add_host", "edit_host", "unlock", "lock", "set_host_group", "set_host_jump",
     "forget_host", "import_scan", "import_commit", "system_ssh_scan", "system_known_hosts",
+    "ssh_key_list", "ssh_key_generate", "ssh_key_import", "ssh_key_rename", "ssh_key_delete",
     // 身份与授权
     "agents", "grant", "web_login", "revoke", "approve_memory",
     // 恢复、片段、录像、转发、提醒、审批
@@ -452,6 +454,17 @@ impl Workspace {
             }
             "whoami" | "status" => Ok(self.identity(actor)),
             "hosts" => self.catalog.list(actor, req),
+            "ssh_key_list" if actor.local && actor.owner => db.ssh_keys(),
+            "ssh_key_rename" if actor.local && actor.owner => {
+                let id = as_id(&req["key_id"])?;
+                db.rename_ssh_key(id, ssh_keys::key_name(req)?)?;
+                Ok(json!({"id": id}))
+            }
+            "ssh_key_delete" if actor.local && actor.owner => {
+                let id = as_id(&req["key_id"])?;
+                db.delete_ssh_key(id)?;
+                Ok(json!({"id": id}))
+            }
             "sessions" | "tasks" => Ok(self.visible(actor)),
             "prepare" => {
                 let hosts = self.catalog.list(actor, req)?;
@@ -1011,6 +1024,7 @@ fn effect(op: &str) -> bool {
             | "dynamic_forward_list"
             | "system_ssh_scan"
             | "system_known_hosts"
+            | "ssh_key_list"
             | "reminder_list"
             | "extension_list"
             | "recording_list"

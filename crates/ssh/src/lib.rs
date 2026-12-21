@@ -13,6 +13,7 @@ use russh::{Channel, ChannelMsg, Disconnect, client};
 use tokio::time::timeout;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+pub mod keys;
 pub mod local_ssh;
 mod sftp;
 pub use sftp::{

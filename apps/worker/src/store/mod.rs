@@ -16,6 +16,7 @@ use subtle::ConstantTimeEq;
 
 mod access;
 mod hosts;
+mod ssh_keys;
 mod recovery;
 
 pub struct Store {
@@ -114,6 +115,8 @@ impl Store {
         PRAGMA foreign_keys=ON;
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, profile TEXT NOT NULL, sealed BLOB);
+        CREATE TABLE IF NOT EXISTS ssh_keys(id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, sealed BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS host_ssh_keys(host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE, key_id TEXT NOT NULL REFERENCES ssh_keys(id));
         CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, allowed TEXT NOT NULL, verifier TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, host_id TEXT REFERENCES hosts(id) ON DELETE CASCADE, layer TEXT NOT NULL DEFAULT 'host' CHECK(layer IN ('global','group','host','service')), scope TEXT, body TEXT NOT NULL, author TEXT NOT NULL, confirmed INTEGER NOT NULL, created INTEGER NOT NULL);
