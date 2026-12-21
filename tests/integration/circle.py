@@ -4,6 +4,7 @@ import asyncio
 from contextlib import AsyncExitStack
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 from uuid import uuid4
@@ -54,6 +55,56 @@ async def pair(issuer, client, admin, count, *, address=None):
         await until(node, "circle_info", lambda s: len(s["devices"]) == count, "membership")
     check((await call(admin, "circle_info"))["admin"], "incorrect initial role")
     await call(client, "circle_join", link=link, denied={"CIRCLE_USED", "FORBIDDEN"})
+
+
+async def saved_passwords(a, b, c, fixture):
+    endpoint = dict(host="127.0.0.1", port=fixture["port"], username=fixture["username"],
+                    fingerprint=fixture["host_fingerprint"])
+    auth = {"kind": "password", "secret": fixture["password"]}
+    saved = await call(a, "add_host", **endpoint, name="saved", auth=auth, save_credential=True)
+    once = await call(a, "add_host", **endpoint, name="once", auth=auth, save_credential=False)
+    sid, oid = saved["id"], once["id"]
+    check(saved.get("saved_login") and not saved["keychain"] and not saved["protected"], "save mode")
+    copies = []
+    for node in (a, b, c):
+        profiles = await until(node, "hosts", lambda hs: any(h["id"] == oid for h in hs) and
+                               any(h["id"] == sid and h.get("saved_login") and h["unlocked"] for h in hs),
+                               "saved login replication")
+        check(next(h for h in profiles if h["id"] == oid)["unlocked"] == (node is a), "temporary password shared")
+        check(fixture["password"] not in str(profiles), "password in host metadata")
+        db = sqlite3.connect(node.home / "workspace.sqlite3")
+        try:
+            copies.append(db.execute("SELECT sealed,wrapped FROM saved_logins WHERE id=?", (sid,)).fetchone())
+            check(not db.execute("SELECT 1 FROM saved_logins WHERE id=? AND sealed IS NOT NULL", (oid,)).fetchone(),
+                  "temporary password stored")
+        finally:
+            db.close()
+        check(all(fixture["password"].encode() not in p.read_bytes() for p in node.home.glob("workspace.sqlite3*")),
+              "cleartext password in SQLite")
+    check(len({cipher for cipher, _ in copies}) == 1 and len({key for _, key in copies}) == 3,
+          "expected one encrypted login and independent device wrapping")
+    backup = await call(a, "backup_export", dir=str(a.base), passphrase=uuid4().hex)
+    check(backup["count"] == 1, "automatic backup included temporary password")
+    await call(c, "circle_settings", mode="offline")
+    await restart_worker_only(c)
+    check(any(h["id"] == sid and h["unlocked"] for h in await call(c, "hosts")), "offline restore failed")
+    await call(c, "lock", host_id=sid)
+    await call(c, "unlock", host_id=sid)
+    session = await call(c, "open", host_id=sid)
+    await observe(c.owner, session["session_id"], "PROMPT 1")
+    await call(c, "close", session_id=session["session_id"], epoch=session["epoch"])
+    await call(a, "edit_host", host_id=sid, auth=auth, save_credential=False, clear_saved_credential=True)
+    await call(c, "circle_settings", mode="online")
+    for node in (b, c):
+        await until(node, "hosts", lambda hs: any(h["id"] == sid and not h.get("saved_login") and
+                    not h["unlocked"] for h in hs), "clear saved password")
+    await restart_worker_only(a)
+    profiles = await call(a, "hosts")
+    check(all(not h["unlocked"] for h in profiles if h["id"] in (sid, oid)), "temporary login restored")
+    await call(a, "unlock", host_id=oid, auth=auth, save_credential=True)
+    await until(b, "hosts", lambda hs: any(h["id"] == oid and h.get("saved_login") and h["unlocked"]
+                for h in hs), "remember password on next login")
+    print("PASS  per-login keys, offline restart, SSH login and password opt-out", flush=True)
 
 
 async def exercise(a, b, c):
@@ -197,8 +248,10 @@ async def exercise(a, b, c):
 
 async def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--saved-passwords", action="store_true")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/integration-build/debug")
-    base = parser.parse_args().bin_dir.resolve()
+    options = parser.parse_args()
+    base = options.bin_dir.resolve()
     binaries = {name: base / (name + (".exe" if os.name == "nt" else ""))
                 for name in ("nyoru", "nyoru-worker", "nyorud")}
     with tempfile.TemporaryDirectory(prefix="nyoru-circle-") as temp:
@@ -211,7 +264,15 @@ async def main():
                 node.env["NYORU_CIRCLE_LOOPBACK"] = "1"
                 node.env["COMPUTERNAME"] = letter
                 nodes.append(node)
-            await exercise(*nodes)
+            if options.saved_passwords:
+                for node in nodes:
+                    await start(node)
+                a, b, c = nodes
+                await pair(a, b, a, 2)
+                await pair(a, c, a, 3)
+                await saved_passwords(a, b, c, await a.fixture())
+            else:
+                await exercise(*nodes)
 
 
 if __name__ == "__main__":

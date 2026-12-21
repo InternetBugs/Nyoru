@@ -1,7 +1,10 @@
 //! Replicate typed application records, never SQLite pages or local authentication
 //! handles. Per-record version vectors distinguish concurrent edits from retries.
 use super::*;
-use crate::{Credentials, Host, catalog, engine::Workspace};
+use crate::{
+    Credentials, Host, catalog, engine::Workspace,
+    store::logins::{Login, SAVED, TEMPORARY},
+};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -40,6 +43,12 @@ pub(super) fn init(db: &Connection) -> Result<()> {
 fn snapshot(w: &Workspace) -> Result<Rows> {
     let mut rows = Rows::new();
     let store = &w.catalog.store;
+    let mut query = w.circle.db.prepare(
+        "SELECT id,revision FROM saved_logins JOIN circle_auth USING(id) WHERE portable=1",
+    )?;
+    let revisions = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<HashMap<String, String>>>()?;
     for mut host in store.list_hosts()? {
         host.keychain = false;
         let key = store.host_key_id(&host.id)?;
@@ -55,9 +64,12 @@ fn snapshot(w: &Workspace) -> Result<Rows> {
         } else {
             None
         };
+        let revision = revisions
+            .get(&host.id)
+            .or_else(|| w.circle.credential_versions.get(&host.id));
         rows.insert(
             format!("host/{}", host.id),
-            json!({"profile":host,"sealed":sealed,"key":key,"credential":w.circle.credential_versions.get(&host.id)}),
+            json!({"profile":host,"sealed":sealed,"key":key,"credential":revision}),
         );
     }
     for key in store.ssh_keys()?.as_array().context("SERVICE_ERROR")? {
@@ -347,12 +359,17 @@ pub(super) fn sync_out(w: &mut Workspace, peers: &[String]) -> Result<()> {
     let known = capture(w)?;
     let versions: BTreeMap<_, _> = known.iter().map(|(key, rec)| (key, &rec.version)).collect();
     for peer in peers {
-        network::sync_send(&w.circle, peer, json!({"versions":versions}))?;
+        network::sync_send(&w.circle, peer, json!({"versions":versions,"saved_logins":true}))?;
     }
     Ok(())
 }
 
-fn send_changes(w: &mut Workspace, peer: &str, versions: BTreeMap<String, Clock>) -> Result<()> {
+fn send_changes(
+    w: &mut Workspace,
+    peer: &str,
+    versions: BTreeMap<String, Clock>,
+    saved_logins: bool,
+) -> Result<()> {
     let known = capture(w)?;
     let mut updates = BTreeMap::new();
     let mut credentials = BTreeMap::new();
@@ -397,16 +414,23 @@ fn send_changes(w: &mut Workspace, peer: &str, versions: BTreeMap<String, Clock>
             && let Some(cred @ (Credentials::Key { .. } | Credentials::Password { .. })) =
                 w.catalog.keys.get(id)
         {
+            let revision = record.value["credential"].as_str().unwrap_or_default();
+            if revision.starts_with(TEMPORARY) {
+                continue;
+            }
             let digest = credential_digest(cred, &record.version)?;
             if w.circle.sent.get(&(peer.to_string(), id.to_string())) != Some(&digest) {
-                size += id.len()
-                    + Zeroizing::new(serde_json::to_vec(&cred)?).len()
-                    + serde_json::to_vec(&record.version)?.len()
-                    + 160;
-                credentials.insert(
-                    id.to_string(),
-                    json!({"auth":cred,"version":record.version,"digest":digest}),
-                );
+                let mut entry = json!({"version":record.version,"digest":digest});
+                if saved_logins && revision.starts_with(SAVED) {
+                    let Some(login) = w.catalog.store.saved_login(id)? else {
+                        continue;
+                    };
+                    entry["login"] = login.packet();
+                } else {
+                    entry["auth"] = serde_json::to_value(cred)?;
+                }
+                size += id.len() + Zeroizing::new(serde_json::to_vec(&entry)?).len() + 8;
+                credentials.insert(id.to_string(), entry);
             }
         }
     }
@@ -424,7 +448,9 @@ fn credential_digest(cred: &Credentials, version: &Clock) -> Result<String> {
 
 pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> {
     if let Some(versions) = body.get("versions") {
-        return send_changes(w, peer, serde_json::from_value(versions.clone())?);
+        return send_changes(
+            w, peer, serde_json::from_value(versions.clone())?, body["saved_logins"] == true,
+        );
     }
     if let Some(acks) = body["acks"].as_object() {
         for (id, digest) in acks {
@@ -533,6 +559,12 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
             }) {
                 reset_keys.push(id.to_owned());
                 tx.execute("DELETE FROM circle_vault WHERE id=?1", [id])?;
+                // Pinning the first fingerprint may arrive without a fresh credential packet.
+                tx.execute(
+                    "DELETE FROM saved_logins WHERE id=?1 AND revision IS NOT ?2 AND NOT EXISTS
+                        (SELECT 1 FROM circle_auth WHERE id=?1 AND portable=0)",
+                    params![id, record.value["credential"].as_str()],
+                )?;
             }
             changed_hosts.push(id.to_owned());
         }
@@ -601,10 +633,25 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
             } else {
                 continue;
             };
-            if host.value.is_null() {
+            let revision = host.value["credential"].as_str().unwrap_or_default();
+            if host.value.is_null() || revision.starts_with(TEMPORARY) {
                 continue;
             }
-            let auth = catalog::credential(entry)?;
+            let login = if revision.starts_with(SAVED) {
+                // Older members only relay live credentials. Wait for the matching saved copy.
+                let Some(packet) = entry.get("login") else { continue };
+                ensure!(
+                    host.value["profile"]["protected"] == false && host.value["key"].is_null(),
+                    "INVALID_ARGUMENT"
+                );
+                Some(Login::receive(packet, revision)?)
+            } else {
+                None
+            };
+            let auth = match &login {
+                Some(login) => login.open(id)?,
+                None => catalog::credential(entry)?,
+            };
             ensure!(
                 matches!(auth, Credentials::Key { .. } | Credentials::Password { .. }),
                 "FORBIDDEN"
@@ -616,15 +663,24 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                 [id],
                 |r| r.get(0),
             )?;
-            if !private_source && !w.catalog.keys.contains_key(id) && !w.circle.locked.contains(id)
-            {
-                if w.circle.settings.auto_unlock {
-                    super::vault::store(&w.circle, id, &auth)?;
-                }
-                w.catalog.keys.insert(id.clone(), auth);
-                w.sftp_pool.invalidate();
-            }
             acks.insert(id, digest);
+            if private_source {
+                continue;
+            }
+            if let Some(login) = &login {
+                if w.catalog.store.host(id)?.keychain {
+                    continue;
+                }
+                w.catalog.store.write_login(id, login)?;
+            }
+            if w.catalog.keys.contains_key(id) || w.circle.locked.contains(id) {
+                continue;
+            }
+            if login.is_none() && w.circle.settings.auto_unlock {
+                super::vault::store(&w.circle, id, &auth)?;
+            }
+            w.catalog.keys.insert(id.clone(), auth);
+            w.sftp_pool.invalidate();
         }
     }
     if !acks.is_empty() {
@@ -726,6 +782,7 @@ pub(super) fn restore(w: &mut Workspace, req: &Value) -> Result<Value> {
     apply(&tx, item, &value)?;
     if let Some(id) = item.strip_prefix("host/") {
         tx.execute("DELETE FROM circle_vault WHERE id=?1", [id])?;
+        tx.execute("DELETE FROM saved_logins WHERE id=?1", [id])?;
     }
     *record.version.entry(w.device.id.clone()).or_default() += 1;
     record.value = value;

@@ -17,11 +17,13 @@ use subtle::ConstantTimeEq;
 
 mod access;
 mod hosts;
+pub(crate) mod logins;
 mod ssh_keys;
 mod recovery;
 
 pub struct Store {
     conn: Connection,
+    login_key: ring::aead::LessSafeKey,
     journal_key: hmac::Key,
     owner: String,
     #[cfg(feature = "mesh-fixture")]
@@ -128,6 +130,10 @@ impl Store {
         PRAGMA foreign_keys=ON;
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS hosts(id TEXT PRIMARY KEY, profile TEXT NOT NULL, sealed BLOB);
+        CREATE TABLE IF NOT EXISTS saved_logins(
+            id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL, wrapped BLOB, sealed BLOB,
+            CHECK((wrapped IS NULL) = (sealed IS NULL)));
         CREATE TABLE IF NOT EXISTS ssh_keys(id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, sealed BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS host_ssh_keys(host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE, key_id TEXT NOT NULL REFERENCES ssh_keys(id));
         CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
@@ -182,6 +188,7 @@ impl Store {
         let peer_progress = PeerProgress::open(home)?;
         Ok(Self {
             conn,
+            login_key: logins::device_key(home)?,
             owner,
             journal_key: hmac::Key::new(hmac::HMAC_SHA256, worker.as_bytes()),
             #[cfg(feature = "mesh-fixture")]

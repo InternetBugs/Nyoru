@@ -105,15 +105,26 @@ pub(super) async fn save_login(
     actor: &Actor,
     req: &Value,
     mut host: Host,
-    previous: Option<(&Host, Option<String>)>,
+    previous: Option<(&Host, Option<String>, Option<String>)>,
     reauth: &Reauth<'_>,
 ) -> Result<Value> {
     let key_id = selected(req)?;
     let mut cred = resolve(state, req).await?;
     let pass = req["vault_passphrase"].as_str().filter(|s| !s.is_empty());
     let platform = req["system_keychain"] == true;
+    let save = req.get("save_credential")
+        .map(|v| v.as_bool().ok_or_else(invalid))
+        .transpose()?;
+    if save.is_some() {
+        ensure!(
+            !platform && pass.is_none() && key_id.is_none()
+                && !matches!(cred, Credentials::KeyboardInteractive { .. }),
+            "INVALID_ARGUMENT"
+        );
+    }
     ensure!(!platform || pass.is_none(), "INVALID_ARGUMENT");
     let replace = previous.is_none()
+        || save.is_some()
         || key_id.is_some()
         || platform
         || pass.is_some()
@@ -136,15 +147,16 @@ pub(super) async fn save_login(
         db.assign_login_id(&mut host)?;
     }
     validate_jump(db, &host.id, &host.jump)?;
-    if let Some((old, old_key)) = &previous {
+    if let Some((old, old_key, revision)) = &previous {
         ensure!(
-            db.host(&host.id)? == **old && db.host_key_id(&host.id)? == *old_key,
+            db.host(&host.id)? == **old && db.host_key_id(&host.id)? == *old_key
+                && db.login_revision(&host.id)? == *revision,
             "HOST_CHANGED"
         );
-        ensure!(replace || old_key.is_none(), "INVALID_ARGUMENT");
+        ensure!(replace || (old_key.is_none() && revision.is_none()), "INVALID_ARGUMENT");
     }
     if replace {
-        db.save_login(&host, previous.map(|(old, _)| old), key_id, sealed, &cred)?;
+        db.save_login(&host, previous.map(|(old, ..)| old), key_id, sealed, &cred, save)?;
     } else {
         db.update_host(&host)?;
     }
@@ -152,6 +164,9 @@ pub(super) async fn save_login(
     w.catalog.keys.insert(host.id.clone(), cred);
     w.sftp_pool.invalidate();
     let mut result = host.public(actor, true);
+    if save == Some(true) {
+        result["saved_login"] = json!(true);
+    }
     if let Some(id) = key_id {
         result["ssh_key_id"] = json!(id);
     }

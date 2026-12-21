@@ -1,6 +1,7 @@
 //! 请求分发：Agent 入口、权限裁决与外部操作执行。
 use super::*;
-
+use anyhow::Context;
+use crate::store::logins::{SAVED, TEMPORARY};
 
 #[cfg(feature = "mesh-fixture")]
 pub fn agent_request(
@@ -267,9 +268,10 @@ pub(super) async fn outside(
         }
         "unlock" => {
             let id = as_id(&req["host_id"])?;
-            let (mut host, link) = {
+            let (mut host, link, revision) = {
                 let w = state.lock().await;
-                (w.catalog.store.host(id)?, w.catalog.store.host_key_id(id)?)
+                let store = &w.catalog.store;
+                (store.host(id)?, store.host_key_id(id)?, store.login_revision(id)?)
             };
             ensure!(ssh_keys::selected(req)? == link.as_deref(), "HOST_CHANGED");
             let original = host.clone();
@@ -288,7 +290,15 @@ pub(super) async fn outside(
                     host.fingerprint = fp.to_owned();
                 }
             }
-            let cred = if host.keychain {
+            let saved = revision.as_ref().is_some_and(|v| v.starts_with(SAVED));
+            if req.get("save_credential").is_some() {
+                ensure!(!saved && !host.keychain && !host.protected && link.is_none(), "HOST_CHANGED");
+                return ssh_keys::save_login(state, actor, req, host, Some((&original, link, revision)), reauth).await;
+            }
+            let cred = if saved {
+                let login = state.lock().await.catalog.store.saved_login(id)?.context("HOST_CHANGED")?;
+                login.open(id)?
+            } else if host.keychain {
                 let bytes = nyoru_vault::platform_load(id)?
                     .ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
                 let cred: Credentials = serde_json::from_slice(&bytes)
@@ -307,21 +317,28 @@ pub(super) async fn outside(
             };
             let mut w = state.lock().await;
             let db = &w.catalog.store;
-            ensure!(db.host(id)? == original && db.host_key_id(id)? == link, "HOST_CHANGED");
+            recheck(db, reauth, req)?;
+            ensure!(db.host(id)? == original && db.host_key_id(id)? == link
+                && db.login_revision(id)? == revision, "HOST_CHANGED");
             if host.fingerprint != original.fingerprint {
                 db.set_fingerprint(id, &host.fingerprint)?;
             }
             w.circle.credential_changed(id, &cred)?;
             w.catalog.keys.insert(id.to_string(), cred);
             w.sftp_pool.invalidate();
-            Ok(host.public(actor, true))
+            let mut result = host.public(actor, true);
+            if saved {
+                result["saved_login"] = json!(true);
+            }
+            Ok(result)
         }
         "edit_host" => {
             ensure!(actor.owner && actor.local, "FORBIDDEN");
             let id = as_id(&req["host_id"])?;
-            let (existing, link) = {
+            let (existing, link, revision) = {
                 let w = state.lock().await;
-                (w.catalog.store.host(id)?, w.catalog.store.host_key_id(id)?)
+                let store = &w.catalog.store;
+                (store.host(id)?, store.host_key_id(id)?, store.login_revision(id)?)
             };
             check_probed_target(req, &existing)?;
             let name = match req["name"].as_str() {
@@ -390,7 +407,7 @@ pub(super) async fn outside(
             updated.jump = jump;
             updated.fingerprint = fingerprint;
             if !req["auth"].is_null() {
-                return ssh_keys::save_login(state, actor, req, updated, Some((&existing, link)), reauth).await;
+                return ssh_keys::save_login(state, actor, req, updated, Some((&existing, link, revision)), reauth).await;
             }
             let w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
@@ -399,7 +416,11 @@ pub(super) async fn outside(
             let saved = w.catalog.store.update_host(&updated)?;
             w.sftp_pool.invalidate();
             let unlocked = w.catalog.keys.contains_key(&saved.id);
-            Ok(saved.public(actor, unlocked))
+            let mut result = saved.public(actor, unlocked);
+            if w.catalog.store.login_revision(id)?.is_some_and(|v| v.starts_with(SAVED)) {
+                result["saved_login"] = json!(true);
+            }
+            Ok(result)
         }
         "quick_open" => {
             ensure!(actor.owner && actor.local && actor.write, "FORBIDDEN");
@@ -1011,9 +1032,13 @@ pub(super) async fn outside(
                 match req.get("ids") {
                     None | Some(Value::Null) => {
                         let linked = w.catalog.store.host_keys()?;
+                        let choices = w.catalog.store.login_revisions()?;
+                        let mut skipped = false;
                         for h in all {
-                            // A library key requires explicit selection for backup.
-                            if linked.contains_key(&h.id) {
+                            // Never include a one-time login or library key in a scheduled backup.
+                            if linked.contains_key(&h.id) || choices.get(&h.id)
+                                .is_some_and(|v| v.starts_with(TEMPORARY)) {
+                                skipped = true;
                                 continue;
                             }
                             if let Some(cred) = w.catalog.keys.get(&h.id) {
@@ -1024,9 +1049,9 @@ pub(super) async fn outside(
                             }
                             // 无凭据可取的主机不出现在备份里。
                         }
-                        // Never rotate out a usable backup for an empty library-only export.
+                        // Never rotate out a usable backup when every credential was skipped.
                         ensure!(
-                            linked.is_empty() || !picked.is_empty() || !sealed_hosts.is_empty(),
+                            !skipped || !picked.is_empty() || !sealed_hosts.is_empty(),
                             "BACKUP_NO_CREDENTIALS"
                         );
                     }
@@ -1184,7 +1209,7 @@ pub(super) async fn outside(
                 let mut w = state.lock().await;
                 for (mut host, blob, cred) in restored {
                     host.protected = blob.is_some();
-                    if w.catalog.store.save_login(&host, None, None, blob, &cred).is_err() {
+                    if w.catalog.store.save_login(&host, None, None, blob, &cred, None).is_err() {
                         // id 预检只放过新 id，这里只剩 forgotten 冲突。
                         rejected.push(json!({"id":host.id,"error":"PEER_CONFLICT"}));
                         continue;

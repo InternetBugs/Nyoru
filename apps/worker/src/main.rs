@@ -232,6 +232,7 @@ async fn main() -> Result<()> {
         device,
         home.clone(),
     )?;
+    initial.catalog.restore_saved_logins()?;
     initial.catalog.restore_platform_credentials()?;
     initial.circle.restore_credentials(&mut initial.catalog)?;
     let workspace = Arc::new(Mutex::new(initial));

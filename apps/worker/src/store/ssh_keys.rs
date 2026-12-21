@@ -97,6 +97,7 @@ impl Store {
         key_id: Option<&str>,
         sealed: Option<Vec<u8>>,
         credential: &Credentials,
+        save: Option<bool>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         if previous.is_some() {
@@ -119,6 +120,7 @@ impl Store {
         let portable = matches!(credential, Credentials::Key { .. } | Credentials::Password { .. });
         tx.execute("INSERT OR REPLACE INTO circle_auth VALUES(?1,?2)", params![host.id, portable])?;
         tx.execute("DELETE FROM circle_vault WHERE id=?1", [&host.id])?;
+        self.remember_login(&host.id, credential, save)?;
         let had_platform = previous.is_some_and(|h| h.keychain);
         if !host.keychain && !had_platform {
             return Ok(tx.commit()?);

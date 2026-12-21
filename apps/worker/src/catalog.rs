@@ -211,12 +211,16 @@ impl Catalog {
             .to_lowercase();
         let mut results = vec![];
         let links = if actor.local { self.store.host_keys()? } else { HashMap::new() };
+        let logins = if actor.local { self.store.login_revisions()? } else { HashMap::new() };
         for host in self.store.list_hosts()? {
             if !actor.can_host(&host.id) {
                 continue;
             }
             let id = &host.id;
             let mut item = host.public(actor, self.keys.contains_key(id));
+            if logins.get(id).is_some_and(|v| v.starts_with(store::logins::SAVED)) {
+                item["saved_login"] = json!(true);
+            }
             if let Some((key_id, name)) = links.get(id) {
                 item["ssh_key_id"] = json!(key_id);
                 item["ssh_key_name"] = json!(name);
@@ -231,6 +235,17 @@ impl Catalog {
             }
         }
         Ok(Value::Array(results))
+    }
+    pub fn restore_saved_logins(&mut self) -> Result<()> {
+        for (id, revision) in self.store.login_revisions()? {
+            if revision.starts_with(store::logins::SAVED)
+                && let Ok(Some(login)) = self.store.saved_login(&id)
+                && let Ok(auth) = login.open(&id)
+            {
+                self.keys.insert(id, auth);
+            }
+        }
+        Ok(())
     }
     /// Worker 启动时尝试恢复明确选择系统密钥库的凭据。平台密钥库
     /// 不存在、未登录或条目被删除时保持锁定，不能改用明文文件。
