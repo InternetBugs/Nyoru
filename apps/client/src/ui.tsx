@@ -8,11 +8,12 @@ export type IconName =
   | "star" | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
   | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
   | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
-  | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock"
+  | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock" | "check"
   | "split" | "grid" | "list" | "upload" | "download" | "shield" | "cpu" | "memory" | "sparkle" | "key" | "plug";
 
 // Lucide-inspired 24x24 single-weight stroke icons.
 const iconPathData: Record<IconName, string> = {
+  check: "M4 12l5 5L20 6",
   star: "M12 3l2.8 5.8 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9z",
   plug: "M14 3v5 M9 3v5 M5 8h14 M6.5 8v3a5.5 5.5 0 0 0 11 0V8 M12 16.5V21",
   key: "M14 13a5.5 5.5 0 1 0-3-3L3 18v3h4v-3h3v-2z M16.5 7.5h.01",

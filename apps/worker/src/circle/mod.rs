@@ -404,7 +404,6 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         }
         "circle_invite" | "circle_join" | "circle_prepare" => pairing::start(state, req, op).await,
         "circle_confirm" | "circle_cancel" => state.lock().await.circle.confirm(req, op),
-        "circle_public_ip" => public_ip().await,
         "circle_leave" => network::leave(state).await,
         "circle_rpc" => network::request(state, req).await,
         "circle_rules" => sync::rules(&state.lock().await.circle),
@@ -421,33 +420,6 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         ),
         _ => state.lock().await.circle.change(req, op),
     }
-}
-
-async fn public_ip() -> Result<Value> {
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args([
-        "-q",
-        "--fail",
-        "--silent",
-        "--max-time",
-        "5",
-        "--max-filesize",
-        "128",
-        "https://api64.ipify.org",
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let out = cmd
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("IP_LOOKUP_FAILED")?;
-    ensure!(out.status.success(), "IP_LOOKUP_FAILED");
-    let ip: IpAddr = std::str::from_utf8(&out.stdout)?
-        .trim()
-        .parse()
-        .context("IP_LOOKUP_FAILED")?;
-    Ok(json!({"ip":ip}))
 }
 
 pub use network::run;

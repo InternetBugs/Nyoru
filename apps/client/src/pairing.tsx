@@ -1,3 +1,4 @@
+import { Nyoru } from "nyoru-native";
 import { Canvas, Clipboard, Text, View, cleanup, computed, signal } from "nsh";
 import { localCall, peerRpc } from "./client";
 import { busy, incomingInvitation, panelHost, preferredExecutors, report, run, showPanel, switchDevice, useExecutor, workspace } from "./session-state";
@@ -100,6 +101,108 @@ function Verify(p: { request: Pending; perform: (op: string, args?: Record<strin
   </View>;
 }
 
+function AddressPicker(p: {
+  initial: Circle;
+  invite: boolean;
+  cancel: () => void;
+  perform: (op: string, args: Record<string, unknown>) => void;
+}) {
+  const { candidates, manual, automatic, port, devices } = p.initial;
+  const name = signal(devices.find(d => d.local)?.name ?? "");
+  const selected = signal(candidates.filter(addr => automatic || manual.includes(addr)));
+  const custom = signal(manual.filter(addr => !candidates.includes(addr)).join(", "));
+  const expanded = signal(!!custom());
+  const regions = [{ id: "domestic", label: "国内" }, { id: "overseas", label: "海外" }];
+  const families = candidates.some(addr => addr.startsWith("[")) ? [false, true] : [false];
+  const replies = signal<Record<string, string>>({});
+  const pending = () => Object.keys(replies()).length < regions.length * families.length;
+  const endpoints = computed(() => [...new Set(Object.values(replies()).filter(Boolean))]);
+  const sources = (addr: string) => regions.filter(region =>
+    families.some(ipv6 => replies()[region.id + ipv6] === addr)).map(region => region.label).join(" / ");
+  const checked = (addr: string) => selected().includes(addr) || addresses(custom()).includes(addr);
+
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+  function probe() {
+    replies.set({});
+    for (const region of regions) {
+      for (const ipv6 of families) {
+        void Nyoru.stunIp(region.id, ipv6).catch(() => "").then(ip => {
+          if (disposed) return;
+          const addr = ip ? (ip.includes(":") ? "[" + ip + "]" : ip) + ":" + port : "";
+          replies.set({ ...replies(), [region.id + ipv6]: addr });
+        });
+      }
+    }
+  }
+  probe();
+
+  function choose(addr: string) {
+    const extra = addresses(custom());
+    if (extra.includes(addr)) {
+      custom.set(extra.filter(value => value !== addr).join(", "));
+      selected.set(selected().filter(value => value !== addr));
+    } else selected.set(toggle(selected(), addr));
+  }
+  function save() {
+    const available = selected().filter(addr => candidates.includes(addr) || endpoints().includes(addr));
+    const chosen = [...new Set([...available, ...addresses(custom())])];
+    if (p.invite) return p.perform("circle_invite", { addresses: chosen });
+    const all = candidates.length ? candidates.every(checked) : automatic;
+    p.perform("circle_settings", {
+      name: name(), automatic: all,
+      addresses: all ? chosen.filter(addr => !candidates.includes(addr)) : chosen,
+    });
+  }
+
+  return <View class="gap-3 rounded-[10px] border p-4" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
+    <If when={!p.invite}><Field label="设备名称" value={name()} set={name.set} max={32} /></If>
+    <View class="flex-row items-center gap-2">
+      <Title text={p.invite ? "选择邀请中包含的地址" : "连接地址"} />
+      <View class="flex-1" />
+      <Note text={"TCP 端口 " + port} />
+    </View>
+    <Note text="网卡 IP" />
+    <View class="flex-row flex-wrap gap-2">
+      <Each of={candidates}>{addr => <Action small label={addr()} selected={checked(addr())}
+        icon={checked(addr()) ? "check" : undefined} onPress={() => choose(addr())} />}</Each>
+      <If when={!candidates.length}><Note text="未发现可用网卡地址" /></If>
+    </View>
+    <View class="flex-row items-center gap-2">
+      <Note text="STUN IP" />
+      <View class="flex-1" />
+      <If when={pending()}><Note text="正在探测国内和海外节点…" /></If>
+      <If when={!pending()}>
+        <Action small quiet icon="refresh" label="重新探测" onPress={probe} />
+      </If>
+    </View>
+    <View class="flex-row flex-wrap items-center gap-3">
+      <Each of={endpoints()} key={addr => addr}>{addr =>
+        <View class="flex-row items-center gap-2">
+          <If when={!candidates.includes(addr())}>
+            <Action small label={addr()} selected={checked(addr())} icon={checked(addr()) ? "check" : undefined}
+              onPress={() => choose(addr())} />
+          </If>
+          <Note text={sources(addr()) + (candidates.includes(addr()) ? " · 与网卡 IP 相同" : "")} />
+        </View>}
+      </Each>
+      <If when={!pending() && !endpoints().length}><Note text="国内和海外节点均未响应，可使用网卡或自定义地址。" /></If>
+    </View>
+    <If when={endpoints().some(addr => !candidates.includes(addr))}>
+      <Note text="STUN 显示出口 IP。若外部 TCP 端口不同，请填写自定义地址。" />
+    </If>
+    <If when={expanded()}>
+      <Field label="自定义地址和端口，多个用逗号分隔" id="circle-custom" value={custom()} set={custom.set} />
+    </If>
+    <View class="flex-row flex-wrap items-center gap-2">
+      <If when={!expanded()}><Action small quiet icon="plus" label="自定义地址" onPress={() => expanded.set(true)} /></If>
+      <View class="flex-1" />
+      <Action quiet label="取消" onPress={p.cancel} />
+      <Action accent label={p.invite ? "创建一次性邀请" : "保存设置"} disabled={busy()} onPress={save} />
+    </View>
+  </View>;
+}
+
 export function Pairing() {
   const info = signal<Circle | null>(null);
   const mode = signal("list");
@@ -108,9 +211,6 @@ export function Pairing() {
   let sample = Date.now();
   const link = signal("");
   const preview = signal<Invitation | null>(null);
-  const manual = signal("");
-  const picked = signal<string[]>([]);
-  const name = signal("");
   const expanded = signal("");
   const confirm = signal("");
   const now = signal(Math.floor(Date.now() / 1000));
@@ -173,9 +273,6 @@ export function Pairing() {
     void run(async () => {
       const fresh = await localCall<Circle>("circle_addresses");
       info.set(fresh);
-      manual.set(fresh.manual.join(", "));
-      picked.set(fresh.automatic ? fresh.candidates : []);
-      name.set(local()?.name ?? "");
       mode.set(next);
     });
   }
@@ -185,11 +282,6 @@ export function Pairing() {
     const value = link();
     const result = await localCall<Invitation>("circle_prepare", { link: value });
     if (link() === value) preview.set(result);
-  });
-  const detect = () => void run(async () => {
-    const { ip } = await localCall<{ip: string}>("circle_public_ip");
-    const addr = (ip.includes(":") ? "[" + ip + "]" : ip) + ":" + info()!.port;
-    manual.set([...new Set([...addresses(manual()), addr])].join(", "));
   });
   const details = (d: Device) => d.online ? d.via ? "经 " + findName(d.via) + " 中转" : "直连"
     : d.stats?.last_seen ? "上次在线 " + time(d.stats.last_seen) : "离线";
@@ -237,26 +329,7 @@ export function Pairing() {
         </View>
       </If>
       <If when={["invite", "settings"].includes(mode()) && !s().pending}>
-        <View class="gap-3 rounded-[10px] border p-4" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
-          <If when={mode() === "settings"}><Field label="设备名称" value={name()} set={name.set} max={32} /></If>
-          <Title text={mode() === "invite" ? "选择邀请中包含的地址" : "连接地址"} />
-          <View class="flex-row flex-wrap gap-2">
-            <Each of={s().candidates}>{addr => <Action small label={addr()} selected={picked().includes(addr())}
-              onPress={() => picked.set(toggle(picked(), addr()))} />}</Each>
-          </View>
-          <Field label={"自定义地址和端口，多个用逗号分隔 · 本机端口 " + s().port} value={manual()} set={manual.set} />
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Action small label="检测公网 IP" disabled={busy()} onPress={detect} />
-            <Note text="点击后向 ipify 查询" />
-            <View class="flex-1" />
-            <Action quiet label="取消" onPress={() => mode.set("list")} />
-            <Action accent label={mode() === "invite" ? "创建一次性邀请" : "保存设置"} disabled={busy()} onPress={() => {
-              if (mode() === "invite") perform("circle_invite", { addresses: [...new Set([...picked(), ...addresses(manual())])] });
-              else perform("circle_settings", { name: name(), automatic: picked().length === s().candidates.length,
-                addresses: [...addresses(manual()), ...(picked().length === s().candidates.length ? [] : picked())] });
-            }} />
-          </View>
-        </View>
+        <AddressPicker initial={s()} invite={mode() === "invite"} cancel={() => mode.set("list")} perform={perform} />
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <Title text={s().joined ? "我的设备圈" : "本机"} />

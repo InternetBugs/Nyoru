@@ -192,7 +192,6 @@ fn safe_error(e: anyhow::Error) -> Value {
         "CIRCLE_CONFLICT" => "两端成员变更冲突，已暂停交换数据。",
         "LAST_ADMIN" => "请先设置另一台管理设备。",
         "NO_ADDRESS" => "请选择可达的地址或填写域名和端口。",
-        "IP_LOOKUP_FAILED" => "公网地址检测失败，可手动输入地址。",
         "PEER_CONFLICT" => "对端已有不同的数据，请核对后手动处理",
         "NOT_CLAIMED" => "请先领取任务",
         "PEER_UNREACHABLE" => "暂时无法联系对方设备，请检查设备状态和连接地址。",

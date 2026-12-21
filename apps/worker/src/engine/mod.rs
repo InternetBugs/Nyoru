@@ -1039,7 +1039,7 @@ fn effect(op: &str) -> bool {
             | "heartbeat"
             | "operation"
             | "peer_info"
-            | "device_status" | "circle_info" | "circle_prepare" | "circle_public_ip"
+            | "device_status" | "circle_info" | "circle_prepare"
             | "circle_bin" | "circle_preferences_get" | "circle_rules"
             | "file_list"
             | "file_read"

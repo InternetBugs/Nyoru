@@ -4,7 +4,7 @@ import type { RpcArgs } from "./src/model";
 
 const local = { id: "a", name: "Desk", system: "windows", local: true, online: true, addresses: [] };
 const remote = { id: "b", name: "VPS", system: "linux", local: false, online: true, addresses: ["127.0.0.1:44221"] };
-const base = { id: "a", mode: "online", devices: [local], removed: {}, manual: [], automatic: true, candidates: ["127.0.0.1:44221"] };
+const base = { id: "a", mode: "online", port: 44221, devices: [local], removed: {}, manual: [], automatic: true, candidates: ["127.0.0.1:44221"] };
 const link = "nyoru://pair/mockticket";
 
 test("a system invitation opens the device card and waits before making any connection", async () => {
@@ -54,7 +54,66 @@ test("creates an invitation from the selected addresses and allows cancellation"
   expect(requests.find(r => r.op === "circle_invite")?.addresses).toEqual(remote.addresses);
   await app.press("取消邀请");
   await app.waitFor("text:生成邀请");
-  expect(requests.some(r => r.op === "circle_public_ip")).toBe(false);
+  expect(app.count("text:检测公网 IP")).toBe(0);
+});
+
+test("probes both regions, merges duplicate IPs and includes only selected TCP endpoints", async () => {
+  const probes: string[] = [];
+  const { app, requests } = await fixture([], op => {
+    if (op === "circle_info" || op === "circle_addresses") return { ok: true, data: base };
+  }, { stunIp: async region => {
+    probes.push(region);
+    return "203.0.113.8";
+  } });
+  await app.press("id:devices");
+  await app.waitFor("text:生成邀请");
+  expect(probes).toEqual([]);
+  await app.press("生成邀请");
+  await app.waitFor("text:国内 / 海外");
+  expect(probes.sort()).toEqual(["domestic", "overseas"]);
+  expect(app.count("text:203.0.113.8:44221")).toBe(1);
+  await app.press("127.0.0.1:44221");
+  await app.press("203.0.113.8:44221");
+  await app.press("创建一次性邀请");
+  expect(requests.find(r => r.op === "circle_invite")?.addresses).toEqual(["203.0.113.8:44221"]);
+});
+
+test("keeps the domestic result if overseas fails and drops stale IPs on refresh", async () => {
+  let domestic = "203.0.113.9";
+  const { app, requests } = await fixture([], op => {
+    if (op === "circle_info" || op === "circle_addresses") return { ok: true, data: base };
+  }, { stunIp: async region => region === "domestic" ? domestic : "" });
+  await app.press("id:devices");
+  await app.press("生成邀请");
+  await app.waitFor("text:203.0.113.9:44221");
+  await app.press("203.0.113.9:44221");
+  await app.waitFor("text:重新探测");
+  domestic = "198.51.100.7";
+  await app.press("重新探测");
+  await app.waitFor("text:198.51.100.7:44221");
+  await app.press("创建一次性邀请");
+  expect(requests.find(r => r.op === "circle_invite")?.addresses).toEqual(base.candidates);
+});
+
+test("keeps automatic interfaces and saves the selected IPv6 STUN endpoint and a custom port", async () => {
+  const dual = { ...base, candidates: [...base.candidates, "[2001:db8::1]:44221"] };
+  const { app, requests } = await fixture([], op => {
+    if (op === "circle_info" || op === "circle_addresses") return { ok: true, data: dual };
+  }, { stunIp: async (region, ipv6) => {
+    if (region === "domestic") throw new Error("unavailable");
+    return ipv6 ? "2001:db8::2" : "198.51.100.3";
+  } });
+  await app.press("id:devices");
+  await app.press("id:details-a");
+  await app.press("本机设置");
+  await app.waitFor("text:[2001:db8::2]:44221");
+  await app.press("[2001:db8::2]:44221");
+  await app.press("自定义地址");
+  await app.type("id:circle-custom", "vpn.example.org:443");
+  await app.press("保存设置");
+  expect(requests.find(r => r.op === "circle_settings")).toMatchObject({
+    automatic: true, addresses: ["[2001:db8::2]:44221", "vpn.example.org:443"],
+  });
 });
 
 test("uses a bound remote shell and restores the local tabs on return", async () => {
