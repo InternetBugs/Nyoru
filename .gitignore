@@ -1,5 +1,7 @@
 /target/
 apps/target/
+/apps/desktop/target/
+/apps/desktop/gen/schemas/
 **/node_modules/
 **/dist/
 /.nyoru*/
