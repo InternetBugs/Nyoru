@@ -3,7 +3,7 @@ import { call, client, currentRoute, describeError, localCall, peerRpc, setRoute
 import { hostReady, type HostSummary, type Identity, type SessionSummary, type Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
-import { loadSettings } from "./settings";
+import { loadSettings, refreshPreferences, setPreference } from "./settings";
 import { parseTarget, type SshTarget } from "./ssh-target";
 
 export const identity = signal<Identity | null>(null);
@@ -197,6 +197,7 @@ async function loadList() {
   workspace.set({ hosts, sessions: fresh });
   if (tabs().some(id => !session(id))) layout(tabs(), panes(), selected());
   online.set(true);
+  if (!peer() && identity()?.local && !identity()?.demo && storageKey) void refreshPreferences().catch(report);
   if (!peer() && identity()?.local) void pollInbox(fresh, identity()!).catch(cause => { if (!peer()) report(cause); });
 }
 
@@ -227,7 +228,10 @@ export async function bootstrap() {
     if (preferred) {
       try { preferredExecutors.set(JSON.parse(preferred)); } catch { preferredExecutors.set({}); }
     }
-    if (identity()?.local) await loadSettings(home);
+    if (identity()?.local) {
+      await loadSettings(home);
+      if (!identity()?.demo) await refreshPreferences().catch(report);
+    }
     await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);
     if (saved && !tabs().length) {
@@ -314,6 +318,7 @@ export async function openTerminal(op: "open" | "branch" | "quick_open" | "auth_
   const next = res as SessionSummary;
   revision++;
   updateSession(next);
+  if (next.host_id && !identity()?.demo) void setPreference("recent." + next.host_id, Date.now()).catch(report);
   dismiss();
   selectSession(next.session_id);
 }

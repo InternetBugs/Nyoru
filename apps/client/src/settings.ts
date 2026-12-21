@@ -1,3 +1,4 @@
+import { localCall } from "./client";
 import { Storage, batch, signal } from "nsh";
 import { themeChoice, type ThemeChoice } from "./theme";
 
@@ -15,7 +16,53 @@ export const collabMode = signal(false);
 export const splitRatio = signal(0.5);
 export const autoReconnect = signal(false);
 
+export const syncAppearance = signal(false);
+export const syncLayout = signal(false);
+const preferences = signal<Record<string, unknown>>({});
+export const favorite = (id: string) => preferences()["favorite." + id] === true;
+export const recent = (id: string) => Number(preferences()["recent." + id]) || 0;
+
 let key = "";
+let change = 0;
+export async function setPreference(id: string, value: unknown) {
+  const ticket = ++change;
+  const result = await localCall<Record<string, unknown>>("circle_preferences", { id, value });
+  if (ticket === change) preferences.set(result);
+}
+
+function appearance() {
+  return { font: fontFamily(), size: fontSize(), theme: themeChoice() };
+}
+function layout() {
+  return { sidebarWidth: sidebarWidth(), splitRatio: splitRatio() };
+}
+export async function syncOptions(kind: "appearance" | "layout", enabled: boolean) {
+  const setting = kind === "appearance" ? syncAppearance : syncLayout;
+  if (enabled && !preferences()[kind]) await setPreference(kind, kind === "appearance" ? appearance() : layout());
+  setting.set(enabled);
+  if (enabled) await refreshPreferences();
+  if (key) await Storage.setItem(key, JSON.stringify(currentPayload()));
+}
+
+export async function refreshPreferences() {
+  const ticket = change;
+  const prefs = await localCall<Record<string, unknown>>("circle_preferences_get");
+  if (ticket !== change) return;
+  preferences.set(prefs);
+  batch(() => {
+    if (syncAppearance() && prefs.appearance) {
+      const a = prefs.appearance as ReturnType<typeof appearance>;
+      if (validSize(a.size)) fontSize.set(a.size);
+      if (typeof a.font === "string" && a.font.trim() && a.font.length <= 96) fontFamily.set(a.font);
+      if (validTheme(a.theme)) themeChoice.set(a.theme);
+    }
+    if (syncLayout() && prefs.layout) {
+      const l = prefs.layout as ReturnType<typeof layout>;
+      if (typeof l.sidebarWidth === "number") sidebarWidth.set(clampSidebarWidth(l.sidebarWidth));
+      if (typeof l.splitRatio === "number") splitRatio.set(clampSplitRatio(l.splitRatio));
+    }
+  });
+}
 const validSize = (n: number) => Number.isInteger(n) && n >= 10 && n <= 26;
 const validTheme = (v: unknown): v is ThemeChoice =>
   v === "night-cat" || v === "pro-dark" || v === "light" || v === "system";
@@ -34,6 +81,7 @@ function currentPayload() {
     collabMode: collabMode(),
     splitRatio: splitRatio(),
     autoReconnect: autoReconnect(),
+    syncAppearance: syncAppearance(), syncLayout: syncLayout(),
   };
 }
 
@@ -47,6 +95,8 @@ export async function loadSettings(home: string) {
       if (validSize(data?.size)) fontSize.set(data.size);
       if (typeof data?.font === "string" && data.font.trim() && data.font.length <= 96) fontFamily.set(data.font);
       trayEnabled.set(data?.tray === true);
+      syncAppearance.set(data?.syncAppearance === true);
+      syncLayout.set(data?.syncLayout === true);
       if (validTheme(data?.theme)) themeChoice.set(data.theme);
       if (typeof data?.sidebarWidth === "number") sidebarWidth.set(clampSidebarWidth(data.sidebarWidth));
       if (typeof data?.collabMode === "boolean") collabMode.set(data.collabMode);
@@ -67,16 +117,19 @@ export async function saveSettings(font: string, size: number, tray: boolean, th
     trayEnabled.set(tray);
     themeChoice.set(theme);
   });
+  if (syncAppearance()) await setPreference("appearance", appearance());
 }
 
 export function setThemeChoice(next: ThemeChoice) {
   themeChoice.set(next);
+  if (syncAppearance()) void setPreference("appearance", appearance()).catch(() => {});
   if (key) void Storage.setItem(key, JSON.stringify({ ...currentPayload(), theme: next })).catch(() => {});
 }
 
 export function saveSidebarWidth(width: number) {
   const clamped = clampSidebarWidth(width);
   sidebarWidth.set(clamped);
+  if (syncLayout()) void setPreference("layout", layout()).catch(() => {});
   if (key) void Storage.setItem(key, JSON.stringify({ ...currentPayload(), sidebarWidth: clamped })).catch(() => {});
 }
 
@@ -88,6 +141,7 @@ export function saveCollabMode(enabled: boolean) {
 export function saveSplitRatio(ratio: number) {
   const clamped = clampSplitRatio(ratio);
   splitRatio.set(clamped);
+  if (syncLayout()) void setPreference("layout", layout()).catch(() => {});
   if (key) void Storage.setItem(key, JSON.stringify({ ...currentPayload(), splitRatio: clamped })).catch(() => {});
 }
 

@@ -20,7 +20,7 @@ import { controllerLabel, hostReady, hostTarget, sessionLabel, type HostSummary,
 import { TerminalPane, terminalTools } from "./terminal";
 import { Preferences, setupTray } from "./preferences";
 import {
-  clampSidebarWidth, clampSplitRatio, collabMode, fontSize, saveCollabMode, saveSidebarWidth, saveSplitRatio, setThemeChoice, sidebarWidth, splitRatio,
+  favorite, recent, setPreference, clampSidebarWidth, clampSplitRatio, collabMode, fontSize, saveCollabMode, saveSidebarWidth, saveSplitRatio, setThemeChoice, sidebarWidth, splitRatio,
 } from "./settings";
 import { nextThemeChoice, theme, themeChoice, themeLabel } from "./theme";
 import { animateLayout, springEnter, springTransition, springs } from "./motion";
@@ -31,7 +31,7 @@ import {
   panelHost, peer, refresh, report, run, selectSession, selected, session, sessionTitles, showPanel, sidebar, split, streams, switchDevice, tabs, viewingHome, workspace,
 } from "./session-state";
 
-type LibraryFilter = "all" | "active" | "handoff";
+type LibraryFilter = "favorite" | "recent" | "all" | "active" | "handoff";
 type LibraryView = "grid" | "list";
 const libraryFilter = signal<LibraryFilter>("all");
 const libraryGroup = signal("");
@@ -74,6 +74,8 @@ const hostFilters = computed(() => {
   const { active, handoff } = liveHosts();
   return [
     { id: "all", label: "全部", icon: "host", count: hosts.length },
+    { id: "favorite", label: "收藏", icon: "star", count: hosts.filter(h => favorite(h.id)).length },
+    { id: "recent", label: "最近连接", icon: "activity", count: hosts.filter(h => recent(h.id)).length },
     { id: "active", label: "活跃", icon: "active", count: hosts.filter(h => active.has(h.id)).length },
     { id: "handoff", label: "待接手", icon: "handoff", count: hosts.filter(h => handoff.has(h.id)).length },
   ] satisfies { id: LibraryFilter; label: string; icon: IconName; count: number }[];
@@ -804,6 +806,8 @@ function HostContextMenu(p: { host: HostSummary; children: any }) {
       <Action small quiet label="连接" onPress={() => runItem(() => { viewingHome.set(false); openHost(p.host); })} />
       <Action small quiet label="新建独立连接" onPress={() => runItem(() => { viewingHome.set(false); openHost(p.host, true); })} />
       <If when={!peer()}>
+        <If when={!identity()?.demo}><Action small quiet icon="star" label={favorite(p.host.id) ? "取消收藏" : "收藏主机"}
+          onPress={() => runItem(() => void run(() => setPreference("favorite." + p.host.id, !favorite(p.host.id))))} /></If>
         <Action small quiet label="编辑 / 管理主机" onPress={() => runItem(() => showPanel("host", p.host.id))} />
         <If when={!identity()?.demo}><Action small quiet label="选择执行设备" onPress={() => runItem(() => showPanel("executor", p.host.id))} /></If>
         <If when={hostReady(p.host)}>
@@ -917,11 +921,14 @@ function HostLibrary() {
     const q = search().trim().toLowerCase();
     const { active: live, handoff } = liveHosts();
     return workspace().hosts.filter(host => {
+      if (libraryFilter() === "favorite" && !favorite(host.id)) return false;
+      if (libraryFilter() === "recent" && !recent(host.id)) return false;
       if (libraryFilter() === "active" && !live.has(host.id)) return false;
       if (libraryFilter() === "handoff" && !handoff.has(host.id)) return false;
       if (libraryGroup() && host.group?.trim() !== libraryGroup()) return false;
       return !q || matchesHost(host, q);
     }).sort((a, b) => {
+      if (libraryFilter() === "recent") return recent(b.id) - recent(a.id);
       const aLive = live.has(a.id);
       const bLive = live.has(b.id);
       if (aLive !== bLive) return aLive ? -1 : 1;
@@ -939,6 +946,8 @@ function HostLibrary() {
   };
   const emptyMessage = () => {
     if (search().trim()) return "没有匹配的主机";
+    if (libraryFilter() === "favorite") return "右键点击主机即可收藏";
+    if (libraryFilter() === "recent") return "暂无连接记录";
     if (libraryFilter() === "active") return "暂无活跃主机";
     if (libraryFilter() === "handoff") return "暂无待接手的主机";
     if (libraryGroup()) return "这个分组暂无主机";

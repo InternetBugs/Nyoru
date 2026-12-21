@@ -67,24 +67,13 @@ export class Fault extends Error {
 const reads: Record<string, true> = {
   whoami: true, status: true, prepare: true, hosts: true, probe: true, observe: true, memory: true,
   events: true, agents: true, sessions: true, session: true, tasks: true, heartbeat: true, operation: true,
-  peer_info: true, web_status: true, approval_list: true, recovery_list: true, forward_list: true,
+  device_status: true, web_status: true, approval_list: true, forward_list: true,
   reverse_list: true,
   file_transfer_status: true,
   reminder_list: true,
   extension_list: true,
   recording_list: true, recording_read: true,
   backup_config_get: true,
-}
-
-export type PeerTransport = string | { relay_addr: string; relay_route: string; relay_token: string }
-export function peerClient(local:Rpc,target:PeerTransport):Rpc {
-  return async <T>(op:string,args:Record<string,unknown>={})=>{
-    const request_id=reads[op]!==undefined?undefined:crypto.randomUUID()
-    const transport=typeof target==='string'?{addr:target}:target
-    const result=await local<Reply<T>>('peer_rpc',{...transport,request:{...args,op,request_id}})
-    if(!result.ok)throw new Fault(result.code,result.message,request_id)
-    return result.data
-  }
 }
 
 // Credentials and viewer IDs stay in this window only. Only retry reads in the UI.

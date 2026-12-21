@@ -79,9 +79,13 @@ fn snapshot(w: &Workspace) -> Result<Rows> {
         ("agent", "SELECT id,body FROM circle_grants"),
         (
             "agent",
-            "SELECT id,json_object('label',label,'mode',mode,'allowed',allowed,'expires',expires,'revoked',revoked) FROM agents WHERE mode!='browser' AND id NOT LIKE 'ext-%'",
+            "SELECT id,json_object('id',id,'label',label,'mode',mode,'host_ids',json(allowed),'expires',expires,'revoked',revoked) FROM agents WHERE mode!='browser' AND id NOT LIKE 'ext-%'",
         ),
         ("preference", "SELECT id,body FROM circle_preferences"),
+        (
+            "reminder",
+            "SELECT id,json_object('host',host_id,'title',title,'note',note,'due',due,'created',created) FROM reminders",
+        ),
         ("forward", "SELECT id,body FROM circle_forwards"),
         (
             "forward",
@@ -101,6 +105,12 @@ fn snapshot(w: &Workspace) -> Result<Rows> {
         for value in values {
             let (id, raw) = value?;
             let mut row: Value = serde_json::from_str(&raw)?;
+            let id = if kind == "agent" && row.get("device").is_none() {
+                row["device"] = json!(w.device.id);
+                format!("{:x}", Sha256::digest(format!("{}/{}", w.device.id, id)))
+            } else {
+                id
+            };
             if kind == "forward" && row.get("device").is_none() {
                 row["device"] = json!(w.device.id);
             }
@@ -208,6 +218,7 @@ fn apply(db: &Connection, item: &str, value: &Value) -> Result<()> {
         "key" => "ssh_keys",
         "snippet" => "snippets",
         "note" => "notes",
+        "reminder" => "reminders",
         "forward" => "circle_forwards",
         "agent" => "circle_grants",
         "preference" => "circle_preferences",
@@ -292,6 +303,11 @@ fn apply(db: &Connection, item: &str, value: &Value) -> Result<()> {
                 params![id,text_field(value,"name",128)?,text_field(value,"algorithm",128)?,
                     text_field(value,"fingerprint",128)?,text_field(value,"public_key",65536)?,key_bytes(value)?])?;
         }
+        "reminder" => {
+            db.execute("INSERT INTO reminders(id,host_id,title,note,due,created) VALUES(?1,?2,?3,?4,?5,?6)
+                ON CONFLICT(id) DO UPDATE SET title=excluded.title,note=excluded.note,due=excluded.due",
+                params![id,as_id(&value["host"])?,text_field(value,"title",1024)?,value["note"].as_str(),value["due"].as_u64(),value["created"].as_u64()])?;
+        }
         "note" => {
             db.execute("INSERT INTO notes(id,host_id,body,author,confirmed,created,layer,scope) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
                 ON CONFLICT(id) DO UPDATE SET confirmed=excluded.confirmed,body=excluded.body",
@@ -305,11 +321,18 @@ fn apply(db: &Connection, item: &str, value: &Value) -> Result<()> {
                 params![id,text_field(value,"name",96)?,value["body"].as_str().filter(|s|s.len()<=65536).ok_or_else(invalid)?,value["updated_at"].as_u64()])?;
         }
         _ => {
-            if kind == "agent" && value["revoked"] == 1 {
-                db.execute(
-                    "UPDATE agents SET revoked=1 WHERE id=?1 AND mode!='browser'",
-                    [id],
-                )?;
+            if kind == "agent" {
+                let source = as_id(&value["device"])?;
+                let agent = as_id(&value["id"])?;
+                ensure!(
+                    format!("{:x}", Sha256::digest(format!("{source}/{agent}"))) == id
+                        && matches!(
+                            value["mode"].as_str(),
+                            Some("operate" | "approve" | "observe")
+                        )
+                        && value["host_ids"].is_array(),
+                    "INVALID_ARGUMENT"
+                );
             }
             db.execute(
                 &format!("INSERT OR REPLACE INTO {table} VALUES(?1,?2)"),
@@ -562,6 +585,30 @@ pub(super) fn clear_synced(w: &mut Workspace) -> Result<()> {
     w.catalog.keys.clear();
     w.sftp_pool.invalidate();
     Ok(())
+}
+
+pub(super) fn rules(circle: &Circle) -> Result<Value> {
+    let mut result = json!({"agents":[],"forwards":[]});
+    for (key, sql) in [
+        ("agents", "SELECT body FROM circle_grants"),
+        ("forwards", "SELECT body FROM circle_forwards"),
+    ] {
+        let mut query = circle.db.prepare(sql)?;
+        for row in query.query_map([], |r| r.get::<_, String>(0))? {
+            let mut rule: Value = serde_json::from_str(&row?)?;
+            let Some(device) = rule["device"]
+                .as_str()
+                .and_then(|id| circle.settings.roster.members.get(id))
+            else {
+                continue;
+            };
+            if device.id != circle.device.id {
+                rule["name"] = json!(device.name);
+                result[key].as_array_mut().unwrap().push(rule);
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn bin(db: &Connection) -> Result<Value> {

@@ -1,7 +1,6 @@
 import {useCallback, useEffect, useState} from 'react'
 import { ArrowRight, Bot, Check, Globe, KeyRound, ListChecks, Plus, Puzzle, ShieldCheck, Trash2 } from 'lucide-react'
 import {alive, describe, Fault, timeOf, who, type Activity, type Extension, type ExtensionAdd, type ExtensionList, type Host, type Memory, type Session} from './api'
-import {RecoverySection} from './Recovery'
 import {CopyText, Dialog, IconButton, Spin, eventName, useRun, type Shared} from './ui'
 
 type Issued={id:string;token:string;expires:number}
@@ -17,7 +16,7 @@ function approvalSummary(x:Pending){
   if(x.op==='file_write'){const bytes=Math.floor(field('data').length*3/4);return field('path')+(bytes?` · ≈${bytes} B`:'')}
   try{return JSON.stringify(r).slice(0,140)}catch{return ''}
 }
-const approvalTarget=(x:Pending,hosts:Host[],t:Shared['t'])=>x.host_id?hosts.find(h=>h.id===x.host_id)?.name||x.host_id:x.session_id?'#'+x.session_id.slice(0,8):t('工作区','Workspace')
+const approvalTarget=(x:Pending,hosts:Host[],t:Shared['t'])=>x.host_id?hosts.find(h=>h.id===x.host_id)?.name||x.host_id:x.session_id?'#'+x.session_id.slice(0,8):t('本机','This device')
 function approvalFault(e:unknown,t:Shared['t']){
   if(e instanceof Fault){
     if(e.code==='APPROVAL_STALE')return t('这条请求已失效：授权或目标已变化，未执行。','This request went stale: its grant or target changed. Nothing was executed.')
@@ -110,7 +109,6 @@ export function Access(p:Shared) {
             {a.mode!=='browser'&&<small>{a.host_ids.map(id=>hosts.find(h=>h.id===id)?.name||'—').join(' / ')}</small>}</div>
             {alive(a)&&(confirm===a.id?<button className="danger" disabled={busy} onClick={()=>run(async()=>{await call('revoke',{id:a.id});choose('');await refresh()})}>{t('确认撤销','Revoke')}</button>:<IconButton icon={Trash2} label={t('撤销','Revoke')} onClick={()=>choose(a.id)}/>)}</div>)}</div>
           {tab==='agents'&&me.owner&&<Extensions call={call} t={t} refresh={refresh}/>}
-          {tab==='agents'&&<RecoverySection call={call} t={t} me={me}/>}
         </>}
       </>}
       {busy&&<Spin/>}{error}

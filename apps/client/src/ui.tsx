@@ -5,7 +5,7 @@ import { springEnter, springTransition, springs } from "./motion";
 import { theme } from "./theme";
 
 export type IconName =
-  | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
+  | "star" | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
   | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
   | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
   | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock"
@@ -13,6 +13,7 @@ export type IconName =
 
 // Lucide-inspired 24x24 single-weight stroke icons.
 const iconPathData: Record<IconName, string> = {
+  star: "M12 3l2.8 5.8 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9z",
   plug: "M14 3v5 M9 3v5 M5 8h14 M6.5 8v3a5.5 5.5 0 0 0 11 0V8 M12 16.5V21",
   key: "M14 13a5.5 5.5 0 1 0-3-3L3 18v3h4v-3h3v-2z M16.5 7.5h.01",
   home: "M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v6H4.5A1.5 1.5 0 0 1 3 20z",

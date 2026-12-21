@@ -16,6 +16,8 @@ function port(value: string) {
 export function Tunnels() {
   const host = currentHost()!;
   const host_id = host.id;
+  type Rule = { host: string; name: string; kind: "local" | "reverse" | "dynamic"; listen: number; port: number; to: string };
+  const rules = signal<Rule[]>([]);
   const forward = signal<Forward[]>([]);
   const reverse = signal<Reverse[]>([]);
   const dynamic = signal<Dynamic[]>([]);
@@ -32,6 +34,8 @@ export function Tunnels() {
     try {
       dynamic.set((await localCall<{ items: Dynamic[] }>("dynamic_forward_list", { host_id })).items);
     } catch { dynamic.set([]); }
+    const synced = await localCall<{forwards?: Rule[]}>("circle_rules");
+    rules.set(synced.forwards?.filter(rule => rule.host === host_id) ?? []);
   };
   void run(load);
   const valid = () => {
@@ -61,6 +65,14 @@ export function Tunnels() {
   const hasDead = () => rows().some(r => !r.live);
   return <Panel title={"端口转发 · " + host.name}>
     <Note text="本地转发与 SOCKS5（-D）只在回环地址监听，支持多条规则与指定端口。反向转发由 SSH 服务端监听。" />
+    <Each of={rules()}>{rule => <View class="flex-row items-center gap-2">
+      <Note text={rule().name + " · " + (rule().kind === "dynamic" ? "SOCKS5" : rule().kind === "local" ? "本地" : "反向") + " · " + rule().listen} />
+      <Action small label="复制到本机设置" onPress={() => {
+        mode.set(rule().kind === "dynamic" ? "socks5" : rule().kind === "local" ? "local" : "reverse");
+        listen.set(String(rule().listen)); local.set(String(rule().listen));
+        address.set(rule().to ?? ""); target.set(String(rule().port ?? "")); remote.set(String(rule().port ?? ""));
+      }} />
+    </View>}</Each>
     <If when={hasDead() && hostReady(currentHost())}>
       <Action small label="恢复已保存的失效转发" disabled={busy()} onPress={() => void run(async () => {
         await localCall("forward_restore", { host_id });

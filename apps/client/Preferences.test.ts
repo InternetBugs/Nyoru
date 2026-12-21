@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { fixture, sample } from "./fixture";
 
-test("persists only the selected workspace font, theme, sidebar width and close behavior across restarts", async () => {
+test("persists local desktop settings with appearance and layout sync off by default", async () => {
   const { app, requests } = await fixture([sample()], undefined, { width: 840 });
   await app.press("设置");
   await app.press("晨间浅色");
@@ -12,7 +12,7 @@ test("persists only the selected workspace font, theme, sidebar width and close 
   const saved = app.storage();
   expect(JSON.parse(saved["desktop.v1.test-home"])).toEqual({
     font: "Consolas", size: 15, tray: true, theme: "light", sidebarWidth: 240,
-    collabMode: false, splitRatio: 0.5, autoReconnect: false,
+    collabMode: false, splitRatio: 0.5, autoReconnect: false, syncAppearance: false, syncLayout: false,
   });
   const restored = await fixture([], undefined, { storage: saved });
   await restored.app.press("设置");

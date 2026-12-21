@@ -469,6 +469,7 @@ impl Workspace {
                 Ok(json!({"stopping":true}))
             }
             "whoami" | "status" => Ok(self.identity(actor)),
+            "device_status" if actor.owner => Ok(self.circle.overview()),
             "hosts" => self.catalog.list(actor, req),
             "connection_log" if actor.local && actor.owner => self.connection_log(actor, req),
             "ssh_key_list" if actor.local && actor.owner => db.ssh_keys(),
@@ -1027,8 +1028,8 @@ fn effect(op: &str) -> bool {
             | "heartbeat"
             | "operation"
             | "peer_info"
-            | "circle_info" | "circle_prepare" | "circle_public_ip"
-            | "circle_bin" | "circle_preferences_get"
+            | "device_status" | "circle_info" | "circle_prepare" | "circle_public_ip"
+            | "circle_bin" | "circle_preferences_get" | "circle_rules"
             | "file_list"
             | "file_read"
             | "file_download"

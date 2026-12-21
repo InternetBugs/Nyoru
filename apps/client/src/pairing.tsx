@@ -1,7 +1,8 @@
-import { Clipboard, Text, View, cleanup, computed, signal } from "nsh";
+import { Canvas, Clipboard, Text, View, cleanup, computed, signal } from "nsh";
 import { localCall, peerRpc } from "./client";
 import { busy, panelHost, preferredExecutors, report, run, showPanel, switchDevice, useExecutor, workspace } from "./session-state";
 import { Action, Copy, Field, Icon, Note, Panel, StatusDot, Title } from "./ui";
+import { syncAppearance, syncLayout, syncOptions } from "./settings";
 import { theme } from "./theme";
 
 export type Device = {
@@ -9,11 +10,12 @@ export type Device = {
   relay: boolean; via?: string; addresses: string[];
   stats?: { last_seen: number; latency_ms: number; bytes: number; synced?: number; error?: string };
 };
+type Archived = { item: string; digest: string; name: string; reason: string; created: number; preview: string };
 type Invitation = { device: Device; expires: number; link?: string };
 type Pending = Invitation & { code: string; attempt: string; approving: boolean; first: boolean; confirmed: boolean };
 export type Circle = {
   id: string; joined: boolean; admin: boolean; devices: Device[]; manual: string[];
-  automatic: boolean; mode: string; port: number; candidates: string[];
+  auto_unlock: boolean; automatic: boolean; mode: string; port: number; candidates: string[];
   invite?: Invitation; pending?: Pending; error?: string; removed: Record<string, string>;
   recovery: string[]; required: number; approvals: Record<string, string[]>;
 };
@@ -21,6 +23,19 @@ const modes = [{ id: "online", label: "在线" }, { id: "paused", label: "暂停
 const time = (value: number) => new Date(value * 1000).toLocaleString();
 const addresses = (raw: string) => raw.split(/[\s,，]+/).filter(Boolean);
 const toggle = (list: string[], item: string) => list.includes(item) ? list.filter(v => v !== item) : [...list, item];
+
+function RouteLine(p: { online: boolean }) {
+  return <Canvas style={{ width: 78, height: 14 }} draw={ctx => {
+    ctx.fillStyle = p.online ? theme().mint : theme().textMuted;
+    if (p.online) ctx.fillRect(4, 6, 70, 2);
+    else for (let i = 4; i < 72; i += 8) ctx.fillRect(i, 6, 4, 2);
+    for (const x of [4, 74]) {
+      ctx.beginPath();
+      ctx.arc(x, 7, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }} />;
+}
 
 export function Executor() {
   const host = workspace().hosts.find(h => h.id === panelHost())!;
@@ -87,6 +102,9 @@ function Verify(p: { request: Pending; perform: (op: string, args?: Record<strin
 export function Pairing() {
   const info = signal<Circle | null>(null);
   const mode = signal("list");
+  const archived = signal<Archived[]>([]);
+  const rates = signal<Record<string, number>>({});
+  let sample = Date.now();
   const link = signal("");
   const preview = signal<Invitation | null>(null);
   const manual = signal("");
@@ -107,6 +125,16 @@ export function Pairing() {
     const fresh = await localCall<Circle>("circle_info");
     if (ticket !== revision || disposed) return;
     if (info()?.pending && !fresh.pending) { mode.set("list"); updateLink(""); }
+    const elapsed = Date.now() - sample;
+    if (elapsed > 500) {
+      const next: Record<string, number> = {};
+      for (const device of fresh.devices) {
+        const old = info()?.devices.find(d => d.id === device.id)?.stats;
+        if (old && device.stats) next[device.id] = Math.max(0, (device.stats.bytes - old.bytes) * 1000 / elapsed / 1024);
+      }
+      rates.set(next);
+      sample = Date.now();
+    }
     info.set(fresh);
   }
   void run(reload);
@@ -170,7 +198,7 @@ export function Pairing() {
         </If>
       </View>
       <If when={!!s().error && !s().pending}>
-        <Note warning text={s().error === "CIRCLE_CONFLICT" ? "成员变更冲突，已暂停交换数据。" : "上次连接未完成，请检查地址和对方的联网状态。"} />
+        <Note warning text={s().error === "KEYCHAIN_UNAVAILABLE" ? "系统密钥库暂时不可用，请检查自动解锁设置。" : s().error === "CIRCLE_CONFLICT" ? "成员变更冲突，已暂停交换数据。" : "上次连接未完成，请检查地址和对方的联网状态。"} />
       </If>
       <If when={s().pending}>{p => <Verify request={p()} perform={perform} />}</If>
       <If when={s().invite && !s().pending ? s().invite : null}>{inv =>
@@ -226,21 +254,41 @@ export function Pairing() {
         <If when={s().joined}>
           <Action small quiet icon="list" label="设备列表" selected={mode() !== "graph"} onPress={() => mode.set("list")} />
           <Action small quiet icon="devices" label="网络拓扑" selected={mode() === "graph"} onPress={() => mode.set("graph")} />
+          <Action small quiet icon="activity" label="回收站与冲突" selected={mode() === "bin"} onPress={() => void run(async () => {
+            archived.set(await localCall<Archived[]>("circle_bin"));
+            confirm.set("");
+            mode.set("bin");
+          })} />
           <Action small quiet icon="shield" label="联合恢复" onPress={() => showPanel("recovery")} />
         </If>
       </View>
+      <If when={mode() === "bin"}>
+        <Note text={archived().length ? "删除的资料保留 30 天。选定冲突版本后，其他设备会同步你的选择。" : "暂无已删除的资料或冲突"} />
+        <Each of={archived()} key={entry => entry.item + entry.digest}>{entry => <View class="gap-2 border-b pb-3" style={{ borderColor: theme().borderSubtle }}>
+          <View class="flex-row flex-wrap items-center gap-3">
+            <Title text={entry().name} />
+            <Note text={(entry().reason === "deleted" ? "已删除" : entry().reason === "fingerprint" ? "指纹不同，请在主机详情核对" : "版本冲突") + " · " + time(entry().created)} />
+            <View class="flex-1" />
+            <If when={entry().reason !== "fingerprint"}>
+              <Action small label={confirm() === entry().item + entry().digest ? "确认使用此版本" : entry().reason === "deleted" ? "恢复" : "使用此版本"}
+                onPress={() => approve(entry().item + entry().digest, "circle_restore", {item: entry().item, digest: entry().digest})} />
+            </If>
+          </View>
+          <If when={!!entry().preview}><View selectable><Note text={entry().preview} /></View></If>
+        </View>}</Each>
+      </If>
       <If when={mode() === "graph"}>
         <Each of={s().devices.filter(d => !d.local)} key={d => d.id}>{d =>
           <View class="flex-row flex-wrap items-center gap-3 rounded-[8px] px-4 py-3" style={{ backgroundColor: theme().bgShell }}>
             <Title text={local()!.name} />
-            <Text style={{ color: d().online ? theme().mint : theme().textMuted }}>{d().online ? "───" : "···"}</Text>
-            <If when={d().via}>{via => <Title text={findName(via()) + "  ───"} />}</If>
+            <RouteLine online={d().online} />
+            <If when={d().via}>{via => <><Title text={findName(via())} /><RouteLine online={d().online} /></>}</If>
             <Title text={d().name} />
-            <Note text={d().online ? (d().stats?.latency_ms ?? 0) + " ms" : "离线"} />
+            <Note text={d().online ? (d().stats?.latency_ms ?? 0) + " ms · 接收 " + (rates()[d().id] ?? 0).toFixed(1) + " KiB/s" : "离线"} />
           </View>}
         </Each>
       </If>
-      <If when={mode() !== "graph"}>
+      <If when={mode() !== "graph" && mode() !== "bin"}>
         <View class="overflow-hidden rounded-[10px] border" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
           <Each of={s().devices} key={d => d.id}>{d => <View class="gap-3 border-b p-4" style={{ borderColor: theme().borderSubtle }}>
             <View class="flex-row flex-wrap items-center gap-3">
@@ -254,6 +302,7 @@ export function Pairing() {
               <Action quiet small icon="more" label="" hint={d().name + " 详情"} id={"details-" + d().id}
                 onPress={() => { confirm.set(""); expanded.set(expanded() === d().id ? "" : d().id); }} />
             </View>
+            <If when={!!d().stats?.error}><Note warning text={"同步暂停 · " + d().stats?.error} /></If>
             <If when={expanded() === d().id}>
               <View selectable class="gap-1">
                 <Note text={d().addresses.join("   ") || "尚未公布地址"} />
@@ -264,6 +313,10 @@ export function Pairing() {
               </View>
               <View class="flex-row flex-wrap gap-2">
                 <If when={d().local}>
+                  <Action small selected={s().auto_unlock} label={s().auto_unlock ? "关闭重启后自动解锁" : "启用重启后自动解锁"}
+                    onPress={() => perform("circle_unlock", {enabled: !s().auto_unlock})} />
+                  <Action small selected={syncAppearance()} label="同步主题和字体" onPress={() => void run(() => syncOptions("appearance", !syncAppearance()))} />
+                  <Action small selected={syncLayout()} label="同步侧栏和分屏比例" onPress={() => void run(() => syncOptions("layout", !syncLayout()))} />
                   <Action small label="本机设置" onPress={() => configure("settings")} />
                   <Action small selected={d().relay} label="允许圈内中转" onPress={() => perform("circle_settings", { relay: !d().relay })} />
                   <If when={s().joined}><Action small danger label={confirm() === "leave" ? "确认退出并保留本地数据" : "退出设备圈"}

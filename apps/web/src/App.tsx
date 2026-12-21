@@ -1,6 +1,6 @@
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type CSSProperties,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react'
 import {ArrowRightLeft,Bell,BookOpen,ChevronRight,CircleHelp,ClipboardList,Columns2,Ellipsis,Eye,FileDown,FolderOpen,Gauge,Globe,History,Home,KeyRound,Languages,Link2,Lock,LogOut,Maximize2,Minimize2,Monitor,PanelLeft,PanelRight,Plus,Power,RotateCcw,Search,Server,Settings2,ShieldCheck,SquareTerminal,Unplug,Users,X} from 'lucide-react'
-import {connect,describe,Fault,native,peerClient,timeOf,who,type Agent,type Frame,type Host,type Identity,type PeerTransport,type Reminder,type Rpc,type Session,type Text} from './api'
+import {connect,describe,Fault,native,timeOf,who,type Agent,type Frame,type Host,type Identity,type Reminder,type Rpc,type Session,type Text} from './api'
 import {Access,History as HistoryDialog,Notes,Share} from './Access'
 import {askNotifyPermission,loadNotifyPrefs,saveNotifyPrefs,sendNotify,type NotifyPrefs} from './notify'
 import {Files} from './Files'
@@ -15,7 +15,7 @@ import {Snippets} from './Snippets'
 import {GroupField,ForwardField,ReminderField,BackupField,accountLabel,preference,save,readLayout,sessionTarget,sessionLabel,WindowControls} from './HostFields'
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
 type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'|'tools'
-type Route={call:Rpc;me:Identity;peer?:string}
+type Route={call:Rpc;me:Identity}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
 const lang=(zh:string)=> (a:string,b:string)=>zh==='zh'?a:b
@@ -23,7 +23,7 @@ const lang=(zh:string)=> (a:string,b:string)=>zh==='zh'?a:b
 export default function App(){
   const [language,languageTo]=useState(()=>preference('language',navigator.language.toLowerCase().startsWith('zh')?'zh':'en'))
   const [pro,setPro]=useState(()=>preference('theme','cat')==='pro')
-  const [local,setLocal]=useState<Route>(),[remote,setRemote]=useState<Route>()
+  const [local,setLocal]=useState<Route>()
   const [stopped,stop]=useState(false),[busy,loading]=useState(false),[failure,fail]=useState<unknown>()
   const [net,up]=useState(()=>navigator.onLine)
   const submitted=useRef(false)
@@ -49,20 +49,13 @@ export default function App(){
   },[])
   useEffect(()=>{if(native)void login()},[login])
   useEffect(()=>{document.documentElement.lang=language==='zh'?'zh-CN':'en'},[language])
-  function leave(){if(remote)setRemote(undefined);else setLocal(undefined)}
-  const route=remote??local
-  const peer=async(target:PeerTransport)=>{
-    if(!local?.me.local)return
-    const call=peerClient(local.call,target)
-    const me=await call<Identity>('whoami')
-    if(me.owner||me.local)throw new Error(t('对端身份必须是受限实例','Expected a restricted identity'))
-    setRemote({call,me,peer:typeof target==='string'?target:target.relay_addr})
-  }
+  function leave(){setLocal(undefined)}
+  const route=local
   const banner=!net&&<div className="banner" role="status"><Unplug size={15}/>{t('网络已离线，页面为缓存副本，操作暂不可用。','You are offline. This is a cached copy; actions are unavailable.')}</div>
   if(!route)return <>{banner}<main className="entry" data-tauri-drag-region={native?'':undefined}>
     {native&&<div className="entry-tools"><WindowControls t={t}/></div>}
     <section><div className="brand"><img src="./icon.png" alt=""/>Nyoru</div>
-    <h1>{stopped?t('后台已退出','Worker stopped'):native?t('连接本机工作区','Connecting locally'):t('打开工作区','Open workspace')}</h1>
+    <h1>{stopped?t('后台已退出','Worker stopped'):native?t('连接本机','Connecting locally'):t('登录 Nyoru','Sign in to Nyoru')}</h1>
     {(!native)&&<p>{t('在桌面端的「访问与授权」中打开 Web 入口，再粘贴短期令牌。','Enable Web in desktop Access and paste a short-lived browser token.')}</p>}
     <form onSubmit={e=>{e.preventDefault();void login(String(new FormData(e.currentTarget).get('token')||'').trim())}}>
       {!native&&<label>{t('访问令牌','Access token')}<input name="token" type="password" required autoFocus autoComplete="off" maxLength={512} placeholder={t('仅保存在当前标签页内存中','Held only in this tab’s memory')}/></label>}
@@ -71,10 +64,10 @@ export default function App(){
     </form>
     <button className="link" onClick={changeLang}><Languages/>{language==='zh'?'English':'简体中文'}</button></section>
   </main></>
-  return <>{banner}<Workspace key={route.me.id+'|'+route.peer} {...route} t={t} en={language==='en'} pro={pro} theme={theme} changeLang={changeLang} leave={leave} onPeer={peer} stopped={()=>{leave();stop(true)}}/></>
+  return <>{banner}<Workspace key={route.me.id} {...route} t={t} en={language==='en'} pro={pro} theme={theme} changeLang={changeLang} leave={leave} stopped={()=>{leave();stop(true)}}/></>
 }
 
-function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}:Route&{t:Text;pro:boolean;theme:()=>void;en:boolean;changeLang:()=>void;leave:()=>void;onPeer:(target:PeerTransport)=>Promise<void>;stopped:()=>void}){
+function Workspace({call,me,t,pro,theme,en,changeLang,leave,stopped}:Route&{t:Text;pro:boolean;theme:()=>void;en:boolean;changeLang:()=>void;leave:()=>void;stopped:()=>void}){
   const [data,replace]=useState<Snapshot>(empty), [active,activate]=useState(''), [tabs,openTabs]=useState<string[]>([])
   const [ready,setReady]=useState(false),[offline,disconnected]=useState(false),[fault,report]=useState<unknown>()
   const [side,sidebar]=useState(()=>!matchMedia('(max-width:780px)').matches)
@@ -409,16 +402,15 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
     {!focus&&<header className="bar" data-tauri-drag-region={native?'deep':undefined}>
       <button className="brand" onClick={()=>pick()}><img src="./icon.png" alt=""/>Nyoru</button>
       <IconButton icon={PanelLeft} aria-expanded={side} label={t('切换侧栏','Toggle sidebar')} onClick={toggleSide}/>
-      <span className="device-name">{peer?<Link2/>:native?<Monitor/>:<Globe/>}{peer||(native?t('本机工作区','Local workspace'):t('网页工作区','Web workspace'))}</span>
+      <span className="device-name">{native?<Monitor/>:<Globe/>}{native?t('本机','This device'):t('网页终端','Web terminal')}</span>
       <div className="spacer"/>
-      {peer&&<button className="quiet" onClick={leave}>{t('返回本机','Back to local')}</button>}
       <IconButton icon={CircleHelp} label={t('帮助','Help')} onClick={()=>openPanel('help')}/>
       <IconButton icon={Settings2} label={t('设置','Settings')} onClick={()=>openPanel('settings')}/>
       {native&&<WindowControls t={t}/>}
     </header>}
     <div className="panes">
       {!focus&&side&&<><button className="scrim" aria-hidden="true" tabIndex={-1} onClick={toggleSide}/><aside className="rail">
-        <div className="drawer-heading"><b>{t('工作区','Workspace')}</b><IconButton icon={X} label={t('收起侧栏','Hide sidebar')} onClick={toggleSide}/></div>
+        <div className="drawer-heading"><b>{t('导航','Navigation')}</b><IconButton icon={X} label={t('收起侧栏','Hide sidebar')} onClick={toggleSide}/></div>
         <label className="filter"><Search/><input placeholder={t('查找主机或会话','Find host or session')} ref={input} value={query} onChange={e=>filter(e.target.value)}/>{query?<IconButton icon={X} label={t('清空','Clear')} onClick={()=>filter('')}/>:<kbd>Ctrl K</kbd>}</label>
         <button className="nav" onClick={()=>openPanel('tools',host)}><Ellipsis/>{t('工具','Tools')}<small>{pendingCount>0?pendingCount:''}</small></button>
         <section className="tree">
@@ -427,7 +419,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
             <SquareTerminal/><span>{x.name}<small>{x.session_id.slice(0,6)} · {x.status==='live'?who(x.controller,t,me.id):t('已结束','Ended')}</small></span><i className={'led '+(x.status==='live'?'good':'')}/>
           </button>)}
           {!treeSessions.length&&<p>{query?t('没有匹配项','No matches'):t('连接后会话会显示在这里','Sessions appear after connecting.')}</p>}
-          <><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>} {!normal&&<IconButton disabled label={t('导入需要在登录的本机工作区进行','Import requires a signed-in local workspace')} icon={FileDown}/>}</h3>
+          <><h3>{t('主机','Hosts')}<small>{hosts.length}</small>{normal&&<IconButton label={t('添加主机','Add host')} icon={Plus} onClick={()=>openPanel('host')}/>}{normal&&<IconButton label={t('从配置导入主机','Import hosts from config')} icon={FileDown} onClick={()=>openPanel('import')}/>} {!normal&&<IconButton disabled label={t('请在本机桌面端导入','Import in the desktop app')} icon={FileDown}/>}</h3>
           {treeHosts.map(h=><div key={h.id} className="host-row"><button className="nav tree-entry" title={h.name} onClick={()=>{const match=sessions.find(x=>x.host_id===h.id&&x.status==='live');if(match)pick(match);else if(canOpen)void openHost(h);else openPanel('options',h)}}>
             {h.unlocked?<Server/>:<Lock/>}<span>{h.name}<small>{(h.jump?.length?h.jump.map(j=>hosts.find(x=>x.id===j)?.name||j.slice(0,8)).reverse().join('→')+'→':'')+(h.host?h.username+'@'+h.host:h.tags||h.id.slice(0,8))}</small></span></button><IconButton icon={Ellipsis} label={t('主机详情','Host details')+' '+h.name} onClick={()=>openPanel('options',h)}/></div>)}
           {!treeHosts.length&&(normal&&!query?<button className="nav add-small" onClick={()=>openPanel('host')}><Plus/>{t('添加第一台主机','Add a host')}</button>:<p>{t('没有匹配的主机','No matching hosts')}</p>)}</>
@@ -435,9 +427,9 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         <div className="rail-bottom">
           {inbox.length>0&&<button className="nav" onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small className="amber">{inbox.length}</small></button>}
           {me.local&&<button className="nav" onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}{pendingCount>0&&<small className="amber">{pendingCount}</small>}</button>}
-          {normal&&<button className="nav" onClick={()=>openPanel('pair')}><Link2/>{t('设备配对','Pair devices')}</button>}
+          {me.owner&&<button className="nav" onClick={()=>openPanel('pair')}><Link2/>{t('设备','Devices')}</button>}
           {me.local&&<button className="nav" onClick={()=>openPanel('history')}><History/>{t('操作记录','Activity')}</button>}
-          {!me.local&&<button className="nav" onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}
+          {!me.local&&<button className="nav" onClick={leave}><LogOut/>{t('退出登录','Sign out')}</button>}
         </div>
       </aside><div className="rail-resize" role="separator" aria-orientation="vertical" tabIndex={0} aria-label={t('拖拽或用方向键调整侧栏宽度','Drag or use arrow keys to resize the sidebar')} onPointerDown={startRail} onPointerMove={moveRail} onPointerUp={endRail} onKeyDown={keyRail}/></>}
       <section className="studio">
@@ -452,8 +444,8 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         </nav>}
         {focus&&<div className="focus-tools"><IconButton className="exit-focus" icon={Minimize2} label={t('退出专注','Exit focus')} onClick={()=>zoom(false)}/>{native&&<WindowControls t={t}/>}</div>}
         {fault!=null&&<div role="alert" className="flash"><p>{describe(fault,t)}</p><IconButton icon={X} label={t('关闭提示','Dismiss')} onClick={()=>report(undefined)}/></div>}
-        {!ready?<div className="waiting"><Spin/>{offline?t('无法读取工作区，正在重连','Workspace offline. Reconnecting…'):t('读取工作区…','Loading workspace…')}</div>:!s&&!split?<div className="welcome">
-          <div className="welcome-intro"><img className="welcome-mark" src="./icon.png" alt=""/><div><span className="eyebrow"><i/>{peer?'REMOTE SSH':'NYORU SSH'}</span>
+        {!ready?<div className="waiting"><Spin/>{offline?t('无法连接后台，正在重连','Service offline. Reconnecting…'):t('正在读取主机和终端…','Loading hosts and sessions…')}</div>:!s&&!split?<div className="welcome">
+          <div className="welcome-intro"><img className="welcome-mark" src="./icon.png" alt=""/><div><span className="eyebrow"><i/>NYORU SSH</span>
             <h1>{t('打开一个终端','Open a terminal')}</h1>
             <p>{t('从最近主机继续，或输入新的 SSH 连接。','Resume a host or open a new SSH connection.')}</p></div>
             <div className="row actions">{normal&&<button className="primary" onClick={()=>openPanel('host')}><Plus/>{t('新建 SSH 连接','New SSH connection')}</button>}
@@ -491,11 +483,11 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {normal&&<button onClick={()=>openPanel('snippets')}><ClipboardList/>{t('命令片段','Snippets')}<ChevronRight/></button>}
         <button onClick={()=>openPanel('inbox')}><ArrowRightLeft/>{t('交接收件箱','Handoff inbox')}<small>{inbox.length}</small><ChevronRight/></button>
         {normal&&<button onClick={()=>openPanel('access')}><KeyRound/>{t('访问与授权','Access & grants')}<small>{pendingCount||''}</small><ChevronRight/></button>}
-        {normal&&<button onClick={()=>openPanel('pair')}><Link2/>{t('设备配对','Pair devices')}<ChevronRight/></button>}
+        {me.owner&&<button onClick={()=>openPanel('pair')}><Link2/>{t('设备','Devices')}<ChevronRight/></button>}
         {me.local&&<button onClick={()=>openPanel('history')}><History/>{t('操作记录','Activity')}<ChevronRight/></button>}
       </div></Dialog>}
       {panel==='access'&&me.local&&<Access {...shared}/>}
-      {panel==='pair'&&normal&&<Pairing {...shared} onConnect={onPeer}/>}
+      {panel==='pair'&&me.owner&&<Pairing {...shared}/>}
       {panel==='history'&&me.local&&<HistoryDialog {...shared}/>}
       {panel==='host'&&normal&&<HostDialog {...shared} hosts={hosts} host={selected} done={async(h,go)=>{close();await refresh().catch(report);if(go)await openHost(h)}}/>}
       {panel==='import'&&normal&&<ImportDialog {...shared}/>}
@@ -540,7 +532,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,peer,leave,onPeer,stopped}
         {me.owner&&<BackupField {...shared}/>}
         {me.local?<><button onClick={()=>openPanel('access')}><Globe/>{t('管理 Web 入口与授权','Manage web access')}</button>
         <p>{t('关闭窗口后，后台仍会持有 SSH 连接和已解锁的凭据。','After you close the window, the Worker keeps SSH sessions and unlocked credentials.')}</p>
-        <button className="danger" onClick={()=>ask({title:t('退出后台','Stop background services'),body:t('需要先断开所有 SSH 终端。退出后会清空内存凭据，配对失效。','Disconnect active SSH sessions first. Stopping clears in-memory credentials and pairing.'),ok:t('退出后台','Stop services'),danger:true,action:async()=>{for(const x of sessions)if(x.status==='live')endedByUs.current.add(x.session_id);await call('shutdown');stopped()}})}><Power/>{t('退出后台','Stop services')}</button></>:<button onClick={leave}><LogOut/>{peer?t('返回本机','Back to local'):t('退出登录','Sign out')}</button>}
+        <button className="danger" onClick={()=>ask({title:t('退出后台','Stop background services'),body:t('需要先断开所有 SSH 终端。退出后会清空内存凭据。','Disconnect active SSH sessions first. Stopping clears in-memory credentials.'),ok:t('退出后台','Stop services'),danger:true,action:async()=>{for(const x of sessions)if(x.status==='live')endedByUs.current.add(x.session_id);await call('shutdown');stopped()}})}><Power/>{t('退出后台','Stop services')}</button></>:<button onClick={leave}><LogOut/>{t('退出登录','Sign out')}</button>}
       </div></Dialog>}
       {panel==='help'&&<Dialog t={t} close={close} title={t('使用说明','Help')}><div className="stack">
         <p>{t('关掉标签只会离开视图。要结束连接，先接管，再点断开 SSH。停止输入超过租约时，程序仍会运行。','Closing a tab leaves the session running. Take control and disconnect SSH to end it. The program can keep running after a lease expires.')}</p>

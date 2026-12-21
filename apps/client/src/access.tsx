@@ -15,6 +15,7 @@ const hostName = (id: string) => workspace().hosts.find(h => h.id === id)?.name 
 
 export function Access() {
   const agents = signal<Agent[]>([]);
+  const rules = signal<(Agent & {name: string})[]>([]);
   const mode = signal<keyof typeof modes>("observe");
   const id = signal("");
   const label = signal("");
@@ -24,7 +25,10 @@ export function Access() {
   const site = signal<Site | null>(null);
   const tab = signal("已授权");
   const issued = signal<Issued | null>(null);
-  const load = async () => agents.set(await call<Agent[]>("agents"));
+  const load = async () => {
+    agents.set(await call<Agent[]>("agents"));
+    if (identity()?.local && !identity()?.demo) rules.set((await call<{agents: (Agent & {name: string})[]}>("circle_rules")).agents ?? []);
+  };
   void run(load);
   function select(name: string) {
     confirm.set(""); tab.set(name);
@@ -54,7 +58,16 @@ export function Access() {
           <Action small label="联合恢复" disabled={busy()} onPress={() => showPanel("recovery")} />
           <Action small label="扩展管理" disabled={busy()} onPress={() => showPanel("extensions")} />
         </View>
-        <If when={!agents().length}><Note text="还没有签发过授权。" /></If>
+        <Each of={rules()}>{a => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+          <Title text={a().label + " · " + modes[a().mode] + " · " + a().name} />
+          <Note text={a().host_ids.map(hostName).join("、") + " · " + (a().revoked ? "已撤销" : time(a().expires) + " 到期")} />
+          <If when={active(a())}><Action small label="用此规则在本机授权" onPress={() => {
+            id.set(a().id); label.set(a().label); mode.set(a().mode);
+            hosts.set(a().host_ids.filter(id => workspace().hosts.some(h => h.id === id)));
+            select("授权 Agent");
+          }} /></If>
+        </View>}</Each>
+        <If when={!agents().length && !rules().length}><Note text="还没有签发过授权。" /></If>
         <Each of={agents()}>{a => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
           <Title text={a().label + " · " + modes[a().mode]} />
           <Note text={a().id + " · " + (a().revoked ? "已撤销" : active(a()) ? time(a().expires) + " 到期" : "已到期")} />
@@ -165,6 +178,7 @@ export function Collaboration() {
   const stream = activeStream()!;
   const frame = stream.frame()!;
   const agents = signal<Agent[]>([]);
+  const rules = signal<(Agent & {name: string})[]>([]);
   const warning = signal("");
   const invalid = () => !stream.ready() || stream.frame()?.epoch !== frame.epoch || busy();
   void run(async () => agents.set((await call<Agent[]>("agents")).filter(a => active(a) && a.host_ids.includes(frame.host_id))));

@@ -269,6 +269,15 @@ impl Circle {
         self.save(next)
     }
 
+    // The web owner sees presence and routing only. No link, code, addresses or local settings.
+    pub(crate) fn overview(&self) -> Value {
+        let mut devices = self.info()["devices"].take();
+        for device in devices.as_array_mut().unwrap() {
+            device.as_object_mut().unwrap().remove("addresses");
+        }
+        json!({"devices":devices, "mode":self.settings.mode, "joined":self.joined()})
+    }
+
     fn info(&self) -> Value {
         let s = &self.settings;
         let r = &s.roster;
@@ -405,6 +414,7 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         "circle_confirm" | "circle_cancel" => state.lock().await.circle.confirm(req, op),
         "circle_public_ip" => public_ip().await,
         "circle_rpc" => network::request(state, req).await,
+        "circle_rules" => sync::rules(&state.lock().await.circle),
         "circle_bin" => sync::bin(&state.lock().await.circle.db),
         "circle_preferences_get" => sync::preferences(&state.lock().await.circle.db, &Value::Null),
         "circle_restore" => sync::restore(&mut *state.lock().await, req),

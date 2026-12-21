@@ -11,7 +11,7 @@ const readOperations = new Set([
   "observe",
   "heartbeat",
   "operation",
-  "probe", "memory", "events", "agents", "tasks", "circle_info", "circle_prepare", "circle_public_ip", "circle_bin", "web_status",
+  "probe", "memory", "events", "agents", "tasks", "circle_info", "circle_prepare", "circle_public_ip", "circle_bin", "circle_preferences_get", "circle_rules", "web_status",
   "file_list", "file_read", "file_download", "file_transfer_status", "import_scan",
   "snippet_list", "resources", "approval_list", "recovery_list", "forward_list",
   "reverse_list", "reminder_list", "extension_list", "recording_list", "recording_read",
