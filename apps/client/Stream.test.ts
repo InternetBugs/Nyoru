@@ -79,3 +79,27 @@ test("caps terminal input in UTF-8 bytes", () => {
   expect(oversized("测".repeat(22000))).toBe(true);
   expect(oversized("x".repeat(65536))).toBe(false);
 });
+
+test("queues typing during a circle takeover only for the newly verified lease", async () => {
+  const writes: unknown[] = [];
+  const stream = fixture("follow", (op, args, frame) => {
+    if (op === "observe" && !writes.length) {
+      frame.controller = "circle@remote.viewer";
+      frame.can_write = false;
+    }
+    if (op === "input") {
+      writes.push([args.data, args.epoch]);
+      if (args.follow) {
+        frame.can_write = true;
+        frame.controller = "owner";
+        frame.epoch++;
+      }
+    }
+  });
+  await stream.read();
+  const first = stream.follow("a");
+  await stream.follow("b");
+  await first;
+  expect(writes).toEqual([["a", 4], ["b", 5]]);
+  stream.stop();
+});

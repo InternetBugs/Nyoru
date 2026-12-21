@@ -38,6 +38,7 @@ export class SessionStream {
   private snapshot = true;
   private minimumEpoch = 0;
   private blocked = false;
+  private following?: { text: string; epoch?: number };
 
   private readonly receiptKey: string;
   constructor(readonly id: string, private rpc: Rpc, private update: (info: SessionSummary) => void, scope = "local") {
@@ -64,8 +65,49 @@ export class SessionStream {
       !!f?.can_write && f.status === "live";
   }
 
+  canFollow() {
+    const frame = this.frame();
+    if (this.following) return true;
+    if (!frame?.controller || frame.can_write || frame.private || frame.recipient || frame.status !== "live"
+        || this.stopped || !this.ready() || this.pending() || this.unknown() || this.blocked) return false;
+    return frame.controller.startsWith("circle@") || (this.receiptKey.includes("/circle@")
+      && (frame.controller === "owner" || frame.controller.startsWith("owner@")));
+  }
+
+  async follow(data: string) {
+    if (!this.canFollow() || !data || oversized(data)) return;
+    if (this.following) {
+      const text = this.following.text + data;
+      if (oversized(text)) {
+        this.invalidate();
+        throw new Error("待发送按键过多，请核对终端画面。");
+      }
+      this.following.text = text;
+      return;
+    }
+    const epoch = this.frame()!.epoch;
+    this.pending.set(true);
+    this.suspend();
+    const waiting: { text: string; epoch?: number } = { text: "" };
+    this.following = waiting;
+    try {
+      const result = await this.rpc<SessionSummary>("input", { session_id: this.id, epoch, follow: true, data });
+      this.minimumEpoch = Math.max(this.minimumEpoch, result.epoch);
+      waiting.epoch = result.epoch;
+      if (!this.stopped) this.update(result);
+    } catch (cause) {
+      this.following = undefined;
+      this.remember(cause, epoch + 1);
+      throw cause;
+    } finally {
+      this.pending.set(false);
+      await this.read(true);
+    }
+  }
+
   // Also used on focus changes. An input already submitted to IPC is never repeated.
   invalidate() {
+    this.following = undefined;
     this.queue = [];
     this.generation.set(this.generation() + 1);
   }
@@ -135,6 +177,8 @@ export class SessionStream {
       }
       this.failures = 0;
       this.minimumEpoch = next.epoch;
+      const buffered = this.following?.epoch === next.epoch && next.can_write ? this.following.text : "";
+      this.following = undefined;
       batch(() => {
         if (prev && (next.epoch !== prev.epoch || next.controller !== prev.controller ||
             next.can_write !== prev.can_write || next.status !== prev.status || next.private !== prev.private)) this.invalidate();
@@ -150,6 +194,7 @@ export class SessionStream {
         const { ansi, screen, events, ...summary } = next;
         this.update(summary);
       });
+      if (buffered) this.send(buffered);
       if (next.ansi) delay = 85;
     } catch (cause) {
       if (this.stopped || version !== this.version) return;

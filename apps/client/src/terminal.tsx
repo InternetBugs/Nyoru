@@ -72,7 +72,8 @@ export function TerminalPane(p: { stream: SessionStream }) {
   const bellFlash = signal(false);
   const ctxOpen = signal(false);
   const writable = () => active() && !modal() && s.writable() && !history() && !preview();
-  const direct = () => writable() && !editing();
+  const direct = () => !editing() && (writable() || (active() && !modal() && !history() && !preview()
+    && identity()?.owner && s.canFollow()));
   let bracketed = false;
   let disposed = false;
   let seq = -1;
@@ -157,6 +158,12 @@ export function TerminalPane(p: { stream: SessionStream }) {
   }
   function receive(data: string) {
     if (!direct()) return;
+    if (!s.writable()) {
+      if (data.startsWith(startPaste) || /[\x00-\x1f\x7f]/.test(data)) {
+        message.set("请先接管，再粘贴或发送控制键。");
+      } else void s.follow(data).catch(report);
+      return;
+    }
     if (data.startsWith(startPaste) && data.endsWith(endPaste)) pasteText(data.slice(startPaste.length, -endPaste.length));
     else offer(data);
   }
@@ -235,7 +242,7 @@ export function TerminalPane(p: { stream: SessionStream }) {
     const f = s.frame();
     if (!f || f.status !== "live") return null;
     if (f.recipient) return { bg: theme().amberSoft, border: theme().amberBorder, fg: theme().amber, pulse: "alert" as const, text: f.note ? "等待交接 · " + f.note : "等待交接确认" };
-    if (!s.writable()) return { bg: theme().accentSoft, border: theme().accentBorder, fg: theme().accentLabel, pulse: undefined, text: (f.controller ? f.controller + " 正在控制" : "只读旁观") + (f.note ? " · " + f.note : "") };
+    if (!s.writable()) return { bg: theme().accentSoft, border: theme().accentBorder, fg: theme().accentLabel, pulse: undefined, text: (s.canFollow() ? "其他设备正在控制，输入文字可接管" : f.controller ? f.controller + " 正在控制" : "只读旁观") + (f.note ? " · " + f.note : "") };
     return null;
   };
   const paneTitle = () => sessionTitles()[s.id] || s.frame()?.title || session(s.id)?.name;

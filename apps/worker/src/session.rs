@@ -107,8 +107,8 @@ impl Recorder {
     fn open(home: &Path, id: &str) -> Result<Arc<Self>> {
         let dir = home.join("recordings").join(id);
         std::fs::create_dir_all(&dir).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
-        let file =
-            std::fs::File::create(dir.join("frames.jsonl")).map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
+        let file = std::fs::File::create(dir.join("frames.jsonl"))
+            .map_err(|_| anyhow::anyhow!("RECORD_FAILED"))?;
         Ok(Arc::new(Self {
             dir,
             out: Mutex::new(Some(file)),
@@ -163,6 +163,7 @@ pub struct Session {
     participants: BTreeSet<String>,
     note: String,
     private: bool,
+    last_input: Option<u64>,
     display: Arc<Display>,
     writer: Option<mpsc::Sender<Instruction>>,
     trail: Vec<Value>,
@@ -176,7 +177,9 @@ pub struct Session {
 
 impl Session {
     pub fn live(pty: Shell, host: &Host, actor: &Actor, cols: u16, rows: u16, now: u64) -> Self {
-        Self::spawn("ssh", pty, &host.id, &host.name, actor, cols, rows, now, None)
+        Self::spawn(
+            "ssh", pty, &host.id, &host.name, actor, cols, rows, now, None,
+        )
     }
     /// 分支会话：同主机第二条独立 SSH 连接，尺寸沿用父会话，血统记入 parent。
     pub fn branch(
@@ -237,6 +240,7 @@ impl Session {
             participants: BTreeSet::from([actor.to_string()]),
             note: String::new(),
             private: false,
+            last_input: None,
             display: Arc::new(Display::new(cols, rows)),
             writer: None,
             recording: None,
@@ -427,11 +431,44 @@ impl Session {
                 self.stop_recording("private");
             }
             "input" | "resize" | "heartbeat" | "close" => {
-                checked(self.control.check(who, epoch, now))?;
+                if op == "input"
+                    && req["follow"] == true
+                    && actor.owner
+                    && (actor.local || who.starts_with("circle@"))
+                    && self.control.holder() != Some(who)
+                {
+                    ensure!(
+                        !self.private
+                            && self.control.recipient().is_none()
+                            && self.control.holder().is_some_and(|id| id == "owner"
+                                || id.starts_with("owner@")
+                                || id.starts_with("circle@"))
+                            && (who.starts_with("circle@")
+                                || self
+                                    .control
+                                    .holder()
+                                    .is_some_and(|id| id.starts_with("circle@"))),
+                        "READ_ONLY"
+                    );
+                    ensure!(
+                        self.last_input
+                            .is_none_or(|last| now.saturating_sub(last) > 1800),
+                        "INPUT_BUSY"
+                    );
+                    ensure!(
+                        !text_field(req, "data", MAX_INPUT)?.contains(char::is_control),
+                        "INVALID_ARGUMENT"
+                    );
+                    checked(self.control.takeover(who, epoch, now))?;
+                    self.note.clear();
+                } else {
+                    checked(self.control.check(who, epoch, now))?;
+                }
                 match op {
                     "input" => {
                         self.write(Write::Keys(text_field(req, "data", MAX_INPUT)?.to_string()))
-                            .await?
+                            .await?;
+                        self.last_input = Some(now);
                     }
                     "resize" => {
                         let (c, r) = size(req)?;
