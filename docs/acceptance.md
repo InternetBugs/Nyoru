@@ -22,6 +22,12 @@
 - Windows x64 和 Linux ARM64 Docker 各使用一个临时身份，通过公网 TCP 直连。双方核对安全码并确认，Windows 向 Linux 同步测试主机和合成凭据，Linux 向 Windows 同步命令片段。Linux 操作 Windows 持有的回环 SSH，两端核对同一会话的后续输出。离圈确认完成后清理测试环境。
 - 正式升级前检查活跃会话并备份，SQLite 副本通过 `quick_check`。升级后核对设备密钥、主机和授权数量。HTTPS 接口描述返回 200，匿名身份查询返回 401。用 Windows 包验证正式服务的一次性邀请后取消，未将测试设备加入正式节点。
 
+### 网卡和 STUN 地址选择（fad76c3）
+
+- 在同一 Windows 网络上，国内和海外各两台 STUN 节点都返回匹配的 IPv4 响应。使用独立的 Worker 和原生窗口验证两组结果、重新探测以及取消操作。分别连接本版和 6daf999 后台，单选 STUN 地址创建邀请，核对仅包含所选 IP 和实际 TCP 端口。
+- [地址选择测试](../apps/client/Pairing.test.ts)覆盖两组结果去重、单组失败、刷新后清除过期选择、IPv6 和自定义端口。[STUN 测试](../apps/client/ext/nyoru-native/src/stun.rs)覆盖回环 UDP、事务匹配、IPv6 解析和截断响应。真实 IPv6 出口及不同地区运营商网络仍待实测。
+- 从 6daf999 的临时个人主机库切换到日用单文件 EXE，验证主机 ID、设备身份、并发窗口、关闭窗口后的 SSH 和重开窗口。
+
 尚待实测的条件包括打包版 Windows 注册链接与登录自启、Linux systemd、双方均无可达公网端口的 NAT 环境、大目录长期运行和管理员同时离线修改名单后的处理。
 
 ## 准备
