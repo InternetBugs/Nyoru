@@ -109,6 +109,14 @@ fn verifier(secret: &str) -> String {
 }
 
 impl Store {
+    pub(crate) fn check_circle_member(&self, id: &str) -> Result<()> {
+        let active: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM circle, json_each(state, '$.roster.members') m
+                WHERE m.key=?1 AND json_extract(state,'$.mode') != 'offline')",
+            [id], |row| row.get(0))?;
+        ensure!(active, "FORBIDDEN");
+        Ok(())
+    }
     pub fn open(home: &Path, owner: String, worker: &str) -> Result<Self> {
         let conn = Connection::open(home.join("workspace.sqlite3"))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;

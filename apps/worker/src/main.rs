@@ -1,5 +1,6 @@
 //! Runtime owner of the SSH streams. Only accepts authenticated local IPC from nyorud.
 mod catalog;
+mod circle;
 mod engine;
 mod peer;
 mod session;
@@ -181,6 +182,15 @@ fn safe_error(e: anyhow::Error) -> Value {
         "HOST_BUSY" => "此主机仍有活跃终端",
         "WORKSPACE_BUSY" => "仍有活跃连接或操作，请先结束后再退出",
         "PEER_UNPAIRED" => "请先与另一台设备配对",
+        "CIRCLE_EXPIRED" => "邀请已失效，请重新生成邀请。",
+        "CIRCLE_USED" => "设备已加入或邀请已使用。",
+        "CIRCLE_EXISTS" => "设备已在另一个设备圈，请先退出。",
+        "CIRCLE_BUSY" => "已有待核对的设备，请先确认或取消。",
+        "CIRCLE_CANCELLED" => "配对已取消或连接已中断。",
+        "CIRCLE_CONFLICT" => "两端成员变更冲突，已暂停交换数据。",
+        "LAST_ADMIN" => "请先设置另一台管理设备。",
+        "NO_ADDRESS" => "请选择可达的地址或填写域名和端口。",
+        "IP_LOOKUP_FAILED" => "公网地址检测失败，可手动输入地址。",
         "PEER_CONFLICT" => "对端已有不同的数据，请核对后手动处理",
         "NOT_CLAIMED" => "请先领取任务",
         "PEER_UNREACHABLE" => "无法联系协调节点，已暂停新的领取和严格独占操作",
@@ -221,6 +231,7 @@ async fn main() -> Result<()> {
     let workspace = Arc::new(Mutex::new(initial));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
+    tokio::spawn(circle::run(workspace.clone(),start));
     let stop = Arc::new(tokio::sync::Notify::new());
     eprintln!("Nyoru Worker ready. Local IPC.");
     loop {

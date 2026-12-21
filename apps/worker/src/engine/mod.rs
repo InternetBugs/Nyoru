@@ -27,6 +27,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod approvals;
+mod circle;
+pub(crate) use circle::circle_request;
 mod connection;
 mod dispatch;
 mod backup;
@@ -48,6 +50,7 @@ pub struct Workspace {
     pub catalog: Catalog,
     pub snippets: Snippets,
     pub peers: crate::peer::Peers,
+    pub circle: crate::circle::Circle,
     pub device: Arc<Device>,
     stopping: bool,
     in_flight: usize,
@@ -233,12 +236,14 @@ const KNOWN_OPS: &[&str] = &[
 /// 网络操作后的复核凭据：直连请求重验令牌，审批执行重验授权指纹。
 enum Reauth<'a> {
     Live { token: &'a str, web: bool },
+    Circle { id: &'a str },
     Approval { agent: &'a str, fp: &'a str },
 }
 
 /// 复核工作区锁持有期间的授权状态，丢弃网络操作期间发生的变化。
 fn recheck(db: &Store, reauth: &Reauth<'_>, req: &Value) -> Result<()> {
     match reauth {
+        Reauth::Circle { id } => db.check_circle_member(id)?,
         Reauth::Live { token, web } => {
             db.authenticate(token, *web, req)?;
         }
@@ -392,6 +397,7 @@ impl Workspace {
         };
         Ok(Self {
             peers,
+            circle: crate::circle::Circle::open(&home, device.clone())?,
             device,
             snippets,
             stopping: false,
@@ -530,6 +536,7 @@ impl Workspace {
                 if actor.owner => self.recovery(req, op),
             "events" if actor.local => db.events(),
             "lock" if actor.local => {
+                self.circle.locked.insert(as_id(&req["host_id"])?.to_owned());
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
                 self.sftp_pool.invalidate();
                 Ok(json!({"locked":true}))
@@ -1019,6 +1026,7 @@ fn effect(op: &str) -> bool {
             | "heartbeat"
             | "operation"
             | "peer_info"
+            | "circle_info" | "circle_prepare" | "circle_public_ip"
             | "file_list"
             | "file_read"
             | "file_download"

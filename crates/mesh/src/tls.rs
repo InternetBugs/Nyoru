@@ -1,6 +1,9 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
 use tokio_rustls::{
     TlsAcceptor, TlsConnector, client,
     rustls::{
@@ -126,7 +129,10 @@ impl MutualTls {
         self.connect_stream(tcp).await
     }
 
-    pub async fn connect_stream<S: AsyncRead + AsyncWrite + Unpin>(&self, tcp: S) -> Result<client::TlsStream<S>> {
+    pub async fn connect_stream<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        tcp: S,
+    ) -> Result<client::TlsStream<S>> {
         let name = ServerName::try_from(NAME).map_err(|_| Error::Identity)?;
         let socket = self
             .connector
@@ -137,7 +143,10 @@ impl MutualTls {
         Ok(socket)
     }
 
-    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(&self, tcp: S) -> Result<server::TlsStream<S>> {
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        tcp: S,
+    ) -> Result<server::TlsStream<S>> {
         let socket = self
             .acceptor
             .accept(tcp)

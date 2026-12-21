@@ -1630,6 +1630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2101,6 +2111,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "csv",
+ "if-addrs",
  "nyoru-control",
  "nyoru-mesh",
  "nyoru-protocol",
@@ -2112,6 +2123,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "subtle",
  "tokio",
  "uuid",

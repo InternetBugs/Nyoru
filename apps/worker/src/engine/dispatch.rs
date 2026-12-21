@@ -36,13 +36,14 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     }
     ensure!(!w.stopping, "WORKSPACE_BUSY");
     ensure!(!from_peer || (!actor.owner && !actor.local), "FORBIDDEN");
-    let peer = op.starts_with("peer_");
+    let circle = op.starts_with("circle_");
+    let peer = op.starts_with("peer_") || circle;
     if peer {
         ensure!(actor.local && !from_peer, "FORBIDDEN");
     }
     // The target Worker authorizes and executes the inner request. Polling a
     // remote terminal must not journal every read on the viewing device.
-    let remote_read = op == "peer_rpc"
+    let remote_read = matches!(op, "peer_rpc" | "circle_rpc")
         && req["request"]["op"]
             .as_str()
             .is_some_and(|inner| !effect(inner));
@@ -108,7 +109,9 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     ) {
         w.in_flight += 1;
         drop(w);
-        let value = if peer {
+        let value = if circle {
+            crate::circle::handle(state, req, op).await
+        } else if peer {
             crate::peer::handle(state, &actor, req, op, clock).await
         } else {
             outside(
@@ -309,6 +312,7 @@ pub(super) async fn outside(
                 db.set_fingerprint(id, &host.fingerprint)?;
             }
             w.catalog.keys.insert(id.to_string(), cred);
+            w.circle.locked.remove(id);
             w.sftp_pool.invalidate();
             Ok(host.public(actor, true))
         }

@@ -328,7 +328,7 @@ impl Session {
         }
     }
     pub fn can_view(&self, actor: &Actor) -> bool {
-        actor.owner
+        (actor.owner && (!self.private || !actor.id.starts_with("circle@")))
             || (!self.private
                 && actor.can_host(&self.host)
                 && self.participants.contains(&actor.id))
