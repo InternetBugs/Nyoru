@@ -1,13 +1,13 @@
-//! MCP tools over newline-delimited JSON-RPC. Only the protocol uses stdout.
+//! MCP tools over newline-delimited stdio and stateless HTTP JSON-RPC.
 use std::io::{BufRead, Read, Write};
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use crate::operations::{Access, Operation, agent_operations};
+use crate::operations::{Access, Operation, agent_operations, connector_operations};
 use crate::{MAX_INPUT, unknown_result};
 
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 fn describe(op: &Operation) -> Value {
     json!({
@@ -17,12 +17,9 @@ fn describe(op: &Operation) -> Value {
     })
 }
 
-fn tool_request(params: &Value) -> Result<Value, String> {
-    let op = agent_operations()
-        .find(|op| params["name"] == op.name)
-        .ok_or("Unknown tool")?;
+pub fn tool_request(op: &Operation, arguments: Option<&Value>) -> Result<Value, String> {
     let empty = Map::new();
-    let args = match params.get("arguments") {
+    let args = match arguments {
         Some(args) => args.as_object().ok_or("Expected an arguments object")?,
         None => &empty,
     };
@@ -90,6 +87,7 @@ enum Phase {
 async fn dispatch(
     phase: &mut Phase,
     msg: &Value,
+    mut tools: impl Iterator<Item = &'static Operation>,
     call: &mut impl AsyncFnMut(Value) -> Result<Value>,
 ) -> Option<Value> {
     let id = &msg["id"];
@@ -136,9 +134,12 @@ async fn dispatch(
         "tools/list" | "tools/call" if *phase != Phase::Ready => {
             return Some(error(id, -32002, "Complete initialization first"));
         }
-        "tools/list" => json!({"tools":agent_operations().map(describe).collect::<Vec<_>>()}),
+        "tools/list" => json!({"tools":tools.map(describe).collect::<Vec<_>>()}),
         "tools/call" => {
-            let body = match tool_request(params) {
+            let Some(op) = tools.find(|op| params["name"] == op.name) else {
+                return Some(error(id, -32602, "Unknown tool"));
+            };
+            let body = match tool_request(op, params.get("arguments")) {
                 Ok(body) => body,
                 Err(reason) => return Some(error(id, -32602, &reason)),
             };
@@ -148,6 +149,19 @@ async fn dispatch(
         _ => return Some(error(id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc":"2.0", "id":id, "result":result}))
+}
+
+/// Each HTTP request is authenticated independently by the gateway.
+pub async fn stateless(
+    msg: &Value,
+    mut call: impl AsyncFnMut(Value) -> Result<Value>,
+) -> Option<Value> {
+    let mut phase = if msg["method"] == "initialize" {
+        Phase::Starting
+    } else {
+        Phase::Ready
+    };
+    dispatch(&mut phase, msg, connector_operations(), &mut call).await
 }
 
 pub async fn serve(
@@ -173,7 +187,7 @@ pub async fn serve(
             }
             Some(error(&Value::Null, -32600, "Message exceeds 4 MiB"))
         } else if let Ok(msg) = serde_json::from_slice::<Value>(&line) {
-            dispatch(&mut phase, &msg, &mut call).await
+            dispatch(&mut phase, &msg, agent_operations(), &mut call).await
         } else {
             Some(error(&Value::Null, -32700, "Parse error"))
         };

@@ -2004,10 +2004,19 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "nyoru-agent",
  "nyoru-protocol",
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "nyoru-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
 ]
 
 [[package]]
@@ -2117,6 +2126,7 @@ dependencies = [
  "axum",
  "clap",
  "mime_guess",
+ "nyoru-agent",
  "nyoru-protocol",
  "serde",
  "serde_json",

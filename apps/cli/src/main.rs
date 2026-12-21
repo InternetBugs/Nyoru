@@ -1,6 +1,3 @@
-mod mcp;
-mod operations;
-
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -9,11 +6,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use nyoru_agent::{MAX_INPUT, mcp, operations, unknown_result};
 use operations::{Kind, OPERATIONS, REQUEST_ID, operation};
 use serde_json::{Value, json};
 use uuid::Uuid;
-
-const MAX_INPUT: usize = 4 * 1024 * 1024;
 
 fn cli() -> Command {
     let mut cli = Command::new("nyoru")
@@ -171,10 +167,6 @@ fn request(name: &str, args: &ArgMatches, stdin: impl Read) -> Result<Value> {
         ensure!(REQUEST_ID.valid(id), "Invalid request_id");
     }
     Ok(body)
-}
-
-fn unknown_result() -> Value {
-    json!({"ok":false, "code":"RESULT_UNKNOWN", "message":"No confirmed daemon response. Check state before continuing. Do not retry writes."})
 }
 
 fn contains_credential(value: &Value, credential: &str) -> bool {

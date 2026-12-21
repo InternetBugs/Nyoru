@@ -4,7 +4,7 @@
 
 ## 已实现的公开接口
 
-CLI、stdio MCP 与 Agent RPC 的参数来自[同一份操作表](../apps/cli/src/operations.rs)。运行 `nyoru agent-schema` 可离线查看公开请求结构，无需启动后台或提供令牌。运行 `pnpm generate:api` 生成 [OpenAPI 3.1](../packages/sdk/openapi.json)、[请求 JSON Schema](../packages/sdk/request.schema.json) 和 [TypeScript 请求类型](../packages/sdk/request.d.ts)。OpenAPI 使用相对引用，分发时将两个 JSON 放在同一目录。`pnpm check:api` 检查产物与代码是否一致。
+CLI、stdio MCP 与 Agent RPC 的参数来自[同一份操作表](../crates/agent/src/operations.rs)。运行 `nyoru agent-schema` 可离线查看公开请求结构，无需启动后台或提供令牌。运行 `pnpm generate:api` 生成 [OpenAPI 3.1](../packages/sdk/openapi.json)、[请求 JSON Schema](../packages/sdk/request.schema.json) 和 [TypeScript 请求类型](../packages/sdk/request.d.ts)。OpenAPI 使用相对引用，分发时将两个 JSON 放在同一目录。`pnpm check:api` 检查产物与代码是否一致。
 
 HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/README.md)。接口描述覆盖 Agent 子集，业务结果由 Worker 按实例权限裁决。HTTP 200 也需要检查 `ok`。写入后失去确认时用原身份查询 `{"op":"operation","id":"原请求编号"}`，禁止自动重发。
 

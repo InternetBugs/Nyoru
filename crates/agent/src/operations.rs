@@ -1,4 +1,4 @@
-//! The CLI and MCP share wire names, field types and descriptions. Adding a
+//! The CLI, HTTP and MCP share wire names, field types and descriptions. Adding a
 //! generic RPC command never makes it available to an MCP client.
 use serde_json::{Value, json};
 
@@ -170,12 +170,7 @@ const DATA: Field = field(
     Kind::Text,
     false,
 );
-const PATH: Field = field(
-    "path",
-    "Remote file or directory path",
-    Kind::Text,
-    false,
-);
+const PATH: Field = field("path", "Remote file or directory path", Kind::Text, false);
 const MAX_BYTES: Field = Field {
     optional: true,
     ..field(
@@ -185,12 +180,7 @@ const MAX_BYTES: Field = Field {
         true,
     )
 };
-const FILE_DATA: Field = field(
-    "data",
-    "File content encoded as Base64",
-    Kind::Text,
-    false,
-);
+const FILE_DATA: Field = field("data", "File content encoded as Base64", Kind::Text, false);
 const OVERWRITE: Field = Field {
     optional: true,
     ..field(
@@ -221,12 +211,7 @@ const DIRECTION: Field = field(
     Kind::Text,
     false,
 );
-const FILE_SIZE: Field = field(
-    "size",
-    "Exact file size in bytes",
-    Kind::Counter,
-    false,
-);
+const FILE_SIZE: Field = field("size", "Exact file size in bytes", Kind::Counter, false);
 const OFFSET: Field = field(
     "offset",
     "Byte offset of this confirmed chunk",
@@ -474,7 +459,15 @@ pub const OPERATIONS: &[Operation] = &[
         "file_transfer_start",
         "Start a resumable upload or download. Large files are moved in confirmed chunks",
         Write,
-        &[HOST, PATH, DIRECTION, FILE_SIZE, OVERWRITE, EXPECTED_VERSION, SHA256],
+        &[
+            HOST,
+            PATH,
+            DIRECTION,
+            FILE_SIZE,
+            OVERWRITE,
+            EXPECTED_VERSION,
+            SHA256,
+        ],
     ),
     op(
         "file_transfer_chunk",
@@ -548,14 +541,44 @@ pub fn agent_operations() -> impl Iterator<Item = &'static Operation> {
         .filter(|op| matches!(op.access, Read | Write | RenewLease))
 }
 
+/// Explicit SSH subset for remote connectors. New CLI tools stay local by default.
+pub fn connector_operations() -> impl Iterator<Item = &'static Operation> {
+    agent_operations().filter(|op| {
+        matches!(
+            op.name,
+            "whoami"
+                | "hosts"
+                | "tasks"
+                | "sessions"
+                | "prepare"
+                | "operation"
+                | "exec"
+                | "open"
+                | "observe"
+                | "input"
+                | "resize"
+                | "heartbeat"
+                | "handoff"
+                | "claim"
+                | "accept"
+                | "close"
+        )
+    })
+}
+
 pub fn agent_schema() -> Value {
-    let variants: Vec<_> = agent_operations().map(|op| {
-        let mut schema = op.input_schema();
-        schema["description"] = json!(op.description);
-        schema["properties"]["op"] = json!({"type":"string", "const":op.name});
-        schema["required"].as_array_mut().unwrap().insert(0, json!("op"));
-        schema
-    }).collect();
+    let variants: Vec<_> = agent_operations()
+        .map(|op| {
+            let mut schema = op.input_schema();
+            schema["description"] = json!(op.description);
+            schema["properties"]["op"] = json!({"type":"string", "const":op.name});
+            schema["required"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, json!("op"));
+            schema
+        })
+        .collect();
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "title":"Nyoru Agent RPC request",
