@@ -15,7 +15,7 @@ import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
 import { AuthPromptDialog, Connect, HostSessions, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
-import { controllerLabel, hostTarget, sessionLabel, type HostSummary, type SessionSummary } from "./model";
+import { controllerLabel, hostReady, hostTarget, sessionLabel, type HostSummary, type SessionSummary } from "./model";
 import { TerminalPane, terminalTools } from "./terminal";
 import { Preferences, setupTray } from "./preferences";
 import {
@@ -804,7 +804,7 @@ function HostContextMenu(p: { host: HostSummary; children: any }) {
       <Action small quiet label="新建独立连接" onPress={() => runItem(() => { viewingHome.set(false); openHost(p.host, true); })} />
       <If when={!peer()}>
         <Action small quiet label="编辑 / 管理主机" onPress={() => runItem(() => showPanel("host", p.host.id))} />
-        <If when={!!p.host.unlocked}>
+        <If when={hostReady(p.host)}>
           <Action small quiet label="文件 SFTP" onPress={() => runItem(() => showPanel("files", p.host.id))} />
         </If>
         <Action small quiet label="端口转发" onPress={() => runItem(() => showPanel("tunnels", p.host.id))} />

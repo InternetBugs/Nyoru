@@ -4,7 +4,7 @@ import { call } from "./client";
 import { LoginFields, loginFields } from "./login";
 import { FormatButtons } from "./host-exchange";
 import { encodeHosts, fileFormat, profile, type HostFormat } from "./host-formats";
-import { hostTarget, sessionLabel, type HostSummary } from "./model";
+import { hostReady, hostTarget, sessionLabel, type HostSummary } from "./model";
 import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, pendingChallenge, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Icon, Note, Panel, Title } from "./ui";
 import { theme } from "./theme";
@@ -51,9 +51,22 @@ function Route(p: { id?: string; value: string[]; set: (value: string[]) => void
   </View>;
 }
 
+async function saveProfile(submit: () => Promise<HostSummary>, connect: boolean) {
+  let saved: HostSummary | undefined;
+  const done = await run(async () => {
+    saved = await submit();
+    dismiss();
+    await refresh(true);
+  });
+  if (done && saved && connect) openHost(saved, true);
+}
+
 export function Connect() {
   const adding = modal() === "add-host";
   const host = modal() === "unlock" ? currentHost() : undefined;
+  if (modal() === "unlock" && !host) {
+    return <Panel title="连接主机"><Note warning text="主机资料已变更，请重新选择主机。" /></Panel>;
+  }
   const targetHint = host ?? initialTarget();
   const address = signal(targetHint?.host ?? "");
   const port = signal(String(targetHint?.port ?? 22));
@@ -69,8 +82,9 @@ export function Connect() {
   const stored = !!host?.keychain || !!host?.protected;
   const connect = signal(!adding);
   const ephemeral = signal(modal() === "retry-quick");
+  const validTarget = () => !!address().trim() && /^\d+$/.test(port()) && Number(port()) >= 1 && Number(port()) <= 65535;
   function target() {
-    if (!address().trim() || !/^\d+$/.test(port()) || Number(port()) < 1 || Number(port()) > 65535) throw new Error("请填写主机地址和有效端口。");
+    if (!validTarget()) throw new Error("请填写主机地址和有效端口。");
     return { host: address().trim(), port: Number(port()), jump: [...route()].reverse() };
   }
   const probe = () => run(async () => {
@@ -85,29 +99,44 @@ export function Connect() {
       } catch { knownFps.set([]); }
     }
   });
-  if (!host && initialTarget()) void probe();
-  const canSave = () => verified() && !!username().trim() && !busy() &&
+  if (!adding && targetHint && !fp()) void probe();
+  const canSave = () => (adding ? validTarget() : verified()) && !!username().trim() && !busy() &&
     (stored ? (!host?.protected || !!login.vault()) : login.ready(ephemeral()));
-  const save = () => run(async () => {
-    if (!fp() || !verified()) throw new Error("请先核对主机指纹。");
-    if (!host && ephemeral()) {
-      const t = target();
-      await openTerminal("quick_open", { host: t.host, port: t.port, username: username().trim(), fingerprint: fp(), auth: login.auth() });
-      return;
+  const confirm = () => {
+    if (!fp() || busy()) return;
+    if (host?.unlocked && host.username) {
+      return saveProfile(() => call<HostSummary>("edit_host", {
+        host_id: host.id, fingerprint: fp(), probed_target: target(),
+      }), true);
     }
-    const record = host ? { host_id: host.id, username: username().trim() } : { ...target(), username: username().trim(),
-      name: name().trim() || address().trim(), tags: tags().trim(), group: group().trim() || null };
-    const credentials = stored ? { vault_passphrase: login.vault() || undefined } : login.fields();
-    const bind = host && !stored && !host.ssh_key_id &&
-      (!host.username || login.method() === "密钥库" || login.storage() !== "仅本次");
-    const operation = !host ? "add_host" : bind ? "edit_host" : "unlock";
-    const next = await call<HostSummary>(operation,
-      { ...record, fingerprint: fp(), ...credentials });
-    dismiss();
-    await refresh();
-    if (connect()) await openTerminal("open", { host_id: next.id });
-  });
-  return <Panel title={host ? "解锁 · " + host.name : adding ? "添加主机" : "新建 SSH 连接"} wide={adding}
+    verified.set(true);
+  };
+  const save = () => {
+    if (!canSave()) return;
+    if (ephemeral()) {
+      return run(async () => {
+        const t = target();
+        await openTerminal("quick_open", { host: t.host, port: t.port, username: username().trim(), fingerprint: fp(), auth: login.auth() });
+      });
+    }
+    return saveProfile(() => {
+      const record = host ? { host_id: host.id, probed_target: host.fingerprint ? undefined : target() } : {
+        ...target(), name: name().trim() || address().trim(), tags: tags().trim(), group: group().trim() || null,
+      };
+      const credentials = stored ? { vault_passphrase: login.vault() || undefined } : login.fields();
+      const bind = host && !stored && !host.ssh_key_id &&
+        (!host.username || login.method() === "密钥库" || login.storage() !== "仅本次");
+      const operation = !host ? "add_host" : bind ? "edit_host" : "unlock";
+      return call<HostSummary>(operation, {
+        ...record, username: username().trim(), fingerprint: adding ? undefined : fp(), ...credentials,
+      });
+    }, connect());
+  };
+  const title = () => {
+    if (host) return (verified() ? "解锁 · " : "核对主机指纹 · ") + host.name;
+    return adding ? "添加主机" : "新建 SSH 连接";
+  };
+  return <Panel title={title()} wide={adding}
     footer={adding ? <View class="flex-row items-center gap-2">
       <Action label="立即连接" selected={connect()} onPress={() => connect.set(!connect())} disabled={busy()} />
       <View class="flex-1"><Action label="保存主机" accent onPress={save} disabled={!canSave()} /></View>
@@ -117,14 +146,14 @@ export function Connect() {
         <View class="flex-1"><Field autoFocus value={address()} set={address.set} label="主机地址" readonly={!!fp() || busy()} max={253} /></View>
         <View class="w-24"><Field value={port()} set={port.set} label="端口" readonly={!!fp() || busy()} max={5} /></View>
       </View>
-      <If when={!fp() && workspace().hosts.length > 0 && !ephemeral()}><Route value={route()} set={route.set} /></If>
+      <If when={!adding && !fp() && workspace().hosts.length > 0 && !ephemeral()}><Route value={route()} set={route.set} /></If>
     </If>
     <If when={!!host}><Note text={hostTarget(host!)} /></If>
-    <If when={!fp()}>
-      <Note text="先获取主机公钥，请通过可信渠道独立核对指纹。" />
-      <Action accent label="读取指纹" onPress={probe} disabled={busy() || !address().trim()} />
+    <If when={!adding && !fp()}>
+      <Action accent label={busy() ? "正在读取指纹…" : "读取指纹"} onPress={probe} disabled={busy() || !validTarget()} />
     </If>
     <If when={!!fp()}>
+      <If when={!verified()}><Note text="请通过可信渠道独立核对服务器指纹。" /></If>
       <View selectable><Text class="text-sm" style={{ color: theme().mint }}>{fp()}</Text></View>
       <If when={knownFps().includes(fp())}>
         <Note text="与本机 ~/.ssh/known_hosts 记录一致（只读比对）。" />
@@ -135,9 +164,9 @@ export function Connect() {
       <View class="flex-row gap-2"><Copy value={fp()} label="复制指纹" />
         <If when={!host}><Action label="更改地址" small disabled={busy()} onPress={() => { login.clear(); fp.set(""); knownFps.set([]); verified.set(false); }} /></If>
       </View>
-      <If when={!verified()}><Action label="我已核对指纹" disabled={busy()} onPress={() => verified.set(true)} /></If>
+      <If when={!verified()}><Action accent label="我已核对指纹" disabled={busy()} onPress={confirm} /></If>
     </If>
-    <If when={verified()}>
+    <If when={adding || verified()}>
       <If when={!host}>
         <If when={!ephemeral()}>
           <Title text="常规信息" />
@@ -155,6 +184,10 @@ export function Connect() {
       <If when={!stored}><LoginFields login={login} temporary={ephemeral()} bound={host?.ssh_key_name} /></If>
       <If when={!!host?.protected}><Field secret value={login.vault()} set={login.vault.set} label="凭据保管口令" /></If>
       <If when={!!host?.keychain}><Note text="使用本机系统密钥库中的凭据解锁。" /></If>
+      <If when={adding && workspace().hosts.length > 0}>
+        <Title text="跳板主机" />
+        <Route value={route()} set={route.set} />
+      </If>
       <If when={ephemeral()}><Note text="临时连接只打开终端，主机资料和指纹仅用于本次登录。" /></If>
       <If when={!adding}>
         <View class="flex-row flex-wrap items-center justify-end gap-2">
@@ -224,21 +257,20 @@ export function ManageHost(p: { host: HostSummary }) {
     dismiss();
     await refresh();
   });
-  const save = (connect: boolean) => run(async () => {
-    if (!/^\d+$/.test(port()) || Number(port()) < 1 || Number(port()) > 65535) throw new Error("请填写有效端口。");
-    let next = p.host;
-    if (changed()) {
-      next = await call<HostSummary>("edit_host", {
+  const save = (connect: boolean) => {
+    if (!changed()) {
+      if (connect) openHost(p.host, true);
+      return;
+    }
+    return saveProfile(() => {
+      if (!/^\d+$/.test(port()) || Number(port()) < 1 || Number(port()) > 65535) throw new Error("请填写有效端口。");
+      return call<HostSummary>("edit_host", {
         host_id: host.id, name: name().trim(), host: addr().trim(), port: Number(port()),
         username: user().trim(), tags: tags().trim(), group: group().trim() || null, jump: [...route()].reverse(),
         ...(replacing() ? { ...login.fields(), clear_saved_credential: true } : {}),
       });
-      await refresh();
-    }
-    if (!connect) { dismiss(); return; }
-    if (!next.unlocked || !next.fingerprint) { modal.set("unlock"); return; }
-    await openTerminal("open", { host_id: next.id });
-  });
+    }, connect);
+  };
   const surface = () => ({ backgroundColor: theme().bgSurface, borderColor: theme().borderSubtle });
   return <Panel title="主机详情" wide footer={<View class="flex-row gap-2">
     <Action label="保存修改" disabled={!ready() || !changed()} onPress={() => save(false)} />
@@ -271,22 +303,20 @@ export function ManageHost(p: { host: HostSummary }) {
     <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
       <Title text="SSH 登录" />
       <Field label="登录用户" value={user()} set={user.set} max={128} />
-      <If when={!host.fingerprint}><Note text="首次连接时核对主机指纹，再选择登录凭据。" /></If>
-      <If when={!!host.fingerprint}>
-        <View class="flex-row items-center gap-2">
-          <View class="min-w-0 flex-1"><Note text={credential()} /></View>
-          <Action small icon="key" label={replacing() ? "保留原凭据" : "更换凭据"} disabled={busy()}
-            onPress={() => { login.clear(); replacing.set(!replacing()); }} />
-        </View>
-        <If when={replacing()}>
-          <LoginFields login={login} />
-          <If when={!!host.keychain || !!host.protected || !!host.ssh_key_id}>
-            <Note warning text="保存后，新凭据会替换这台主机原来的登录凭据。" />
-          </If>
+      <If when={!p.host.fingerprint}><Note text="首次连接时核对主机指纹。" /></If>
+      <View class="flex-row items-center gap-2">
+        <View class="min-w-0 flex-1"><Note text={credential()} /></View>
+        <Action small icon="key" label={replacing() ? "保留原凭据" : "更换凭据"} disabled={busy()}
+          onPress={() => { login.clear(); replacing.set(!replacing()); }} />
+      </View>
+      <If when={replacing()}>
+        <LoginFields login={login} />
+        <If when={!!host.keychain || !!host.protected || !!host.ssh_key_id}>
+          <Note warning text="保存后，新凭据会替换这台主机原来的登录凭据。" />
         </If>
-        <If when={p.host.unlocked && !replacing()}>
-          <Action small quiet label="锁定凭据" disabled={busy() || changed()} onPress={() => change("lock")} />
-        </If>
+      </If>
+      <If when={p.host.unlocked && !replacing()}>
+        <Action small quiet label="锁定凭据" disabled={busy() || changed()} onPress={() => change("lock")} />
       </If>
     </View>
     <If when={workspace().hosts.length > 1 || route().length > 0}>
@@ -296,9 +326,9 @@ export function ManageHost(p: { host: HostSummary }) {
       </View>
     </If>
     <View class="flex-row flex-wrap gap-2">
-      <If when={p.host.unlocked}><Action small label="文件" onPress={() => showPanel("files", host.id)} /></If>
+      <If when={hostReady(p.host)}><Action small label="文件" onPress={() => showPanel("files", host.id)} /></If>
       <Action small label="记忆" onPress={() => showPanel("memory", host.id)} />
-      <If when={p.host.unlocked}><Action small label="资源" onPress={() => showPanel("resources", host.id)} /></If>
+      <If when={hostReady(p.host)}><Action small label="资源" onPress={() => showPanel("resources", host.id)} /></If>
       <Action small label="端口转发" onPress={() => showPanel("tunnels", host.id)} />
       <Action small label="到期提醒" onPress={() => showPanel("reminders", host.id)} />
     </View>

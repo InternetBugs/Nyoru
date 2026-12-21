@@ -96,3 +96,8 @@ export function hostTarget(host: HostSummary) {
   const address = host.host.includes(":") ? "[" + host.host + "]" : host.host;
   return `${host.username ? `${host.username}@` : ""}${address}${host.port && host.port !== 22 ? `:${host.port}` : ""}`;
 }
+
+export function hostReady(host?: HostSummary) {
+  // 本机用空字符串表示待核对。对端的主机摘要不包含指纹。
+  return !!host?.unlocked && host.fingerprint !== "";
+}

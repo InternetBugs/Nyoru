@@ -1,6 +1,7 @@
 import { View, signal } from "nsh";
 import { localCall } from "./client";
 import { currentHost } from "./hosts";
+import { hostReady } from "./model";
 import { busy, run, workspace } from "./session-state";
 import { loadReminders, reminders } from "./alerts";
 import { Action, Field, Note, Panel, Title } from "./ui";
@@ -60,7 +61,7 @@ export function Tunnels() {
   const hasDead = () => rows().some(r => !r.live);
   return <Panel title={"端口转发 · " + host.name}>
     <Note text="本地转发与 SOCKS5（-D）只在回环地址监听，支持多条规则与指定端口。反向转发由 SSH 服务端监听。" />
-    <If when={hasDead() && !!currentHost()?.unlocked}>
+    <If when={hasDead() && hostReady(currentHost())}>
       <Action small label="恢复已保存的失效转发" disabled={busy()} onPress={() => void run(async () => {
         await localCall("forward_restore", { host_id });
         await load();
@@ -96,8 +97,10 @@ export function Tunnels() {
     <If when={mode() === "socks5"}>
       <Field label="本地 SOCKS5 端口，留空随机" value={listen()} set={listen.set} max={5} />
     </If>
-    <If when={!currentHost()?.unlocked}><Note warning text="请先解锁主机凭据。" /></If>
-    <Action accent label={mode() === "reverse" ? "添加反向转发" : mode() === "socks5" ? "添加 SOCKS5 转发" : "添加本地转发"} disabled={busy() || !currentHost()?.unlocked || !valid()} onPress={add} />
+    <If when={!hostReady(currentHost())}>
+      <Note warning text={currentHost()?.fingerprint === "" ? "请先连接主机并核对指纹。" : "请先解锁主机凭据。"} />
+    </If>
+    <Action accent label={mode() === "reverse" ? "添加反向转发" : mode() === "socks5" ? "添加 SOCKS5 转发" : "添加本地转发"} disabled={busy() || !hostReady(currentHost()) || !valid()} onPress={add} />
   </Panel>;
 }
 

@@ -1,6 +1,6 @@
 import { Storage, batch, computed, signal } from "nsh";
 import { call, client, currentRoute, describeError, localCall, setRoute, RpcError, type Rpc } from "./client";
-import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
+import { hostReady, type HostSummary, type Identity, type SessionSummary, type Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
 import { loadSettings } from "./settings";
@@ -198,7 +198,9 @@ async function loadList() {
   if (!peer() && identity()?.local) void pollInbox(fresh, identity()!).catch(cause => { if (!peer()) report(cause); });
 }
 
-export async function refresh() {
+export async function refresh(afterWrite = false) {
+  // 保存前发出的列表查询可能还没有新主机，等它结束后再读一次。
+  if (afterWrite && refreshing) await refreshing.catch(() => {});
   if (!refreshing) refreshing = loadList().finally(() => { refreshing = undefined; });
   return refreshing;
 }
@@ -332,7 +334,7 @@ export function openHost(host: HostSummary, force = false) {
     if (live.length) { showPanel("host-sessions", host.id); return; }
   }
   if (peer() && identity()?.role === "observe") { report(new Error("此身份仅允许旁观。")); return; }
-  if (!host.unlocked) {
+  if (!hostReady(host)) {
     if (peer()) report(new Error("请先在执行设备上解锁凭据。"));
     else showPanel("unlock", host.id);
     return;
