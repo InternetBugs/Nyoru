@@ -28,8 +28,9 @@ impl Snippets {
 
     /// 按更新时间倒序，同一秒内后写入的在前，列表展示稳定。
     pub fn list(&self) -> Result<Value> {
-        let mut q = self.conn
-            .prepare("SELECT id,name,body,updated FROM snippets ORDER BY updated DESC, rowid DESC")?;
+        let mut q = self.conn.prepare(
+            "SELECT id,name,body,updated FROM snippets ORDER BY updated DESC, rowid DESC",
+        )?;
         let rows = q.query_map([], |r| {
             Ok(json!({
                 "id": r.get::<_,String>(0)?,
@@ -100,7 +101,8 @@ impl Snippets {
     pub fn delete(&self, id: &str) -> Result<()> {
         ensure!(
             self.conn
-                .execute("DELETE FROM snippets WHERE id=?1", [id])? == 1,
+                .execute("DELETE FROM snippets WHERE id=?1", [id])?
+                == 1,
             "SNIPPET_NOT_FOUND"
         );
         Ok(())

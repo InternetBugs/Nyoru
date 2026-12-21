@@ -254,7 +254,8 @@ fn parse_osc7_cwd(raw: &str) -> Option<String> {
         i += 1;
     }
     let decoded = String::from_utf8(bytes).ok()?;
-    if decoded.starts_with('/') && !decoded.contains('\0') && !decoded.split('/').any(|s| s == "..") {
+    if decoded.starts_with('/') && !decoded.contains('\0') && !decoded.split('/').any(|s| s == "..")
+    {
         Some(decoded)
     } else {
         None
