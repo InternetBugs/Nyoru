@@ -13,10 +13,14 @@ import circle
 
 PANEL = r'''
 await app.waitFor("id:workspace-ready", {timeout: 10000});
-await app.press("id:devices");
-await app.waitFor("text:联合恢复");
-await app.press("联合恢复");
 console.log("STEP workspace");
+await app.waitFor("id:devices", {timeout: 10000});
+await app.press("id:devices");
+console.log("STEP devices");
+await app.waitFor("id:circle-recovery", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
+await app.press("id:circle-recovery");
+console.log("STEP recovery");
 '''
 
 

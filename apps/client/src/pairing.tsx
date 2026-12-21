@@ -269,7 +269,7 @@ export function Pairing() {
             confirm.set("");
             mode.set("bin");
           })} />
-          <Action small quiet icon="shield" label="联合恢复" onPress={() => showPanel("recovery")} />
+          <Action small quiet icon="shield" id="circle-recovery" label="联合恢复" disabled={busy()} onPress={() => showPanel("recovery")} />
         </If>
       </View>
       <If when={mode() === "bin"}>

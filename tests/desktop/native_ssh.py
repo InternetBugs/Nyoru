@@ -63,7 +63,7 @@ async def run_steps(run, steps, entry):
         await e2e.stop(process)
     if process.returncode:
         # Never echo the native test log. It may include a complete screen.
-        for step in ("workspace", "pin", "invited", "paired", "peer", "observe", "takeover", "record", "typed", "entered", "answer",
+        for step in ("workspace", "devices", "recovery", "pin", "invited", "paired", "peer", "observe", "takeover", "record", "typed", "entered", "answer",
                      "replay", "sftp", "edit", "handoff", "offered", "local", "forward", "reverse", "backup", "restore"):
             if ("STEP " + step).encode() in output:
                 print("STEP", step)
