@@ -17,7 +17,12 @@ impl Store {
             None => None,
         })
     }
-    pub fn recovery_config_set(&self, workspace: &str, devices: &Value, required: u64) -> Result<()> {
+    pub fn recovery_config_set(
+        &self,
+        workspace: &str,
+        devices: &Value,
+        required: u64,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO recovery_config(id,workspace,devices,required) VALUES(1,?1,?2,?3)
              ON CONFLICT(id) DO UPDATE SET workspace=excluded.workspace,devices=excluded.devices,required=excluded.required",
@@ -26,7 +31,13 @@ impl Store {
         Ok(())
     }
     /// 确认请求幂等登记：同一接入重复 ask 不覆盖既有记录。
-    pub fn recovery_request_upsert(&self, workspace: &str, intake: &str, device: &str, asker: &str) -> Result<()> {
+    pub fn recovery_request_upsert(
+        &self,
+        workspace: &str,
+        intake: &str,
+        device: &str,
+        asker: &str,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO recovery_requests(workspace,intake,device,asker,created,confirmed)
              VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(workspace,intake) DO NOTHING",
@@ -34,7 +45,11 @@ impl Store {
         )?;
         Ok(())
     }
-    pub fn recovery_request(&self, workspace: &str, intake: &str) -> Result<Option<(String, bool, Option<Value>)>> {
+    pub fn recovery_request(
+        &self,
+        workspace: &str,
+        intake: &str,
+    ) -> Result<Option<(String, bool, Option<Value>)>> {
         let row = self
             .conn
             .query_row(
@@ -52,7 +67,12 @@ impl Store {
         };
         Ok(Some((device, confirmed, proof)))
     }
-    pub fn recovery_request_confirm(&self, workspace: &str, intake: &str, proof: &Value) -> Result<()> {
+    pub fn recovery_request_confirm(
+        &self,
+        workspace: &str,
+        intake: &str,
+        proof: &Value,
+    ) -> Result<()> {
         ensure!(
             self.conn.execute(
                 "UPDATE recovery_requests SET confirmed=1,proof=?3
@@ -111,7 +131,12 @@ impl Store {
         let Some((workspace, device, confirmed, granted)) = row else {
             return Ok(None);
         };
-        Ok(Some((workspace, device, serde_json::from_str(&confirmed)?, granted)))
+        Ok(Some((
+            workspace,
+            device,
+            serde_json::from_str(&confirmed)?,
+            granted,
+        )))
     }
     /// 追加一条确认证明并返回最新确认列表；同一设备重复确认报错。
     pub fn recovery_intake_confirm(&self, id: &str, proof: &Value) -> Result<Value> {
@@ -158,14 +183,14 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |r| {
             let confirmed: String = r.get(4)?;
-            let confirmed: Vec<String> =
-                serde_json::from_str::<Value>(&confirmed).unwrap_or_default()
-                    .as_array()
-                    .map_or(Vec::new(), |list| {
-                        list.iter()
-                            .map(|p| p["device"].as_str().unwrap_or_default().to_owned())
-                            .collect()
-                    });
+            let confirmed: Vec<String> = serde_json::from_str::<Value>(&confirmed)
+                .unwrap_or_default()
+                .as_array()
+                .map_or(Vec::new(), |list| {
+                    list.iter()
+                        .map(|p| p["device"].as_str().unwrap_or_default().to_owned())
+                        .collect()
+                });
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "workspace": r.get::<_, String>(1)?,
@@ -263,7 +288,13 @@ impl Store {
         self.backup_config()
     }
     /// 认领管理身份（同一接入重复 claim 幂等）。
-    pub fn recovery_claim(&self, workspace: &str, intake: &str, device: &str, granted_by: &str) -> Result<()> {
+    pub fn recovery_claim(
+        &self,
+        workspace: &str,
+        intake: &str,
+        device: &str,
+        granted_by: &str,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO recovery_claims(workspace,intake,device,granted_by,created)
              VALUES(?1,?2,?3,?4,?5)",

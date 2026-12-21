@@ -1,13 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
-mod rpc;
 mod relay;
+mod rpc;
 mod tls;
 mod wire;
 
-pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE, RpcDirection, RpcProgress};
 pub use relay::{RelayServer, RelayTicket};
+pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE, RpcDirection, RpcProgress};
 
 #[cfg(test)]
 mod tests;

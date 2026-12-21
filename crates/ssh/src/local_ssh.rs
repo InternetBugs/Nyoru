@@ -43,10 +43,7 @@ pub fn ssh_dir() -> Option<PathBuf> {
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw
-        .strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("~\\"))
-    {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         if let Some(home) = home_dir() {
             return home.join(rest);
         }
@@ -179,10 +176,7 @@ fn finish_block(block: RawBlock, defaults: &mut BlockDefaults, out: &mut Vec<Ssh
         if alias.contains('*') || alias.contains('?') || alias.starts_with('!') {
             continue;
         }
-        let hostname = block
-            .hostname
-            .clone()
-            .unwrap_or_else(|| alias.to_owned());
+        let hostname = block.hostname.clone().unwrap_or_else(|| alias.to_owned());
         if hostname.is_empty()
             || hostname.len() > 253
             || !hostname
@@ -254,11 +248,7 @@ fn expand_include_paths(pattern: &str, base_dir: &Path) -> Vec<PathBuf> {
         expand_tilde(raw)
     } else {
         let p = PathBuf::from(raw);
-        if p.is_absolute() {
-            p
-        } else {
-            base_dir.join(p)
-        }
+        if p.is_absolute() { p } else { base_dir.join(p) }
     };
     let text = path.to_string_lossy();
     if !text.contains('*') && !text.contains('?') {
@@ -544,8 +534,17 @@ Host app web
         let sample = "example.test,[example.test]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n";
         let parsed = parse_known_hosts(sample);
         assert_eq!(parsed.len(), 2);
-        assert_eq!(match_known_host_fingerprints(&parsed, "example.test", 22).len(), 1);
-        assert_eq!(match_known_host_fingerprints(&parsed, "example.test", 2222).len(), 1);
-        assert_eq!(match_known_host_fingerprints(&parsed, "example.test", 2200).len(), 0);
+        assert_eq!(
+            match_known_host_fingerprints(&parsed, "example.test", 22).len(),
+            1
+        );
+        assert_eq!(
+            match_known_host_fingerprints(&parsed, "example.test", 2222).len(),
+            1
+        );
+        assert_eq!(
+            match_known_host_fingerprints(&parsed, "example.test", 2200).len(),
+            0
+        );
     }
 }

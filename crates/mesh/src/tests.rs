@@ -146,10 +146,17 @@ async fn relay_rejects_bad_ticket_without_consuming_the_route() -> Result<()> {
     let server = tokio::spawn(relay.run());
     let wrong = RelayTicket::new(addr, "shared", "wrong-secret")?;
     let ticket = RelayTicket::new(addr, "shared", "test-secret")?;
-    let rejected = timeout(Duration::from_secs(2), relay::connect(&wrong, relay::Role::SyncSend)).await;
+    let rejected = timeout(
+        Duration::from_secs(2),
+        relay::connect(&wrong, relay::Role::SyncSend),
+    )
+    .await;
     assert!(matches!(rejected, Ok(Err(Error::Authentication))));
     let (a, b, _, update) = setup().await?;
-    let (sent, received) = tokio::join!(a.send_via_relay(&ticket, &update), b.receive_via_relay(&ticket));
+    let (sent, received) = tokio::join!(
+        a.send_via_relay(&ticket, &update),
+        b.receive_via_relay(&ticket)
+    );
     sent?;
     assert_eq!(received?.version, 1);
     server.abort();
@@ -184,11 +191,7 @@ async fn relay_rpc_keeps_the_end_to_end_protocol() -> Result<()> {
     a.pair_rpc(b.anchor())?;
     b.pair_rpc(a.anchor())?;
     let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap(), b"rpc-relay-token").await?;
-    let ticket = RelayTicket::new(
-        relay.local_addr()?,
-        "rpc-route",
-        b"rpc-relay-token",
-    )?;
+    let ticket = RelayTicket::new(relay.local_addr()?, "rpc-route", b"rpc-relay-token")?;
     let relay_task = tokio::spawn(relay.run());
     let request = b"{\"method\":\"observe\"}";
     let (reply, served) = tokio::join!(
@@ -213,7 +216,10 @@ fn restored_identity_requires_matching_key_and_never_rewinds_versions() -> Resul
     let peer = Node::new("lab")?;
     let mut mixed = node.identity_material();
     mixed.private_key = peer.identity_material().private_key;
-    assert!(matches!(Node::from_identity("lab", mixed), Err(Error::Identity)));
+    assert!(matches!(
+        Node::from_identity("lab", mixed),
+        Err(Error::Identity)
+    ));
     let restored = Node::from_identity("lab", node.identity_material())?;
     assert_eq!(restored.anchor(), node.anchor());
     restored.pair(peer.anchor(), [Scope::host("h")])?;

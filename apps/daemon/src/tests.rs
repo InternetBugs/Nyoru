@@ -75,9 +75,7 @@ impl Lab {
     }
 
     async fn relay(&mut self) -> Arc<relay::Relay> {
-        let relay = relay::Relay::connect(self.home.clone())
-            .await
-            .unwrap();
+        let relay = relay::Relay::connect(self.home.clone()).await.unwrap();
         let check = self.received.recv().await.unwrap();
         assert!(check.token == self.owner && check.worker_token == self.worker && !check.web);
         assert_eq!(check.request, json!({"op":"whoami"}));

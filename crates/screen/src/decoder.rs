@@ -107,21 +107,15 @@ impl Decoder {
                 if let Some((code, body)) = raw.split_once(';') {
                     match code {
                         "0" | "2" => {
-                            let clean: String = body
-                                .chars()
-                                .filter(|c| !c.is_control())
-                                .take(256)
-                                .collect();
+                            let clean: String =
+                                body.chars().filter(|c| !c.is_control()).take(256).collect();
                             if !clean.is_empty() {
                                 emit(&format!("\x1b]2;{clean}\x07"));
                             }
                         }
                         "7" => {
-                            let clean: String = body
-                                .chars()
-                                .filter(|c| !c.is_control())
-                                .take(512)
-                                .collect();
+                            let clean: String =
+                                body.chars().filter(|c| !c.is_control()).take(512).collect();
                             if !clean.is_empty() {
                                 emit(&format!("\x1b]7;{clean}\x07"));
                             }

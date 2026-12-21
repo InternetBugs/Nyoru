@@ -116,7 +116,11 @@ impl Node {
         }
     }
 
-    pub async fn rpc_via_relay(&self, ticket: &crate::RelayTicket, bytes: &[u8]) -> Result<Vec<u8>> {
+    pub async fn rpc_via_relay(
+        &self,
+        ticket: &crate::RelayTicket,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>> {
         let peer = self.rpc_peer()?;
         if !(1..=MAX_RPC_REQUEST).contains(&bytes.len()) {
             return Err(Error::Invalid);

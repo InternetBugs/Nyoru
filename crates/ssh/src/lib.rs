@@ -88,7 +88,10 @@ enum HostKey {
     Pinned(Fingerprint),
     /// 反向转发（-R）：链尾连接校验指纹后，服务端回开的
     /// forwarded-tcpip 通道转回本机 local 端口。
-    PinnedReverse { expected: Fingerprint, local: u16 },
+    PinnedReverse {
+        expected: Fingerprint,
+        local: u16,
+    },
 }
 
 #[derive(Debug)]
@@ -207,8 +210,7 @@ const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 pub fn agent_available() -> bool {
     #[cfg(unix)]
     {
-        std::env::var_os("SSH_AUTH_SOCK")
-            .is_some_and(|p| std::path::Path::new(&p).exists())
+        std::env::var_os("SSH_AUTH_SOCK").is_some_and(|p| std::path::Path::new(&p).exists())
     }
     #[cfg(windows)]
     {
@@ -220,10 +222,7 @@ pub fn agent_available() -> bool {
     }
 }
 
-async fn authenticate_with_agent(
-    client: &mut client::Handle<HostKey>,
-    user: &str,
-) -> Result<bool> {
+async fn authenticate_with_agent(client: &mut client::Handle<HostKey>, user: &str) -> Result<bool> {
     #[cfg(unix)]
     {
         let mut agent = russh::keys::agent::client::AgentClient::connect_env()
@@ -316,12 +315,16 @@ async fn read_key_file(path: &str) -> Result<Zeroizing<String>> {
     let expanded = local_ssh::expand_tilde(path);
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let meta = std::fs::metadata(&expanded).map_err(|_| anyhow!("无法读取私钥文件"))?;
-        ensure!(meta.is_file() && meta.len() <= 128 * 1024, "SSH 私钥文件无效或过大");
+        ensure!(
+            meta.is_file() && meta.len() <= 128 * 1024,
+            "SSH 私钥文件无效或过大"
+        );
         std::fs::read(&expanded).map_err(|_| anyhow!("无法读取私钥文件"))
     })
     .await
     .map_err(|_| anyhow!("读取私钥文件失败"))??;
-    let pem = Zeroizing::new(String::from_utf8(bytes).map_err(|_| anyhow!("SSH 私钥文件不是 UTF-8"))?);
+    let pem =
+        Zeroizing::new(String::from_utf8(bytes).map_err(|_| anyhow!("SSH 私钥文件不是 UTF-8"))?);
     ensure!(pem.contains("PRIVATE KEY"), "SSH 私钥文件格式无效");
     Ok(pem)
 }
@@ -348,9 +351,9 @@ async fn authenticate(
                     .await
                 {
                     Ok(client::KeyboardInteractiveAuthResponse::Success) => true,
-                    Ok(client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. })
-                        if prompts.len() == 1 && !prompts[0].echo =>
-                    {
+                    Ok(client::KeyboardInteractiveAuthResponse::InfoRequest {
+                        prompts, ..
+                    }) if prompts.len() == 1 && !prompts[0].echo => {
                         matches!(
                             client
                                 .authenticate_keyboard_interactive_respond(vec![pw.to_string()])
@@ -465,7 +468,9 @@ pub async fn respond_interactive(
 ) -> Result<ConnectOutcome> {
     let reply = timeout(
         SETUP_TIMEOUT,
-        pending.client.authenticate_keyboard_interactive_respond(responses),
+        pending
+            .client
+            .authenticate_keyboard_interactive_respond(responses),
     )
     .await
     .map_err(|_| anyhow!("SSH 交互验证超时"))?
@@ -661,9 +666,7 @@ pub async fn exec(config: Config, command: &str) -> Result<ExecResult> {
 /// Each hop enforces SETUP_TIMEOUT independently so multi-hop chains don't
 /// exhaust a single shared handshake budget.
 pub async fn exec_chain(chain: Vec<Config>, command: &str) -> Result<ExecResult> {
-    let mut session = open_chain(chain)
-        .await
-        .map_err(|e| e.context(BeforeExec))?;
+    let mut session = open_chain(chain).await.map_err(|e| e.context(BeforeExec))?;
     timeout(EXEC_TIMEOUT, run(&mut session.channel, command))
         .await
         .map_err(|_| anyhow!("SSH 命令超时，结果未知"))?
@@ -697,9 +700,13 @@ async fn hop(
 ) -> Result<client::Handle<HostKey>> {
     let connect = |handler: HostKey| async move {
         match prev {
-            None => client::connect(client_config(), (config.host.as_str(), config.port), handler)
-                .await
-                .map_err(hop_error),
+            None => client::connect(
+                client_config(),
+                (config.host.as_str(), config.port),
+                handler,
+            )
+            .await
+            .map_err(hop_error),
             Some(client) => {
                 let stream = client
                     .channel_open_direct_tcpip(
@@ -750,7 +757,10 @@ async fn chain_client_reverse(
         bail!("INVALID_ARGUMENT");
     };
     let tail = match pinned(&last)? {
-        HostKey::Pinned(expected) => HostKey::PinnedReverse { expected, local: local_port },
+        HostKey::Pinned(expected) => HostKey::PinnedReverse {
+            expected,
+            local: local_port,
+        },
         _ => bail!("INVALID_ARGUMENT"),
     };
     let mut hops = chain.into_iter();

@@ -197,7 +197,9 @@ impl Store {
                 )?;
                 return Ok(Some(reply));
             }
-            return Ok(Some(ok(json!({"pending":true,"request_id":request,"expires":expires}))));
+            return Ok(Some(ok(
+                json!({"pending":true,"request_id":request,"expires":expires}),
+            )));
         }
         Ok(Some(match result {
             Some(raw) => serde_json::from_str(&raw)
@@ -347,20 +349,24 @@ impl Store {
     }
     pub fn extension_set(&self, id: &str, enabled: bool) -> Result<()> {
         ensure!(
-            self.conn
-                .execute("UPDATE extensions SET enabled=?2 WHERE id=?1", params![id, enabled])?
-                == 1,
+            self.conn.execute(
+                "UPDATE extensions SET enabled=?2 WHERE id=?1",
+                params![id, enabled]
+            )? == 1,
             "NOT_FOUND"
         );
         Ok(())
     }
     pub fn extension_remove(&self, id: &str) -> Result<()> {
         ensure!(
-            self.conn.execute("DELETE FROM extensions WHERE id=?1", [id])? == 1,
+            self.conn
+                .execute("DELETE FROM extensions WHERE id=?1", [id])?
+                == 1,
             "NOT_FOUND"
         );
         // 吊销同 id 的 agent 行：token 立即失效，authenticate 报 FORBIDDEN。
-        self.conn.execute("UPDATE agents SET revoked=1 WHERE id=?1", [id])?;
+        self.conn
+            .execute("UPDATE agents SET revoked=1 WHERE id=?1", [id])?;
         Ok(())
     }
     /// 扩展执行边界（dispatch 入口逐请求调用）：op 必须在该扩展声明的

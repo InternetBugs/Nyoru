@@ -100,8 +100,8 @@ fn cli() -> Command {
                 .help("Keep printing one sample every N seconds"),
         )
         .group(ArgGroup::new("helper_mode").args(["once", "interval"]).required(true));
-    let schema = Command::new("agent-schema")
-        .about("Print the public Agent RPC request schema offline");
+    let schema =
+        Command::new("agent-schema").about("Print the public Agent RPC request schema offline");
     cli.subcommand(rpc)
         .subcommand(mcp)
         .subcommand(helper)
@@ -346,12 +346,17 @@ $p=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter 'IDProcess>0
 #[cfg(not(windows))]
 fn sample_machine() -> Value {
     fn cpu_ticks() -> Option<(f64, f64)> {
-        let line = std::fs::read_to_string("/proc/stat").ok()?.lines().next()?.to_string();
+        let line = std::fs::read_to_string("/proc/stat")
+            .ok()?
+            .lines()
+            .next()?
+            .to_string();
         let mut fields = line.split_whitespace();
         fields.next()?;
         let values: Vec<f64> = fields.filter_map(|v| v.parse::<f64>().ok()).collect();
         let total: f64 = values.iter().sum();
-        let idle = values.get(3).copied().unwrap_or(0.0) + values.get(4).copied().unwrap_or(0.0)
+        let idle = values.get(3).copied().unwrap_or(0.0)
+            + values.get(4).copied().unwrap_or(0.0)
             + values.get(7).copied().unwrap_or(0.0);
         Some((total, total - idle))
     }
@@ -361,16 +366,28 @@ fn sample_machine() -> Value {
             return out;
         };
         for entry in dir.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) else {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u64>().ok())
+            else {
                 continue;
             };
             let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
                 continue;
             };
-            let Some(open) = stat.rfind('(') else { continue };
-            let Some(close) = stat.rfind(')') else { continue };
-            let Some(name) = stat.get(open + 1..close) else { continue };
-            let Some(rest) = stat.get(close + 2..) else { continue };
+            let Some(open) = stat.rfind('(') else {
+                continue;
+            };
+            let Some(close) = stat.rfind(')') else {
+                continue;
+            };
+            let Some(name) = stat.get(open + 1..close) else {
+                continue;
+            };
+            let Some(rest) = stat.get(close + 2..) else {
+                continue;
+            };
             let mut fields = rest.split_whitespace();
             let (Some(utime), Some(stime)) = (fields.nth(11), fields.next()) else {
                 continue;
@@ -390,9 +407,7 @@ fn sample_machine() -> Value {
     let window_s = HELPER_WINDOW_MS as f64 / 1000.0;
     // 占用率 = 窗口内 CPU 节拍增量占全部节拍的比例；假设 CLK_TCK=100。
     let cpu_percent = match (first_cpu, second_cpu) {
-        (Some((t1, b1)), Some((t2, b2))) if t2 > t1 => {
-            Some(100.0 * (b2 - b1) / (t2 - t1))
-        }
+        (Some((t1, b1)), Some((t2, b2))) if t2 > t1 => Some(100.0 * (b2 - b1) / (t2 - t1)),
         _ => None,
     };
     let mut procs: Vec<Value> = second_procs
@@ -418,9 +433,11 @@ fn sample_machine() -> Value {
         .ok()
         .map(|text| {
             let field = |key: &str| {
-                text.lines()
-                    .find(|l| l.starts_with(key))
-                    .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))
+                text.lines().find(|l| l.starts_with(key)).and_then(|l| {
+                    l.split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<f64>().ok())
+                })
             };
             let total = field("MemTotal:");
             let available = field("MemAvailable:").or_else(|| field("MemFree:"));
@@ -441,11 +458,17 @@ fn sample_machine() -> Value {
                 .skip(1)
                 .filter_map(|line| {
                     let fields: Vec<&str> = line.split_whitespace().collect();
-                    if fields.len() < 6 { return None; }
-                    let (Ok(total), Ok(free)) = (fields[1].parse::<f64>(), fields[3].parse::<f64>()) else {
+                    if fields.len() < 6 {
+                        return None;
+                    }
+                    let (Ok(total), Ok(free)) =
+                        (fields[1].parse::<f64>(), fields[3].parse::<f64>())
+                    else {
                         return None;
                     };
-                    if total <= 0.0 { return None; }
+                    if total <= 0.0 {
+                        return None;
+                    }
                     Some(json!({
                         "mount": fields[fields.len() - 1],
                         "total": total / 1048576.0,

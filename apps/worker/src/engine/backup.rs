@@ -26,7 +26,15 @@ pub(super) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
 }
 
 /// UTC 时间戳，文件名即排序键：nyoru-backup-YYYYMMDDTHHMMSSZ.nyoru-backup。
@@ -56,14 +64,12 @@ pub(super) fn backup_key(passphrase: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
 
 pub(super) fn backup_seal(payload: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let rng = ring::rand::SystemRandom::new();
-    let salt: [u8; 16] =
-        ring::rand::generate::<[u8; 16]>(&rng)
-            .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
-            .expose();
-    let nonce: [u8; 12] =
-        ring::rand::generate::<[u8; 12]>(&rng)
-            .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
-            .expose();
+    let salt: [u8; 16] = ring::rand::generate::<[u8; 16]>(&rng)
+        .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
+        .expose();
+    let nonce: [u8; 12] = ring::rand::generate::<[u8; 12]>(&rng)
+        .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?
+        .expose();
     let key = backup_key(passphrase, &salt);
     let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key[..])
         .map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
@@ -229,7 +235,9 @@ pub(super) fn backup_create_new(path: &Path, bytes: &[u8]) -> std::io::Result<()
 /// 目录滚动：只清理本产品命名（nyoru-backup-*.nyoru-backup）的文件，
 /// 按文件名序保留最近 keep 个；删除失败留待下次备份再试。
 pub(super) fn backup_retain(dir: &str, keep: usize) {
-    let Ok(names) = std::fs::read_dir(dir) else { return };
+    let Ok(names) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files: Vec<String> = names
         .flatten()
         .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
@@ -257,7 +265,10 @@ pub(super) fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
     let host = e["host"].as_str().ok_or_else(bad)?;
     catalog::validate_endpoint_host(host).map_err(|_| bad())?;
     let username = e["username"].as_str().ok_or_else(bad)?;
-    ensure!(!username.is_empty() && username.len() <= 128, "BACKUP_DECRYPT");
+    ensure!(
+        !username.is_empty() && username.len() <= 128,
+        "BACKUP_DECRYPT"
+    );
     let port = e["port"]
         .as_u64()
         .filter(|p| (1..=65535).contains(p))
@@ -267,7 +278,10 @@ pub(super) fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
         Some(Value::String(s)) => s.as_str(),
         _ => return Err(bad()),
     };
-    ensure!(fingerprint.is_empty() || (fingerprint.starts_with("SHA256:") && fingerprint.len() == 50), "BACKUP_DECRYPT");
+    ensure!(
+        fingerprint.is_empty() || (fingerprint.starts_with("SHA256:") && fingerprint.len() == 50),
+        "BACKUP_DECRYPT"
+    );
     let tags = match e.get("tags") {
         None | Some(Value::Null) => "",
         Some(Value::String(s)) => s.as_str(),
