@@ -13,3 +13,4 @@ apps/target/
 *.tsbuildinfo
 **/.DS_Store
 /release/
+**/target/
