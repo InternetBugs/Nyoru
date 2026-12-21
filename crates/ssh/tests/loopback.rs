@@ -371,6 +371,36 @@ async fn exec_rejection_overflow_and_timeout_do_not_replay() {
 }
 
 #[tokio::test]
+async fn generated_login_key_and_connection_stages() {
+    use nyoru_ssh::{ConnectOutcome, ConnectionStage, connect_with_progress, keys::LoginKey};
+    let (mut cfg, server) = mock().await;
+    let key = LoginKey::generate().unwrap();
+    cfg.auth = Auth::PrivateKey {
+        pem: key.private.to_string(),
+        passphrase: None,
+    };
+    let mut stages = Vec::new();
+    let result = connect_with_progress(vec![cfg], |step| stages.push(step))
+        .await
+        .unwrap();
+    assert!(matches!(result, ConnectOutcome::Connected(_)));
+    assert_eq!(
+        stages,
+        [
+            ConnectionStage::Handshake,
+            ConnectionStage::Authenticate,
+            ConnectionStage::Terminal
+        ]
+    );
+    drop(result);
+    assert!(
+        observed(server)
+            .await
+            .contains(&Event::Key(key.fingerprint))
+    );
+}
+
+#[tokio::test]
 async fn encrypted_in_memory_key_and_missing_exit_status() {
     let (mut cfg, server) = mock().await;
     let client = key();

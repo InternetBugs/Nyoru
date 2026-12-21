@@ -403,19 +403,35 @@ async fn authenticate(
     Ok(())
 }
 
-/// Start an SSH connection over a jump chain, returning either a ready shell
-/// or a keyboard-interactive prompt challenge for the user to answer.
-pub async fn connect_chain_interactive(mut chain: Vec<Config>) -> Result<ConnectOutcome> {
+/// Progress callbacks receive protocol stages only, never prompts or credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionStage {
+    Jump(usize),
+    Handshake,
+    Authenticate,
+    Terminal,
+}
+
+pub async fn connect_chain_interactive(chain: Vec<Config>) -> Result<ConnectOutcome> {
+    connect_with_progress(chain, |_| {}).await
+}
+
+pub async fn connect_with_progress(
+    mut chain: Vec<Config>,
+    mut progress: impl FnMut(ConnectionStage),
+) -> Result<ConnectOutcome> {
     let Some(last) = chain.pop() else {
         bail!("INVALID_ARGUMENT");
     };
     let (cols, rows) = (last.cols, last.rows);
     ensure!(cols > 0 && rows > 0, "终端尺寸必须大于零");
     let mut prev = None;
-    for hop_cfg in chain {
+    for (index, hop_cfg) in chain.into_iter().enumerate() {
+        progress(ConnectionStage::Jump(index + 1));
         let key = pinned(&hop_cfg)?;
         prev = Some(hop(prev, hop_cfg, key).await?);
     }
+    progress(ConnectionStage::Handshake);
     let key = pinned(&last)?;
     let host = last.host.clone();
     let port = last.port;
@@ -440,15 +456,27 @@ pub async fn connect_chain_interactive(mut chain: Vec<Config>) -> Result<Connect
     .await
     .map_err(|_| anyhow!("SSH 连接超时"))??;
 
+    progress(ConnectionStage::Authenticate);
     if matches!(last.auth, Auth::KeyboardInteractive { ref answers } if answers.is_empty()) {
-        let reply = client
-            .authenticate_keyboard_interactive_start(user, None)
+        let reply = timeout(SETUP_TIMEOUT, client.authenticate_keyboard_interactive_start(user, None))
             .await
+            .map_err(|_| anyhow!("SSH 交互验证超时"))?
             .map_err(|_| anyhow!("SSH 交互验证启动失败"))?;
-        return finish_kb_step(client, reply, cols, rows).await;
+        return finish_kb_step(client, reply, cols, rows, progress).await;
     }
 
-    authenticate(&mut client, user, last.auth).await?;
+    timeout(SETUP_TIMEOUT, authenticate(&mut client, user, last.auth))
+        .await
+        .map_err(|_| anyhow!("SSH 身份验证超时"))??;
+    progress(ConnectionStage::Terminal);
+    start_terminal(client, cols, rows).await
+}
+
+async fn start_terminal(
+    client: client::Handle<HostKey>,
+    cols: u16,
+    rows: u16,
+) -> Result<ConnectOutcome> {
     let channel = timeout(SETUP_TIMEOUT, client.channel_open_session())
         .await
         .map_err(|_| anyhow!("SSH 会话通道打开超时"))?
@@ -461,9 +489,18 @@ pub async fn connect_chain_interactive(mut chain: Vec<Config>) -> Result<Connect
 
 /// Continue a parked keyboard-interactive authentication challenge.
 pub async fn respond_interactive(
-    mut pending: PendingAuth,
+    pending: PendingAuth,
     responses: Vec<String>,
 ) -> Result<ConnectOutcome> {
+    respond_with_progress(pending, responses, |_| {}).await
+}
+
+pub async fn respond_with_progress(
+    mut pending: PendingAuth,
+    responses: Vec<String>,
+    mut progress: impl FnMut(ConnectionStage),
+) -> Result<ConnectOutcome> {
+    progress(ConnectionStage::Authenticate);
     let reply = timeout(
         SETUP_TIMEOUT,
         pending.client.authenticate_keyboard_interactive_respond(responses),
@@ -471,7 +508,7 @@ pub async fn respond_interactive(
     .await
     .map_err(|_| anyhow!("SSH 交互验证超时"))?
     .map_err(|_| anyhow!("SSH 交互验证应答失败"))?;
-    finish_kb_step(pending.client, reply, pending.cols, pending.rows).await
+    finish_kb_step(pending.client, reply, pending.cols, pending.rows, progress).await
 }
 
 async fn finish_kb_step(
@@ -479,17 +516,12 @@ async fn finish_kb_step(
     reply: client::KeyboardInteractiveAuthResponse,
     cols: u16,
     rows: u16,
+    mut progress: impl FnMut(ConnectionStage),
 ) -> Result<ConnectOutcome> {
     match reply {
         client::KeyboardInteractiveAuthResponse::Success => {
-            let channel = timeout(SETUP_TIMEOUT, client.channel_open_session())
-                .await
-                .map_err(|_| anyhow!("SSH 会话通道打开超时"))?
-                .map_err(|_| anyhow!("SSH 会话通道打开失败"))?;
-            let shell = timeout(SETUP_TIMEOUT, pty(Session { client, channel }, cols, rows))
-                .await
-                .map_err(|_| anyhow!("SSH 终端连接超时"))??;
-            Ok(ConnectOutcome::Connected(shell))
+            progress(ConnectionStage::Terminal);
+            start_terminal(client, cols, rows).await
         }
         client::KeyboardInteractiveAuthResponse::Failure { .. } => {
             bail!("SSH 身份验证失败");

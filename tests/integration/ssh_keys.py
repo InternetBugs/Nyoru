@@ -77,7 +77,14 @@ async def exercise(run):
     await write("unlock", host_id=first["id"], auth=auth)
     await write("open", host_id=second["id"], denied={"CREDENTIAL_REQUIRED"})
     for op, args in [("open", {"host_id": first["id"]}), ("quick_open", {**endpoint, "auth": auth})]:
-        session = await write(op, **args)
+        trace = uuid4().hex
+        session = await write(op, connection_id=trace, **args)
+        log = await rpc(owner, "connection_log", connection_id=trace)
+        check([entry["step"] for entry in log] == ["handshake", "authenticate", "terminal"],
+              "SSH stages out of order")
+        check(not await rpc(owner, "connection_log", connection_id=trace, viewer="other"),
+              "connection stages visible to another window")
+        await rpc(run.muse, "connection_log", connection_id=trace, denied={"FORBIDDEN"})
         await e2e.observe(owner, session["session_id"], "PROMPT 1")
         await write("close", session_id=session["session_id"], epoch=session["epoch"])
     await write("edit_host", host_id=second["id"], auth={"kind": "agent"}, clear_saved_credential=True)

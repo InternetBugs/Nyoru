@@ -27,6 +27,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod approvals;
+mod connection;
 mod dispatch;
 mod backup;
 mod import;
@@ -52,6 +53,7 @@ pub struct Workspace {
     in_flight: usize,
     sessions: Vec<Session>,
     receipts: VecDeque<(String, String, Value)>,
+    connections: VecDeque<connection::ConnectionLog>,
     /// 录像（Q41/Q12）与设备密钥同根：NYORU_HOME/recordings。
     pub(crate) home: PathBuf,
     /// 活动中的本地端口转发（Worker 重启后由档案恢复则不自动重建，
@@ -192,7 +194,7 @@ const APPROVAL_TTL: u64 = 300;
 const KNOWN_OPS: &[&str] = &[
     // 状态与只读
     "whoami", "status", "prepare", "hosts", "sessions", "tasks", "session",
-    "operation", "events", "memory", "remember",
+    "operation", "events", "memory", "remember", "connection_log",
     // 终端与会话
     "open", "quick_open", "auth_respond", "exec", "input", "resize", "takeover", "claim", "observe",
     "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
@@ -255,9 +257,15 @@ fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(if m.contains("需要有效的 SHA256 主机指纹") {
         // 导入后尚未 pin 指纹，与"指纹不一致"是两种不同的现场。
         "FINGERPRINT_UNSET"
-    } else if m.contains("指纹") {
+    } else if m.contains("指纹不匹配") || m.contains("指纹不一致") {
         "FINGERPRINT_CHANGED"
-    } else if m.contains("认证") || m.contains("身份") || m.contains("私钥") {
+    } else if m.contains("私钥") {
+        "SSH_KEY_INVALID"
+    } else if m.contains("ssh-agent") {
+        "SSH_AGENT_FAILED"
+    } else if m.contains("超时") {
+        "SSH_TIMEOUT"
+    } else if m.contains("认证") || m.contains("身份") {
         "SSH_AUTH"
     } else {
         "SSH_FAILED"
@@ -394,6 +402,7 @@ impl Workspace {
             },
             sessions: vec![],
             receipts: VecDeque::new(),
+            connections: VecDeque::new(),
             home,
             forwards: vec![],
             reverse_forwards: vec![],
@@ -454,6 +463,7 @@ impl Workspace {
             }
             "whoami" | "status" => Ok(self.identity(actor)),
             "hosts" => self.catalog.list(actor, req),
+            "connection_log" if actor.local && actor.owner => self.connection_log(actor, req),
             "ssh_key_list" if actor.local && actor.owner => db.ssh_keys(),
             "ssh_key_rename" if actor.local && actor.owner => {
                 let id = as_id(&req["key_id"])?;
@@ -1025,6 +1035,7 @@ fn effect(op: &str) -> bool {
             | "system_ssh_scan"
             | "system_known_hosts"
             | "ssh_key_list"
+            | "connection_log"
             | "reminder_list"
             | "extension_list"
             | "recording_list"

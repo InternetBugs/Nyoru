@@ -159,6 +159,8 @@ fn safe_error(e: anyhow::Error) -> Value {
         "SSH_KEY_IN_USE" => "还有主机使用这把密钥，请先更换这些主机的登录凭据",
         "HOST_CHANGED" => "主机资料或登录凭据已更改，请重新打开主机",
         "SSH_FAILED" => "SSH 连接失败，请核对主机、端口、指纹和登录方式",
+        "SSH_TIMEOUT" => "SSH 连接超时，请检查网络、服务器地址和端口",
+        "SSH_AGENT_FAILED" => "无法使用本机 ssh-agent，请检查服务和已加载的密钥",
         "SFTP_NOT_FOUND" => "远程文件或目录不存在",
         "SFTP_PERMISSION" => "远程主机拒绝了此文件操作",
         "SFTP_FAILED" => "远程文件操作失败",

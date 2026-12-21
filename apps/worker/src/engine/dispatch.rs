@@ -406,7 +406,8 @@ pub(super) async fn outside(
                 jump: vec![],
             };
             let cfg = eph_host.ssh(&cred, cols, rows);
-            let outcome = nyoru_ssh::connect_chain_interactive(vec![cfg])
+            let progress = state.lock().await.start_log(actor, req)?;
+            let outcome = nyoru_ssh::connect_with_progress(vec![cfg], progress)
                 .await
                 .map_err(ssh_failure)?;
             match outcome {
@@ -460,7 +461,8 @@ pub(super) async fn outside(
             if started.elapsed() >= Duration::from_secs(90) {
                 bail!("CHALLENGE_EXPIRED");
             }
-            let outcome = nyoru_ssh::respond_interactive(pending, responses)
+            let progress = state.lock().await.start_log(actor, req)?;
+            let outcome = nyoru_ssh::respond_with_progress(pending, responses, progress)
                 .await
                 .map_err(ssh_failure)?;
             match outcome {
@@ -517,7 +519,8 @@ pub(super) async fn outside(
                 .last()
                 .map(|c| (c.cols, c.rows))
                 .unwrap_or((80, 24));
-            let outcome = nyoru_ssh::connect_chain_interactive(chain)
+            let progress = state.lock().await.start_log(actor, req)?;
+            let outcome = nyoru_ssh::connect_with_progress(chain, progress)
                 .await
                 .map_err(ssh_failure)?;
             match outcome {
