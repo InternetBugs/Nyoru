@@ -41,7 +41,10 @@ impl Lab {
                 let mut peer = listener.accept().await.unwrap();
                 let envelope: Envelope = receive(&mut peer, 2 * 1024 * 1024).await.unwrap();
                 let response = match envelope.request["op"].as_str().unwrap() {
-                    "whoami" => ok(json!({"local":!envelope.web})),
+                    "whoami" if envelope.web => ok(json!({
+                        "instance_id":"connector", "owner":false, "local":false, "role":"operate"
+                    })),
+                    "whoami" => ok(json!({"local":true})),
                     "tasks" => ok(json!([{"session_id":"S1"},{"session_id":"S2"}])),
                     "memory" => {
                         ok(json!({"notes":[format!("internal {}", envelope.worker_token)]}))
@@ -75,9 +78,7 @@ impl Lab {
     }
 
     async fn relay(&mut self) -> Arc<relay::Relay> {
-        let relay = relay::Relay::connect(self.home.clone())
-            .await
-            .unwrap();
+        let relay = relay::Relay::connect(self.home.clone()).await.unwrap();
         let check = self.received.recv().await.unwrap();
         assert!(check.token == self.owner && check.worker_token == self.worker && !check.web);
         assert_eq!(check.request, json!({"op":"whoami"}));
@@ -85,13 +86,13 @@ impl Lab {
     }
 
     async fn http(&mut self) -> Router {
-        web::router(self.relay().await, HOST.parse().unwrap(), None)
+        web::router(self.relay().await, HOST.parse().unwrap(), None, false)
     }
 
     async fn daemon(&mut self, web: bool) -> (JoinHandle<Result<()>>, Option<String>) {
         let listener = Listener::bind(&self.home, Service::Daemon).unwrap();
         let relay = self.relay().await;
-        let gateway = web::Gateway::new(None);
+        let gateway = web::Gateway::new(None, false);
         let url = if web {
             Some(
                 gateway
@@ -157,6 +158,7 @@ async fn request(app: &Router, req: Request<Body>, status: Status) -> Value {
 #[test]
 fn http_requires_explicit_loopback_and_exact_https_proxy() {
     assert!(Args::try_parse_from(["nyorud"]).unwrap().web.is_none());
+    assert!(Args::try_parse_from(["nyorud", "--agent-only"]).is_err());
     assert!(Args::try_parse_from(["nyorud", "--web-ready", "ready"]).is_err());
     for bad in [
         "0.0.0.0:0",
@@ -181,6 +183,84 @@ fn http_requires_explicit_loopback_and_exact_https_proxy() {
     assert_eq!(
         web::trusted_origin("https://example.invalid:443").unwrap(),
         "https://example.invalid"
+    );
+}
+
+#[tokio::test]
+async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
+    let mut lab = Lab::new();
+    let app = web::router(
+        lab.relay().await,
+        HOST.parse().unwrap(),
+        Some("https://test.invalid".into()),
+        true,
+    );
+    let mut schema = lab.request("GET", "/openapi.json", "");
+    schema.headers_mut().remove(header::AUTHORIZATION);
+    let reply = app.clone().oneshot(schema).await.unwrap();
+    let bytes = to_bytes(reply.into_body(), 128 * 1024).await.unwrap();
+    let spec: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(spec["servers"][0]["url"], "https://test.invalid");
+    assert!(spec["paths"]["/v1/exec"]["post"]["requestBody"].is_object());
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let mut req = lab.request("POST", "/mcp", list);
+    req.headers_mut().remove(header::AUTHORIZATION);
+    request(&app, req, Status::UNAUTHORIZED).await;
+    assert_eq!(
+        app.clone()
+            .oneshot(lab.request("GET", "/", ""))
+            .await
+            .unwrap()
+            .status(),
+        Status::NOT_FOUND
+    );
+    lab.no_forward().await;
+    let reply = app
+        .clone()
+        .oneshot(lab.request("POST", "/mcp", list))
+        .await
+        .unwrap();
+    let bytes = to_bytes(reply.into_body(), 128 * 1024).await.unwrap();
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    let tools = result["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), spec["paths"].as_object().unwrap().len());
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(!matches!(
+            name,
+            "takeover" | "grant" | "file_write" | "peer_rpc" | "rpc"
+        ));
+        assert!(spec["paths"][format!("/v1/{name}")].is_object());
+    }
+    for (path, body, status) in [
+        ("/v1/rpc", r#"{"op":"peer_rpc"}"#, Status::FORBIDDEN),
+        (
+            "/v1/rpc",
+            r#"{"op":"tasks","viewer":"tab"}"#,
+            Status::BAD_REQUEST,
+        ),
+        ("/v1/open", r#"{"host_id":"h"}"#, Status::BAD_REQUEST),
+        (
+            "/v1/open",
+            r#"{"host_id":"h","request_id":"1","op":"grant"}"#,
+            Status::BAD_REQUEST,
+        ),
+    ] {
+        request(&app, lab.request("POST", path, body), status).await;
+    }
+    let denied = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"file_write"}}"#;
+    assert_eq!(
+        request(&app, lab.request("POST", "/mcp", denied), Status::OK).await["error"]["code"],
+        -32602
+    );
+    while let Ok(envelope) = lab.received.try_recv() {
+        assert_eq!(envelope.request, json!({"op":"whoami"}));
+    }
+    let body = r#"{"host_id":"h","command":"pwd","request_id":"1"}"#;
+    let exec = request(&app, lab.request("POST", "/v1/exec", body), Status::OK).await;
+    assert_eq!(
+        exec["data"],
+        json!({"op":"exec","command":"pwd","host_id":"h","request_id":"1"})
     );
 }
 
@@ -390,6 +470,7 @@ async fn static_site_and_proxy_use_exact_host_origin_pairs() {
         lab.relay().await,
         HOST.parse().unwrap(),
         Some("https://web.invalid".into()),
+        false,
     );
     for (host, origin, allowed) in [
         (HOST, ORIGIN, true),

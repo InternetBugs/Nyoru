@@ -1,4 +1,6 @@
 //! Loopback HTTP gateway. No cookies, cross-origin API or runtime file root.
+mod agent;
+
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
@@ -29,6 +31,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 /// One switch for both the startup listener and the desktop's runtime controls.
 pub struct Gateway {
     proxy: Option<String>,
+    agent_only: bool,
     running: Mutex<Option<Running>>,
 }
 
@@ -39,9 +42,10 @@ struct Running {
 }
 
 impl Gateway {
-    pub fn new(proxy: Option<String>) -> Self {
+    pub fn new(proxy: Option<String>, agent_only: bool) -> Self {
         Self {
             proxy,
+            agent_only,
             running: Mutex::new(None),
         }
     }
@@ -58,7 +62,7 @@ impl Gateway {
         let gate = shutdown.clone();
         // The per-request gate also closes old keep-alive connections with a
         // partial body. A fresh listener always gets a separate stop signal.
-        let app = router(relay, local, self.proxy.clone()).layer(middleware::from_fn(
+        let app = router(relay, local, self.proxy.clone(), self.agent_only).layer(middleware::from_fn(
             move |req: Request, next: Next| {
                 let mut gate = gate.clone();
                 async move {
@@ -188,7 +192,7 @@ async fn guard(State(origins): State<Origins>, mut req: Request, next: Next) -> 
             "FORBIDDEN",
             "Untrusted host or origin",
         )
-    } else if req.uri().path().starts_with("/v1/") {
+    } else if req.uri().path().starts_with("/v1/") || req.uri().path() == "/mcp" {
         if let Some(token) = bearer(req.headers()) {
             req.extensions_mut().insert(token);
             next.run(req).await
@@ -224,7 +228,12 @@ async fn guard(State(origins): State<Origins>, mut req: Request, next: Next) -> 
     response
 }
 
-pub fn router(relay: Arc<Relay>, address: SocketAddr, proxy: Option<String>) -> Router {
+pub fn router(
+    relay: Arc<Relay>,
+    address: SocketAddr,
+    proxy: Option<String>,
+    agent_only: bool,
+) -> Router {
     let origins = Origins {
         local: match address.port() {
             80 if address.is_ipv6() => format!("http://[{}]", address.ip()),
@@ -233,13 +242,21 @@ pub fn router(relay: Arc<Relay>, address: SocketAddr, proxy: Option<String>) -> 
         },
         proxy,
     };
-    Router::new()
-        .route("/v1/rpc", post(rpc))
-        .route("/v1/whoami", get(read))
-        .route("/v1/tasks", get(read))
-        .route("/v1/tasks/{id}", get(task))
-        .route("/v1/tasks/{id}/claim", post(claim))
-        .fallback(get(static_file))
+    let routes = if agent_only {
+        agent::router(
+            relay.clone(),
+            origins.proxy.as_ref().unwrap_or(&origins.local),
+        )
+    } else {
+        Router::new()
+            .route("/v1/rpc", post(rpc))
+            .route("/v1/whoami", get(read))
+            .route("/v1/tasks", get(read))
+            .route("/v1/tasks/{id}", get(task))
+            .route("/v1/tasks/{id}/claim", post(claim))
+            .fallback(get(static_file))
+    };
+    routes
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(origins, guard))
         .with_state(relay)

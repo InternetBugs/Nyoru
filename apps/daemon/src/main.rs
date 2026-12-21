@@ -21,6 +21,10 @@ struct Args {
     #[arg(long, value_parser = loopback, value_name = "IP:PORT")]
     web: Option<SocketAddr>,
 
+    /// Serve only SSH connector tools, with a separate Agent token per instance.
+    #[arg(long, requires = "web")]
+    agent_only: bool,
+
     /// Create a new file containing only the bound HTTP URL.
     #[arg(long, requires = "web", value_name = "FILE")]
     web_ready: Option<PathBuf>,
@@ -45,7 +49,7 @@ async fn main() -> Result<()> {
     let relay = Arc::new(relay::Relay::connect(home.clone()).await?);
     let listener =
         Listener::bind(&home, Service::Daemon).context("Cannot bind local daemon IPC")?;
-    let gateway = web::Gateway::new(args.trusted_origin);
+    let gateway = web::Gateway::new(args.trusted_origin, args.agent_only);
     if let Some(address) = args.web {
         let url = gateway
             .start(relay.clone(), address)
