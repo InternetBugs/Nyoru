@@ -1,2 +1,0 @@
-cargo:rustc-link-search=native=C:\Users\suyu1\Documents\Github\Nyoru\apps\desktop\target\release\build\webview2-com-sys/dd3f96f5a02661a7\out\x64
-cargo:rustc-link-lib=advapi32
