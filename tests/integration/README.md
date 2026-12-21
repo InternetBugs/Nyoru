@@ -57,3 +57,28 @@ target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/public_relay.
 ```
 
 脚本从已验证的 SSH 管道读取中继票据，以 nyoru 用户启动临时 Worker 和 Daemon，使用独立数据目录。反向转发只供 Linux 端访问 Windows 的临时 SSH 夹具。同步、授权范围内的 RPC 和撤销验证走公网中继。两端不导入管理服务器的 SSH 私钥。测试结束后回收进程、目录和转发。
+
+### Docker 首次部署验收
+
+在[无头节点](../../deploy/docker/README.md)完成镜像拉取、DNS 和反代配置后，正式 Worker 和 Daemon 首次启动前执行。测试项目独占回环端口 39462，要求中继使用 TCP 39463。先在服务器 `/opt/nyoru` 建立空的隔离工作区。
+
+```bash
+install -d -m 0700 -o 10001 -g 10001 check-data
+cat > check.yaml <<'YAML'
+services:
+  worker:
+    volumes: ["./check-data:/var/lib/nyoru"]
+  daemon:
+    volumes: ["./check-data:/var/lib/nyoru"]
+YAML
+docker compose up -d --no-build relay
+docker compose -p nyoru-check-first -f compose.yaml -f check.yaml up -d --no-build --wait worker daemon
+```
+
+在 Windows 运行下列命令，域名换成已签发可信证书、解析到测试 IP 的主机名。可用 `SSL_CERT_FILE` 指定受信任的 CA 证书包。
+
+```powershell
+target/ssh-fixture-venv/Scripts/python.exe -I -B tests/integration/public_relay.py --server $env:NYORU_TEST_IP --identity $env:NYORU_TEST_IDENTITY --bin-dir $env:NYORU_TEST_BIN --docker-lab nyoru-check-first --connector-host ssh.example.org
+```
+
+两个节点通过不同路由同时调用对方。随后用 HTTPS 执行一次 `pwd`，用远程 MCP 打开 SSH 并交给配对客户端，核对原进程、旧代拒绝和独立撤销。脚本只接受挂载 `/opt/nyoru/check-data` 的测试容器。结束后在服务器执行 `docker compose -p nyoru-check-first -f compose.yaml -f check.yaml down`，核对并移除本次的 `check-data` 和 `check.yaml`。按部署文档启动正式服务，检查 `admin.py status`。
