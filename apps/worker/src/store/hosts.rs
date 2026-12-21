@@ -98,6 +98,7 @@ impl Store {
         }
         Ok(records)
     }
+    #[cfg(feature = "mesh-fixture")]
     pub fn peer_get(&self) -> Result<Option<PeerRecord>> {
         self.conn
             .query_row(
@@ -122,6 +123,7 @@ impl Store {
             .optional()
             .map_err(Into::into)
     }
+    #[cfg(feature = "mesh-fixture")]
     pub fn peer_save(&self, peer: &PeerRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO peer_pairing(id,workspace,host_id,peer_device,credential,sync_anchor,rpc_anchor,imported_key,sync_version,rpc_sent,rpc_received,created)
@@ -146,6 +148,7 @@ impl Store {
         )?;
         Ok(())
     }
+    #[cfg(feature = "mesh-fixture")]
     pub fn peer_delete(&self) -> Result<()> {
         self.conn.execute("DELETE FROM peer_pairing WHERE id=1", [])?;
         Ok(())

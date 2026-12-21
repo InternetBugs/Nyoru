@@ -2,6 +2,7 @@
 use super::*;
 
 
+#[cfg(feature = "mesh-fixture")]
 pub fn agent_request(
     state: &Shared,
     token: String,
@@ -37,7 +38,7 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     ensure!(!w.stopping, "WORKSPACE_BUSY");
     ensure!(!from_peer || (!actor.owner && !actor.local), "FORBIDDEN");
     let circle = op.starts_with("circle_");
-    let peer = op.starts_with("peer_") || circle;
+    let peer = circle || (cfg!(feature = "mesh-fixture") && op.starts_with("peer_"));
     if peer {
         ensure!(actor.local && !from_peer, "FORBIDDEN");
     }
@@ -109,12 +110,11 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     ) {
         w.in_flight += 1;
         drop(w);
-        let value = if circle {
-            crate::circle::handle(state, req, op).await
-        } else if peer {
-            crate::peer::handle(state, &actor, req, op, clock).await
-        } else {
-            outside(
+        let value = match op {
+            _ if circle => crate::circle::handle(state, req, op).await,
+            #[cfg(feature = "mesh-fixture")]
+            _ if peer => crate::peer::handle(state, &actor, req, op, clock).await,
+            _ => outside(
                 state,
                 &actor,
                 req,

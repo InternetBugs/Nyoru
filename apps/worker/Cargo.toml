@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Only the standalone two-peer transport exercises need these endpoints.
+mesh-fixture = []
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true

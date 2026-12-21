@@ -1,6 +1,7 @@
 //! 联合恢复与备份配置的持久化。
 use super::*;
 
+#[cfg(feature = "mesh-fixture")]
 impl Store {
     /// 联合恢复配置（单行）：devices 为 [{id,label}] JSON 数组。
     pub fn recovery_config(&self) -> Result<Option<(String, Value, u64)>> {
@@ -181,6 +182,9 @@ impl Store {
         }
         Ok(Value::Array(out))
     }
+}
+
+impl Store {
     /// Q64 独立加密备份配置（单行）。last_* 只记录定时备份的最近一次
     /// 结果：last_run 为完成时刻的 Unix 秒，locked/ok/错误码由 nyorud 记入。
     pub fn backup_config(&self) -> Result<Value> {
@@ -262,6 +266,10 @@ impl Store {
         }
         self.backup_config()
     }
+}
+
+#[cfg(feature = "mesh-fixture")]
+impl Store {
     /// 认领管理身份（同一接入重复 claim 幂等）。
     pub fn recovery_claim(&self, workspace: &str, intake: &str, device: &str, granted_by: &str) -> Result<()> {
         self.conn.execute(

@@ -2,6 +2,7 @@
 use super::*;
 
 /// 从确认证明列表提取设备标识。
+#[cfg(feature = "mesh-fixture")]
 pub(super) fn ids_of(proofs: &Value) -> Vec<&str> {
     proofs.as_array().map_or(Vec::new(), |list| {
         list.iter()

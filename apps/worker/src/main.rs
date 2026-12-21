@@ -2,6 +2,7 @@
 mod catalog;
 mod circle;
 mod engine;
+#[cfg(feature = "mesh-fixture")]
 mod peer;
 mod session;
 mod snippets;

@@ -10,7 +10,6 @@ from contextlib import AsyncExitStack
 from copy import copy
 import os
 from pathlib import Path
-import re
 import secrets
 import sys
 import tempfile
@@ -20,11 +19,11 @@ from uuid import uuid4
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import e2e
+import circle
 sys.path.pop(0)
 
 check = e2e.check
-EXTRA_WRITES = {"lock", "unlock", "share", "unshare", "private", "forget_host",
-                "peer_init", "peer_pair", "peer_listen", "peer_send", "peer_revoke"}
+EXTRA_WRITES = {"lock", "unlock", "share", "unshare", "private", "forget_host"}
 
 
 class Runtime(e2e.Runtime):
@@ -181,46 +180,30 @@ async def revocation(run, host):
     return controller, request
 
 
-async def deletion_conflict(run, host):
-    # B07 subset. Only the selected profile crosses loopback, never a credential.
-    base = run.base / "receiver"
-    base.mkdir(mode=0o700)
+async def deletion_conflict(run):
     async with AsyncExitStack() as stack:
-        peer = e2e.Runtime(base, run.binaries, stack)
-        await peer.start_worker()
-        await peer.start_daemon()
-        sender, receiver = run.owner, peer.owner
-        workspace = uuid4().hex
-        left = await rpc(sender, "peer_init", workspace=workspace)
-        right = await rpc(receiver, "peer_init", workspace=workspace)
-        for node, other in ((sender, right), (receiver, left)):
-            await rpc(node, "peer_pair", host_id=host, invite=other["invite"], credential=False)
-
-        async def send_profile(version):
-            listener = await rpc(receiver, "peer_listen", kind="sync", bind="127.0.0.1:0")
-            addr = listener["addr"]
-            check(re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", addr)
-                  and int(addr.split(":")[1]) <= 65535, "non-loopback sync endpoint")
-            async with asyncio.timeout(e2e.WAIT):
-                return await sender(dict(op="peer_send", host_id=host, addr=addr,
-                                         version=version, credential=False, request_id=uuid4().hex))
-
-        initial = await send_profile(1)
-        check(initial["ok"] and initial["data"]["credential"] is False, "initial sync failed")
-        rows = await rpc(receiver, "hosts")
-        check(len(rows) == 1 and rows[0]["id"] == host and not rows[0]["unlocked"],
-              "wrong receiver catalog")
-        await rpc(receiver, "forget_host", host_id=host)
-        check(await rpc(receiver, "hosts") == [], "local deletion did not apply")
-        update = await send_profile(2)
-        state = await rpc(receiver, "peer_info")
-        rows = await rpc(receiver, "hosts")
-        await rpc(sender, "peer_revoke")
-        await rpc(receiver, "peer_revoke")
-        check(not rows, "B07 newer snapshot silently restored the deleted host")
-        check(update["ok"] is False and update.get("code") in {"FORBIDDEN", "PEER_CONFLICT"}
-              and state["last_sync"].get("ok") is False, "B07 missing conflict decision")
-    print("PASS  B07 receiver deletion survived a later profile update")
+        nodes = []
+        for name in ("sender", "receiver"):
+            base = run.base / name
+            base.mkdir(mode=0o700)
+            node = e2e.Runtime(base, run.binaries, stack)
+            node.env["NYORU_CIRCLE_LOOPBACK"] = "1"
+            await circle.start(node)
+            nodes.append(node)
+        sender, receiver = nodes
+        host = (await circle.call(sender, "add_host", name="temp", host="test.invalid",
+                                  username="temp", auth={"kind": "agent"}))["id"]
+        await circle.pair(sender, receiver, sender, 2)
+        await circle.until(receiver, "hosts", lambda rows: len(rows) == 1, "host")
+        await circle.call(receiver, "circle_settings", mode="paused")
+        await circle.call(receiver, "forget_host", host_id=host)
+        await circle.call(sender, "set_host_group", host_id=host, group="offline-edit")
+        await circle.call(receiver, "circle_settings", mode="online")
+        await circle.until(sender, "hosts", lambda rows: not rows, "deletion")
+        await circle.until(receiver, "circle_bin", lambda rows: any(item["reason"] == "conflict" for item in rows),
+                           "archived edit")
+        check(not await circle.call(receiver, "hosts"), "B07 later edit revived deleted host")
+    print("PASS  B07 concurrent profile edit was archived without reviving the deleted host")
 
 
 async def lease_and_expiry(run, host):
@@ -415,7 +398,7 @@ async def run_test(options):
 
             # Independent checks use separate hosts or runtimes. Report both
             # regressions even when one fails. Neither operation is retried.
-            for test, args in ((pin_checks, (fixture, options.auth)), (deletion_conflict, (host,))):
+            for test, args in ((pin_checks, (fixture, options.auth)), (deletion_conflict, ())):
                 try:
                     await test(run, *args)
                 except e2e.Failure as exc:

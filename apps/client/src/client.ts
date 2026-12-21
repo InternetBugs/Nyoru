@@ -13,7 +13,7 @@ const readOperations = new Set([
   "operation",
   "probe", "memory", "events", "agents", "tasks", "circle_info", "circle_prepare", "circle_public_ip", "circle_bin", "circle_preferences_get", "circle_rules", "web_status",
   "file_list", "file_read", "file_download", "file_transfer_status", "import_scan",
-  "snippet_list", "resources", "approval_list", "recovery_list", "forward_list",
+  "snippet_list", "resources", "approval_list", "forward_list",
   "reverse_list", "reminder_list", "extension_list", "recording_list", "recording_read",
   "backup_config_get", "ssh_key_list", "system_known_hosts", "system_ssh_scan", "connection_log",
 ]);

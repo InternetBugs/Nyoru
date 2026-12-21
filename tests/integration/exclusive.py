@@ -170,9 +170,9 @@ async def crossed(w, l, host):
 
 async def run():
     suffix = ".exe" if os.name == "nt" else ""
-    binaries = {name: ROOT / "target/debug" / (name + suffix)
+    binaries = {name: ROOT / "target/mesh-fixture/debug" / (name + suffix)
                 for name in ("nyoru", "nyoru-worker", "nyorud")}
-    check(all(path.is_file() for path in binaries.values()), "missing target/debug binary")
+    check(all(path.is_file() for path in binaries.values()), "missing fixture binary, run pnpm check b10")
     with tempfile.TemporaryDirectory(prefix="nyoru-exclusive-") as temp:
         async with AsyncExitStack() as stack:
             def isolated(name):

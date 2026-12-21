@@ -38,7 +38,9 @@ mod ssh_keys;
 mod transfer;
 
 use approvals::*;
-pub use dispatch::{agent_request, process};
+pub use dispatch::process;
+#[cfg(feature = "mesh-fixture")]
+pub use dispatch::agent_request;
 use dispatch::*;
 use backup::*;
 use import::*;
@@ -49,6 +51,7 @@ pub type Shared = Arc<Mutex<Workspace>>;
 pub struct Workspace {
     pub catalog: Catalog,
     pub snippets: Snippets,
+    #[cfg(feature = "mesh-fixture")]
     pub peers: crate::peer::Peers,
     pub circle: crate::circle::Circle,
     pub device: Arc<Device>,
@@ -214,8 +217,6 @@ const KNOWN_OPS: &[&str] = &[
     // 身份与授权
     "agents", "grant", "web_login", "revoke", "approve_memory",
     // 恢复、片段、录像、转发、提醒、审批
-    "recovery_list", "recovery_set", "recovery_intake", "recovery_confirm",
-    "recovery_accept", "recovery_grant", "recovery_claim",
     "snippet_list", "snippet_save", "snippet_delete",
     "dismiss", "shutdown",
     "recording_list", "recording_read", "recording_delete", "recording_start",
@@ -224,9 +225,6 @@ const KNOWN_OPS: &[&str] = &[
     "dynamic_forward_add", "dynamic_forward_list", "dynamic_forward_remove",
     "reminder_list", "reminder_save", "reminder_delete",
     "approval_list", "approval_decide",
-    // 设备协同
-    "peer_info", "peer_init", "peer_pair", "peer_revoke", "peer_send",
-    "peer_exclusive", "peer_listen", "peer_rpc",
     // 扩展管理面
     "extension_add", "extension_list", "extension_enable", "extension_remove",
     // 独立加密备份（Q64）：本机 owner 专属面
@@ -333,6 +331,7 @@ pub(crate) fn verify_proof(device: &str, key: &str, signature: &str, message: &s
 }
 
 /// 设备标识：64 位小写十六进制（公钥指纹）。
+#[cfg(feature = "mesh-fixture")]
 pub(crate) fn device_id(value: &Value) -> Result<&str> {
     let id = value.as_str().ok_or_else(crate::invalid)?;
     ensure!(
@@ -343,6 +342,7 @@ pub(crate) fn device_id(value: &Value) -> Result<&str> {
 }
 
 /// 恢复设备名单解析为 id 列表；条目为 {id,label} 形态。
+#[cfg(feature = "mesh-fixture")]
 pub(crate) fn cohort(devices: &Value) -> Result<Vec<String>> {
     devices
         .as_array()
@@ -360,6 +360,7 @@ impl Workspace {
         device: Arc<Device>,
         home: PathBuf,
     ) -> Result<Self> {
+        #[cfg(feature = "mesh-fixture")]
         let peer_progress = store.peer_progress();
         let mut transfers = HashMap::new();
         for record in store.transfers()? {
@@ -375,6 +376,7 @@ impl Workspace {
                 }
             }
         }
+        #[cfg(feature = "mesh-fixture")]
         let peers = match store.peer_get()? {
             Some(record) => match crate::peer::Peers::restore(
                 &home,
@@ -396,6 +398,7 @@ impl Workspace {
             }
         };
         Ok(Self {
+            #[cfg(feature = "mesh-fixture")]
             peers,
             circle: crate::circle::Circle::open(&home, device.clone())?,
             device,
@@ -533,6 +536,7 @@ impl Workspace {
                 }
             }
             "approve_memory" if actor.owner => db.approve(as_id(&req["id"])?, &actor.id),
+            #[cfg(feature = "mesh-fixture")]
             "recovery_list" | "recovery_set" | "recovery_intake" | "recovery_confirm"
             | "recovery_accept" | "recovery_grant" | "recovery_claim"
                 if actor.owner => self.recovery(req, op),
@@ -1177,6 +1181,7 @@ impl Workspace {
 }
 
 
+#[cfg(feature = "mesh-fixture")]
 impl Workspace {
     /// 就绪（已配置且指定设备数达到法定人数）的恢复配置。
     fn recovery_ready(&self) -> Result<(String, Value, u64)> {

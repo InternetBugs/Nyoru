@@ -7,8 +7,9 @@ use ring::hmac;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::Path;
+#[cfg(feature = "mesh-fixture")]
 use std::{
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -23,6 +24,7 @@ pub struct Store {
     conn: Connection,
     journal_key: hmac::Key,
     owner: String,
+    #[cfg(feature = "mesh-fixture")]
     peer_progress: Arc<PeerProgress>,
 }
 
@@ -60,6 +62,7 @@ pub struct TransferRecord {
 
 /// Public pairing metadata. The local mesh private keys stay in protected
 /// files under NYORU_HOME and never enter this table or a sync update.
+#[cfg(feature = "mesh-fixture")]
 pub struct PeerRecord {
     pub workspace: String,
     pub host_id: String,
@@ -76,10 +79,12 @@ pub struct PeerRecord {
 /// A second SQLite connection used by mesh callbacks. RPC sequence numbers
 /// must be committed before a request is offered or dispatched, while the
 /// normal Worker connection may be held by the request handler.
+#[cfg(feature = "mesh-fixture")]
 pub(crate) struct PeerProgress {
     conn: Mutex<Connection>,
 }
 
+#[cfg(feature = "mesh-fixture")]
 impl PeerProgress {
     fn open(path: &Path) -> Result<Arc<Self>> {
         let conn = Connection::open(path.join("workspace.sqlite3"))?;
@@ -132,17 +137,19 @@ impl Store {
         CREATE TABLE IF NOT EXISTS requests(actor TEXT NOT NULL, id TEXT NOT NULL, digest BLOB NOT NULL, time INTEGER NOT NULL, op TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(actor,id));
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, op TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, agent TEXT NOT NULL, request TEXT NOT NULL, op TEXT NOT NULL, host_id TEXT, session_id TEXT, fp TEXT NOT NULL, snapshot TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, result TEXT);
-        CREATE TABLE IF NOT EXISTS recovery_config(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, devices TEXT NOT NULL, required INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS recovery_requests(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, asker TEXT NOT NULL, created INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, proof TEXT, PRIMARY KEY(workspace,intake));
-        CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, target_host TEXT NOT NULL, target_port INTEGER NOT NULL, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS reverse_forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, remote_port INTEGER NOT NULL, local_port INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_forwards(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, listen_port INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);
-        CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);")?;
+        #[cfg(feature = "mesh-fixture")]
+        conn.execute_batch("
+        CREATE TABLE IF NOT EXISTS recovery_config(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, devices TEXT NOT NULL, required INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS recovery_requests(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, asker TEXT NOT NULL, created INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, proof TEXT, PRIMARY KEY(workspace,intake));
+        CREATE TABLE IF NOT EXISTS recovery_intakes(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, device TEXT NOT NULL, created INTEGER NOT NULL, confirmed TEXT NOT NULL DEFAULT '[]', granted INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS recovery_claims(workspace TEXT NOT NULL, intake TEXT NOT NULL, device TEXT NOT NULL, granted_by TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(workspace,intake));
         CREATE TABLE IF NOT EXISTS peer_pairing(id INTEGER PRIMARY KEY CHECK(id=1), workspace TEXT NOT NULL, host_id TEXT NOT NULL, peer_device TEXT NOT NULL, credential INTEGER NOT NULL, sync_anchor BLOB NOT NULL, rpc_anchor BLOB NOT NULL, imported_key INTEGER NOT NULL DEFAULT 0, sync_version INTEGER NOT NULL DEFAULT 0, rpc_sent INTEGER NOT NULL DEFAULT 0, rpc_received INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL); ")?;
         if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transfers') WHERE name='committing')",
@@ -150,45 +157,6 @@ impl Store {
             |row| row.get::<_, bool>(0),
         )? {
             conn.execute("ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0", [])?;
-        }
-        let peer_imported_key: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='imported_key')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !peer_imported_key {
-            conn.execute(
-                "ALTER TABLE peer_pairing ADD COLUMN imported_key INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        let peer_sync_version: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='sync_version')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !peer_sync_version {
-            conn.execute(
-                "ALTER TABLE peer_pairing ADD COLUMN sync_version INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        for column in ["rpc_sent", "rpc_received"] {
-            let exists: bool = conn.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('peer_pairing') WHERE name='{column}')"
-                ),
-                [],
-                |row| row.get(0),
-            )?;
-            if !exists {
-                conn.execute(
-                    &format!(
-                        "ALTER TABLE peer_pairing ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
-                    ),
-                    [],
-                )?;
-            }
         }
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
@@ -210,15 +178,18 @@ impl Store {
             )?;
             conn.execute_batch("PRAGMA foreign_keys=ON")?;
         }
+        #[cfg(feature = "mesh-fixture")]
         let peer_progress = PeerProgress::open(home)?;
         Ok(Self {
             conn,
             owner,
             journal_key: hmac::Key::new(hmac::HMAC_SHA256, worker.as_bytes()),
+            #[cfg(feature = "mesh-fixture")]
             peer_progress,
         })
     }
 
+    #[cfg(feature = "mesh-fixture")]
     pub(crate) fn peer_progress(&self) -> Arc<PeerProgress> {
         self.peer_progress.clone()
     }
