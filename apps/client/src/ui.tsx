@@ -8,7 +8,7 @@ export type IconName =
   | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
   | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
   | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock"
-  | "split" | "grid" | "list" | "upload" | "shield" | "cpu" | "memory" | "sparkle";
+  | "split" | "grid" | "list" | "upload" | "download" | "shield" | "cpu" | "memory" | "sparkle";
 
 // Lucide-inspired 24x24 single-weight stroke icons.
 const iconPathData: Record<IconName, string> = {
@@ -45,6 +45,7 @@ const iconPathData: Record<IconName, string> = {
   grid: "M4 4h6.5v6.5H4z M13.5 4H20v6.5h-6.5z M4 13.5h6.5V20H4z M13.5 13.5H20V20h-6.5z",
   list: "M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01",
   upload: "M12 15V4 M7.5 8.5 12 4l4.5 4.5 M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2",
+  download: "M12 4v11 M7.5 10.5 12 15l4.5-4.5 M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2",
   shield: "M12 3 19.5 6v5.8c0 4.6-3.1 7.7-7.5 9.2-4.4-1.5-7.5-4.6-7.5-9.2V6z",
   cpu: "M7 7h10v10H7z M10 10h4v4h-4z M9.5 4v3 M14.5 4v3 M9.5 17v3 M14.5 17v3 M4 9.5h3 M4 14.5h3 M17 9.5h3 M17 14.5h3",
   memory: "M5 5.5A1.5 1.5 0 0 1 6.5 4H19v16H6.5A1.5 1.5 0 0 1 5 18.5z M8.5 8.5h7 M8.5 12.5h5",

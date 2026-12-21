@@ -35,6 +35,16 @@ useTransport({
     const denied = () => JSON.stringify({ ok: false, code: "DEMO", message: "演示模式只提供虚构会话和输入回显，不会连接主机。" });
     if (op === "whoami") return ok({ id: "owner", owner: true, role: "owner", local: false, demo: true });
     if (op === "hosts") return ok(hosts);
+    if (op === "import_commit") {
+      const added = [];
+      for (const item of request.entries) {
+        if (hosts.some(h => h.host === item.hostname)) continue;
+        const id = "demo-" + hosts.length;
+        hosts.push({ id, name: item.label, host: item.hostname, username: item.user, port: item.port, unlocked: true });
+        added.push(id);
+      }
+      return ok({ added });
+    }
     if (op === "sessions") return ok(sessions);
     if (op === "open") return ok(session(hosts.findIndex(h => h.id === request.host_id)));
     const f = sessions.find(item => item.session_id === session_id);

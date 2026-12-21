@@ -1,5 +1,8 @@
+import { Buffer } from "buffer";
 import { Picker, Text, View, signal } from "nsh";
 import { call } from "./client";
+import { FormatButtons } from "./host-exchange";
+import { encodeHosts, fileFormat, profile, type HostFormat } from "./host-formats";
 import { hostTarget, sessionLabel, type HostSummary } from "./model";
 import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
@@ -181,27 +184,73 @@ export function ManageHost() {
 
 type Entry = { hostname: string; port: number; user: string; label: string; exists: boolean };
 export function ImportHosts() {
-  const source = signal("openssh");
+  const source = signal<HostFormat>("openssh");
   const content = signal("");
   const entries = signal<Entry[] | null>(null);
   const selected = signal<Entry[]>([]);
+  const demo = !!identity()?.demo;
+  const sample = { id: "example", name: "Sandbox", host: "sandbox.example.test", port: 2222, username: "demo" };
+  const limit = 1_000_000;
+  const available = () => entries()?.filter(h => !h.exists) ?? [];
+  function preview(list: Entry[]) {
+    const seen = new Set<string>();
+    const unique = list.filter(h => {
+      const key = JSON.stringify([h.hostname, h.port, h.user]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    entries.set(unique);
+    selected.set(available());
+  }
+  async function scan(text: string) {
+    const data = text.replace(/^\uFEFF/, "");
+    if (!data.trim()) throw new Error("请选择包含主机资料的文件。");
+    if (Buffer.byteLength(data, "utf8") > limit) throw new Error("主机资料超过 1 MB，请分批导入。");
+    const r = await call<{ entries: Entry[] }>("import_scan", { source: source(), content: data });
+    preview(r.entries);
+  }
+  const chooseFile = () => run(async () => {
+    const [item] = await Picker.pickFiles({ maxSize: limit });
+    if (!item) return;
+    if (!item.file) throw new Error("请选择 1 MB 以内的主机配置文件。");
+    source.set(fileFormat(item.name, source()));
+    await scan(await item.file.text());
+  });
   return <Panel title="导入主机">
     <If when={!entries()}>
-      <Note text="只解析你提供的文本，不执行配置命令。首次连接仍需核对主机指纹。" />
-      <View class="flex-row gap-2"><Each of={["openssh", "csv", "json"]}>{f =>
-        <Action small label={f() === "openssh" ? "OpenSSH" : f().toUpperCase()} selected={source() === f()} onPress={() => source.set(f())} />}
-      </Each></View>
-      <Field label="粘贴主机资料" value={content()} set={content.set} multiline />
-      <Action label="预览导入" disabled={busy() || !content().trim()} onPress={() => void run(async () => {
-        const r = await call<{ entries: Entry[] }>("import_scan", { source: source(), content: content() });
-        entries.set(r.entries); selected.set(r.entries.filter(h => !h.exists));
-      })} />
+      <FormatButtons value={source()} set={source.set} />
+      <If when={demo}>
+        <Note text="演示使用虚构主机，导入结果仅在本次演示中有效。" />
+        <Field readonly multiline label="示例配置" value={encodeHosts(source(), [sample])} set={() => {}} />
+        <Action accent label="预览导入" onPress={() => preview([{ ...profile(sample), exists: workspace().hosts.some(h => h.host === sample.host) }])} />
+      </If>
+      <If when={!demo}>
+        <Note text="从其他 SSH 客户端导出配置文件后，在此选择文件或粘贴内容。" />
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Action icon="folder" label="选择文件" disabled={busy()} onPress={() => void chooseFile()} />
+        </View>
+        <Field label="粘贴主机资料" value={content()} set={content.set} multiline />
+        <Note text={source() === "openssh" ? "只读解析 Host 配置，跳过命令和条件块。" :
+          source() === "csv" ? "首行请包含表头，例如 host,port,user,label" : "使用主机数组，每项可包含 hostname、port、user 和 label。"} />
+        <Action accent label="预览导入" disabled={busy() || !content().trim()} onPress={() => void run(() => scan(content()))} />
+      </If>
     </If>
     <If when={!!entries()}>
+      <If when={!entries()?.length}><Note text="未发现可导入的主机条目。" /></If>
+      <If when={!!entries()?.length}>
+        <View class="flex-row items-center justify-between">
+          <Title text={"已选 " + selected().length + " / " + available().length + " 台新主机"} />
+          <Action small quiet label={selected().length === available().length ? "取消全选" : "全选"} disabled={busy() || !available().length}
+            onPress={() => selected.set(selected().length === available().length ? [] : available())} />
+        </View>
+        <If when={!demo}><Note text="仅导入连接资料。首次连接时请核对主机指纹并登录。" /></If>
+      </If>
       <Each of={entries()}>{h => <Action small label={h().user + "@" + h().hostname + " · " + h().port + (h().exists ? "  已存在" : "")}
         disabled={h().exists || busy()} selected={selected().includes(h())} onPress={() => selected.set(selected().includes(h()) ? selected().filter(x => x !== h()) : [...selected(), h()])} />}</Each>
-      <Action label="修改资料" onPress={() => entries.set(null)} />
-      <Action accent label={"导入选中主机 · " + selected().length} disabled={busy() || !selected().length} onPress={() => void run(async () => {
+      <If when={selected().length > 1000}><Note warning text="每次最多导入 1000 台主机，请分批选择。" /></If>
+      <Action label="修改资料" disabled={busy()} onPress={() => entries.set(null)} />
+      <Action accent label={"导入选中主机 · " + selected().length} disabled={busy() || !selected().length || selected().length > 1000} onPress={() => void run(async () => {
         await call("import_commit", { entries: selected().map(({ hostname, port, user, label }) => ({ hostname, port, user, label })) });
         dismiss(); await refresh();
       })} />

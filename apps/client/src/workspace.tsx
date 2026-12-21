@@ -4,6 +4,7 @@ import { dueSoon, waiting } from "./alerts";
 import { Input, Popover } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
+import { canExchangeHosts, ExportHosts, HostExchangeActions } from "./host-exchange";
 import { Pairing } from "./pairing";
 import { Recordings } from "./recordings";
 import { Backups } from "./backup";
@@ -886,7 +887,7 @@ function HostLibrary() {
         <View class="flex-row items-center gap-2">
           <Text class="flex-1 text-sm font-semibold" style={{ color: theme().textPrimary }}>主机</Text>
           <Text class="text-xs" style={{ color: theme().textMuted }}>{candidates().length}</Text>
-          <If when={!peer() && !identity()?.demo}><Action label="导入" small quiet icon="upload" onPress={() => showPanel("import")} /></If>
+          <HostExchangeActions />
         </View>
         <If when={!!candidates().length && libraryView() === "grid"}>
           <View class="flex-row flex-wrap gap-3">
@@ -1020,6 +1021,7 @@ export function WorkspaceShell() {
     <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host-sessions"}><HostSessions /></If>
     <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
-    <If when={modal() === "import"}><ImportHosts /></If>
+    <If when={modal() === "import" && canExchangeHosts()}><ImportHosts /></If>
+    <If when={modal() === "export" && canExchangeHosts()}><ExportHosts /></If>
   </View>;
 }
