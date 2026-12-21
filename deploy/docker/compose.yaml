@@ -20,6 +20,8 @@ services:
   worker:
     <<: *service
     command: ["/bin/nyoru-worker"]
+    environment:
+      NYORU_CIRCLE_PORT: "${NYORU_CIRCLE_PORT:-39465}"
     volumes:
       - ./data:/var/lib/nyoru
 
@@ -41,9 +43,3 @@ services:
       interval: 20s
       timeout: 5s
       retries: 3
-
-  relay:
-    <<: *service
-    command: ["/bin/nyoru-relay", "--listen", "${NYORU_RELAY_LISTEN:-127.0.0.1:39463}", "--token-file", "/relay.token"]
-    volumes:
-      - ./relay.token:/relay.token:ro

@@ -2,7 +2,16 @@
 
 一个二进制，两个入口。命令行每次发送一条请求，`nyoru mcp` 通过标准输入输出接收 JSON-RPC。两者都经 `nyoru-protocol` 访问本地 Daemon。使用前先启动对应测试目录的服务。
 
-## 在工作区根目录构建
+## 配对设备
+
+本机后台启动后运行 `nyoru pair` 生成十分钟有效的邀请。在另一台设备上打开「设备 → 添加设备」，或运行 `nyoru pair <链接>`。检查设备名和两端的六位安全码，分别确认。双方同意后，设备圈开始合并主机和可迁移凭据。
+
+- 在能被访问的一端生成邀请。可多次使用 `--address` 指定域名、IPv4 地址或带方括号的 IPv6 地址和端口。
+- `nyoru pair --status` 查看在线成员和待确认请求。非交互场景核对后运行 `nyoru pair --confirm <六位安全码>`，取消用 `nyoru pair --cancel`。
+- 首次配对时默认由打开邀请的一端管理。该端可以用 `--other-admin` 改由对方管理，或用 `--admin` 让两端都可管理。已有设备圈时，管理员可用 `--admin` 授予新设备管理权。
+- Windows 桌面和 CLI 默认使用 `%LOCALAPPDATA%\Nyoru\personal`。无头服务使用启动时指定的目录。配对需要本机所有者身份。
+
+## 在仓库根目录构建
 
 ```powershell
 rustup run stable cargo build -p nyoru
