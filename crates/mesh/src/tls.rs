@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use tokio::net::TcpStream;
+use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream};
 use tokio_rustls::{
     TlsAcceptor, TlsConnector, client,
     rustls::{
@@ -22,7 +22,7 @@ use crate::{Error, Result};
 const NAME: &str = "device.nyoru.invalid";
 const ALPN: &[u8] = b"nyoru-mesh/1";
 
-pub(crate) struct Identity {
+pub struct Identity {
     cert: CertificateDer<'static>,
     resolver: Arc<SingleCertAndKey>,
     private_key: Zeroizing<Vec<u8>>,
@@ -102,7 +102,7 @@ impl Identity {
     }
 }
 
-pub(crate) struct MutualTls {
+pub struct MutualTls {
     alpn: &'static [u8],
     pin: CertificateDer<'static>,
     connector: TlsConnector,
@@ -126,7 +126,7 @@ impl MutualTls {
         self.connect_stream(tcp).await
     }
 
-    pub async fn connect_stream(&self, tcp: TcpStream) -> Result<client::TlsStream<TcpStream>> {
+    pub async fn connect_stream<S: AsyncRead + AsyncWrite + Unpin>(&self, tcp: S) -> Result<client::TlsStream<S>> {
         let name = ServerName::try_from(NAME).map_err(|_| Error::Identity)?;
         let socket = self
             .connector
@@ -137,7 +137,7 @@ impl MutualTls {
         Ok(socket)
     }
 
-    pub async fn accept(&self, tcp: TcpStream) -> Result<server::TlsStream<TcpStream>> {
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(&self, tcp: S) -> Result<server::TlsStream<S>> {
         let socket = self
             .acceptor
             .accept(tcp)

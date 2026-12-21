@@ -3,7 +3,7 @@
 
 mod rpc;
 mod relay;
-mod tls;
+pub mod tls;
 mod wire;
 
 pub use rpc::{MAX_RPC_REQUEST, MAX_RPC_RESPONSE, RpcDirection, RpcProgress};
