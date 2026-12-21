@@ -26,7 +26,7 @@ import { Action, Field, Icon, Note, Panel, Reveal, StatusDot, Title, fieldClass,
 import {
   activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
   dismiss, error, focused, identity, inspector, modal, online, openHost, addHost, connectSsh, paletteOpen, paneMaximized, panes, pendingChallenge, queryResult,
-  peer, refresh, report, run, selectSession, selected, session, sessionTitles, showPanel, sidebar, split, streams, switchDevice, tabs, workspace,
+  panelHost, peer, refresh, report, run, selectSession, selected, session, sessionTitles, showPanel, sidebar, split, streams, switchDevice, tabs, viewingHome, workspace,
 } from "./session-state";
 
 type LibraryFilter = "all" | "active" | "handoff";
@@ -34,11 +34,10 @@ type LibraryView = "grid" | "list";
 const libraryFilter = signal<LibraryFilter>("all");
 const libraryGroup = signal("");
 const libraryView = signal<LibraryView>("list");
-const viewingHome = signal(false);
 const collabExpanded = signal(false);
 
 const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys"]);
-const drawerModals = new Set(["files", "memory", "resources", "collab"]);
+const drawerModals = new Set(["files", "memory", "resources", "collab", "host", "add-host"]);
 const isSnippetDrawer = () => modal() === "snippets" && !!selected() && !viewingHome();
 const currentPanelMode = (): PanelMode => {
   const m = modal();
@@ -1049,6 +1048,10 @@ function GlobalViews() {
 
 function SessionDrawers() {
   return <>
+    <If when={modal() === "host"}>
+      <Each of={workspace().hosts.filter(h => h.id === panelHost())} key={h => h.id}>{h => <ManageHost host={h()} />}</Each>
+    </If>
+    <If when={modal() === "add-host"}><Connect /></If>
     <If when={modal() === "files"}><Files /></If>
     <If when={modal() === "memory"}><Memories /></If>
     <If when={modal() === "resources"}><Resources /></If>
@@ -1196,9 +1199,8 @@ export function WorkspaceShell() {
     <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
-    <If when={modal() === "new-host" || modal() === "unlock" || modal() === "add-host"}><Connect /></If>
+    <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
     <If when={modal() === "host-sessions"}><HostSessions /></If>
-    <If when={modal() === "host" && !!currentHost()}><ManageHost /></If>
     <If when={modal() === "import" && canExchangeHosts()}><ImportHosts /></If>
     <If when={modal() === "export" && canExchangeHosts()}><ExportHosts /></If>
     <If when={modal() === "auth-prompt" && !!pendingChallenge()}><AuthPromptDialog /></If>

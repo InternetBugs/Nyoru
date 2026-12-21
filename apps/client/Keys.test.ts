@@ -4,6 +4,8 @@ import { fixture } from "./fixture";
 const key = { id: "key-1", name: "开发", fingerprint: "SHA256:" + "k".repeat(43),
   algorithm: "ssh-ed25519", public_key: "ssh-ed25519 fixture-only", host_count: 0 };
 const phrase = "fixture passphrase";
+const host = { id: "dev", name: "开发机", host: "dev.test", port: 22, username: "dev",
+  unlocked: true, fingerprint: "SHA256:" + "f".repeat(43) };
 
 test("generates a named key, copies its public half and confirms removal", async () => {
   let keys: typeof key[] = [];
@@ -57,4 +59,37 @@ test("imports a selected file without rendering or caching the private text", as
   await app.press("确认导入");
   expect(requests.find(r => r.op === "ssh_key_import")).toMatchObject({ name: "dev-key", pem });
   expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
+});
+
+test("switches credentials in the host drawer and opens the saved profile", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [host] };
+    if (op === "ssh_key_list") return { ok: true, data: [key] };
+    if (op === "edit_host") return { ok: true, data: { ...host, ssh_key_id: key.id } };
+  });
+  await app.press("id:manage-dev");
+  await app.type("分组", "开发环境");
+  await app.press("更换凭据");
+  await app.press("密钥库");
+  await app.press("id:key-key-1");
+  await app.type("密钥保管口令", phrase);
+  await app.press("保存并连接");
+  await app.waitFor("id:tty-term1");
+  expect(requests.find(r => r.op === "edit_host")).toMatchObject({
+    host_id: host.id, group: "开发环境", auth: { kind: "saved_key", key_id: key.id, passphrase: phrase },
+  });
+  expect(requests.filter(r => r.op === "open").length).toBe(1);
+});
+
+test("unlocks a bound host directly, without fetching the private key", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ ...host, unlocked: false, ssh_key_id: key.id, ssh_key_name: key.name }] };
+    if (op === "unlock") return { ok: true, data: host };
+  });
+  await app.press("id:host-dev");
+  await app.type("密钥保管口令", phrase);
+  await app.press("解锁");
+  await app.waitFor("id:tty-term1");
+  expect(requests.find(r => r.op === "unlock")?.auth).toEqual({ kind: "saved_key", key_id: key.id, passphrase: phrase });
+  expect(requests.some(r => r.op === "ssh_key_list")).toBe(false);
 });

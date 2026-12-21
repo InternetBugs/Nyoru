@@ -9,6 +9,7 @@ import { parseTarget, type SshTarget } from "./ssh-target";
 export const identity = signal<Identity | null>(null);
 export const workspace = signal<Workspace>({ hosts: [], sessions: [] });
 export const selected = signal<string | null>(null);
+export const viewingHome = signal(false);
 export const tabs = signal<string[]>([]);
 export const panes = signal<string[]>([]);
 export const inspector = signal(false);
@@ -100,7 +101,9 @@ function layout(ids: string[], visible: string[], active: string | null) {
 }
 
 export function selectSession(id: string) {
-  if (!session(id) || id === selected()) return;
+  if (!session(id)) return;
+  viewingHome.set(false);
+  if (id === selected()) return;
   const next = panes().includes(id) ? panes() : panes().length === 2 ? panes().map(p => p === selected() ? id : p) : [id];
   layout([...tabs(), id], next, id);
 }

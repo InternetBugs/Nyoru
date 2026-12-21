@@ -234,7 +234,7 @@ export type PanelMode = "modal" | "view" | "drawer";
 let panelModeResolver: () => PanelMode = () => "modal";
 export function registerPanelModeResolver(fn: () => PanelMode) { panelModeResolver = fn; }
 
-export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean; close?: () => void; mode?: PanelMode }) {
+export function Panel(p: { title: string; children?: JSX.Element; footer?: JSX.Element; wide?: boolean; close?: () => void; mode?: PanelMode }) {
   const close = () => { if (!busy()) (p.close ?? dismiss)(); };
   requestClose = close;
   cleanup(() => { if (requestClose === close) requestClose = undefined; });
@@ -265,7 +265,8 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
 
   if (mode === "drawer") {
     const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [22, 0] }, "gentle") });
-    const drawerWidth = () => Math.min(p.wide ? 520 : 360, Math.max(280, Math.floor(windowSize().width * 0.42)));
+    const drawerWidth = () => Math.min(windowSize().width, p.footer ? 440 : p.wide ? 520 : 360,
+      Math.max(p.footer ? 350 : 280, Math.floor(windowSize().width * 0.42)));
     return <View class="shrink-0 overflow-hidden border-l" style={{ width: drawerWidth(), borderColor: theme().border, backgroundColor: theme().bgSidebar, ...enter.style }}>
       <View class="h-11 shrink-0 flex-row items-center gap-2 border-b px-3.5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
         <Text class="flex-1 text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.title}</Text>
@@ -279,6 +280,9 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
       <Scroll class="min-h-0 flex-1">
         <View class="gap-3 p-3.5">{p.children}</View>
       </Scroll>
+      <If when={!!p.footer}>
+        <View class="shrink-0 border-t p-3" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>{p.footer}</View>
+      </If>
     </View>;
   }
 
