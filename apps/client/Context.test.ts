@@ -22,6 +22,9 @@ test("shows provenance and submits group notes against the selected host", async
     if (op === "resources") return { ok: true, data: { cpu_percent: 36.5 } };
   });
   await app.press("id:session-demo");
+  await app.press("设置");
+  await app.press("完整协作模式");
+  await app.press("保存桌面设置");
   await app.press("记忆");
   expect(app.texts()).toContain("作者 codex · 版本 1");
   await app.press("确认并共享");

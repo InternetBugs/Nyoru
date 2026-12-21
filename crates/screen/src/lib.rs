@@ -32,6 +32,9 @@ impl Screen {
                 parser: vt100::Parser::new(rows, cols, decoder::PAGE + 1),
                 history: History::default(),
                 margins: [String::new(), String::new()],
+                title: None,
+                cwd: None,
+                bell: 0,
             },
             replay: Replay::default(),
         }
@@ -72,7 +75,14 @@ impl Screen {
         let mut view = json!({
             "seq": self.seq(), "cols": cols, "rows": rows,
             "reset": reset, "gap": gap, "alt": screen.alternate_screen(),
+            "bell": self.terminal.bell,
         });
+        if let Some(title) = &self.terminal.title {
+            view["title"] = Value::String(title.clone());
+        }
+        if let Some(cwd) = &self.terminal.cwd {
+            view["cwd"] = Value::String(cwd.clone());
+        }
         // Move large buffers into the response without serializing them again.
         view["screen"] = Value::String(screen.contents());
         view["ansi"] = Value::String(ansi);
@@ -85,6 +95,9 @@ struct Terminal {
     history: History,
     // DECSTBM isn't included in vt100's state_formatted().
     margins: [String; 2],
+    title: Option<String>,
+    cwd: Option<String>,
+    bell: u64,
 }
 
 impl Terminal {
@@ -102,6 +115,11 @@ impl Terminal {
         if !margins.is_empty() {
             ansi.push_str(margins);
             ansi.push_str(&self.cursor());
+        }
+        if let Some(title) = &self.title {
+            ansi.push_str("\x1b]2;");
+            ansi.push_str(title);
+            ansi.push('\x07');
         }
         ansi
     }
@@ -152,6 +170,21 @@ impl Terminal {
                 delta.push(token, 0);
                 delta.push(&self.cursor(), 0);
             }
+            "\x07" => {
+                self.bell = self.bell.wrapping_add(1);
+                delta.push("\x07", 0);
+            }
+            _ if token.starts_with("\x1b]2;") && token.ends_with('\x07') => {
+                let title = &token[4..token.len() - 1];
+                self.title = Some(title.to_owned());
+                delta.push(token, 0);
+            }
+            _ if token.starts_with("\x1b]7;") && token.ends_with('\x07') => {
+                let raw = &token[4..token.len() - 1];
+                if let Some(path) = parse_osc7_cwd(raw) {
+                    self.cwd = Some(path);
+                }
+            }
             _ => {
                 let lines = if alt {
                     self.parser.process(token.as_bytes());
@@ -199,6 +232,41 @@ impl Terminal {
             self.parser
                 .process(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes());
         }
+    }
+}
+
+fn parse_osc7_cwd(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("file://")?;
+    let (_, path) = rest.split_once('/')?;
+    let raw_path = format!("/{path}");
+    let mut bytes = Vec::with_capacity(raw_path.len());
+    let src = raw_path.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'%' && i + 2 < src.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(src[i + 1]), hex_nibble(src[i + 2])) {
+                bytes.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(src[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
+    if decoded.starts_with('/') && !decoded.contains('\0') && !decoded.split('/').any(|s| s == "..") {
+        Some(decoded)
+    } else {
+        None
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

@@ -13,7 +13,7 @@ test("scopes forwards to the selected host, uses auto remote ports and confirms 
   await app.type("目标端口", "3100");
   await app.press("添加本地转发");
   expect(requests.find(r => r.op === "forward_add")).toMatchObject({ host_id: host.id, target_port: 3100, target_host: "127.0.0.1" });
-  await app.press("反向转发");
+  await app.press("反向 (-R)");
   await app.type("本机端口", "2222");
   await app.press("添加反向转发");
   const rev = requests.find(r => r.op === "reverse_add");

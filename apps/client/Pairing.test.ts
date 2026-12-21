@@ -17,6 +17,7 @@ test("lets a read-only peer view a host session without starting a new SSH login
       r.op === "hosts" ? [{ id: frame.host_id, name: "peer host", unlocked: true }] : r.op === "sessions" ? [frame] : frame;
     return { ok: true, data: { ok: true, data } };
   });
+  await app.press("协作与管理");
   await app.press("id:devices");
   await app.press("连接终端");
   await app.type("对端地址和端口", "127.0.0.1:49201");
@@ -27,7 +28,7 @@ test("lets a read-only peer view a host session without starting a new SSH login
   expect(app.count("id:separate-ssh")).toBe(0);
   await app.press("id:view-remote-read");
   await app.waitFor("id:tty-remote-read");
-  await app.waitFor("text:实时观察");
+  await app.waitFor("text:旁观 · muse");
   expect(operations).toContain("observe");
   expect(operations).not.toContain("open");
   expect(operations).not.toContain("takeover");
@@ -40,6 +41,7 @@ test("preserves the signed identity, asks for verification and excludes credenti
     if (op === "peer_init") return { ok: true, data: { initialized: true, invite, paired: false } };
     if (op === "peer_pair") return { ok: true, data: paired };
   });
+  await app.press("协作与管理");
   await app.press("id:devices");
   await app.type("对端邀请 JSON", JSON.stringify({ invite: other, host_id: "test-host" }));
   await app.press("生成本机邀请");
@@ -55,6 +57,7 @@ test("rejects an incomplete invitation before initialization", async () => {
   const { app, requests } = await fixture([], op => {
     if (op === "peer_info") return { ok: true, data: { initialized: false, paired: false } };
   });
+  await app.press("协作与管理");
   await app.press("id:devices");
   await app.type("对端邀请 JSON", JSON.stringify({ ...invite, proof: undefined }));
   expect(app.texts()).toContain("邀请不完整，请复制包含设备身份的完整邀请。");
@@ -74,6 +77,7 @@ test("uses the peer Agent only and restores the local layout without saving rela
     return { ok: true, data: { ok: true, data } };
   });
   await app.press("id:session-local");
+  await app.press("协作与管理");
   await app.press("id:devices");
   await app.press("连接终端");
   await app.press("中继");
@@ -102,6 +106,7 @@ test("requires a new explicit choice to send a credential, defaulting to a seale
     if (op === "peer_info") return { ok: true, data: { ...paired, credential: true } };
     if (op === "peer_send") return { ok: true, data: { version: r.version, credential: r.credential, sealed: !!r.vault_passphrase } };
   });
+  await app.press("协作与管理");
   await app.press("id:devices");
   await app.press("发送资料");
   await app.type("对端地址和端口", "127.0.0.1:44444");

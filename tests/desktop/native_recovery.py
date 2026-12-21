@@ -13,7 +13,7 @@ import peers
 import recovery
 
 PANEL = r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 await app.press("授权");
 await app.waitFor("text:联合恢复");
 await app.press("联合恢复");

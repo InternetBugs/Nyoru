@@ -1,5 +1,148 @@
-//! 端口转发泵与分块文件传输。
+//! 端口转发泵、持久 SFTP 连接池与分块文件传输。
 use super::*;
+use std::time::{Duration, Instant};
+
+const SFTP_IDLE_TTL: Duration = Duration::from_secs(90);
+const SFTP_IDLE_PER_HOST: usize = 2;
+
+struct PooledSftp {
+    client: nyoru_ssh::SftpClient,
+    last_used: Instant,
+}
+
+pub(crate) struct SftpPool {
+    inner: Mutex<SftpPoolInner>,
+}
+
+struct SftpPoolInner {
+    epoch: u64,
+    idle: HashMap<String, Vec<PooledSftp>>,
+}
+
+impl SftpPool {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Mutex::new(SftpPoolInner {
+                epoch: 0,
+                idle: HashMap::new(),
+            }),
+        }
+    }
+
+    /// Drop all idle connections and bump the epoch so in-flight leases won't
+    /// be returned after host credentials or jump chains changed.
+    pub(crate) fn invalidate(&self) {
+        if let Ok(mut guard) = self.inner.try_lock() {
+            guard.epoch = guard.epoch.wrapping_add(1);
+            guard.idle.clear();
+        }
+    }
+
+    async fn take(&self, host_id: &str) -> (u64, Option<nyoru_ssh::SftpClient>) {
+        let mut guard = self.inner.lock().await;
+        let epoch = guard.epoch;
+        let now = Instant::now();
+        let client = guard.idle.get_mut(host_id).and_then(|list| {
+            list.retain(|entry| now.duration_since(entry.last_used) < SFTP_IDLE_TTL && !entry.client.is_closed());
+            list.pop().map(|entry| entry.client)
+        });
+        (epoch, client)
+    }
+
+    async fn put(&self, host_id: String, epoch: u64, client: nyoru_ssh::SftpClient) {
+        if client.is_closed() {
+            return;
+        }
+        let mut guard = self.inner.lock().await;
+        if guard.epoch != epoch {
+            drop(guard);
+            client.close().await;
+            return;
+        }
+        let list = guard.idle.entry(host_id).or_default();
+        let now = Instant::now();
+        list.retain(|entry| now.duration_since(entry.last_used) < SFTP_IDLE_TTL && !entry.client.is_closed());
+        if list.len() < SFTP_IDLE_PER_HOST {
+            list.push(PooledSftp { client, last_used: now });
+        } else {
+            drop(guard);
+            client.close().await;
+        }
+    }
+}
+
+/// True when an SFTP error is a definitive remote status response (meaning
+/// the SSH/SFTP channel itself is still healthy and reusable).
+pub(super) fn sftp_healthy_error(err: &anyhow::Error) -> bool {
+    matches!(
+        err.to_string().as_str(),
+        "SFTP_NOT_FOUND"
+            | "SFTP_PERMISSION"
+            | "SFTP_FAILED"
+            | "SFTP_CONFLICT"
+            | "SFTP_FILE_EXISTS"
+            | "SFTP_TOO_LARGE"
+            | "SFTP_CHUNK_TOO_LARGE"
+            | "NOT_FOUND"
+            | "NOT_EMPTY"
+    )
+}
+
+pub(super) struct SftpLease {
+    pool: Arc<SftpPool>,
+    host_id: String,
+    epoch: u64,
+    client: Option<nyoru_ssh::SftpClient>,
+}
+
+impl SftpLease {
+    pub(super) fn client(&mut self) -> &mut nyoru_ssh::SftpClient {
+        self.client.as_mut().expect("active SFTP lease")
+    }
+
+    pub(super) async fn finish(mut self, keep: bool) {
+        if let Some(client) = self.client.take() {
+            if keep {
+                self.pool.put(self.host_id, self.epoch, client).await;
+            } else {
+                client.close().await;
+            }
+        }
+    }
+
+    pub(super) async fn finish_result<T>(self, result: &Result<T>) {
+        let keep = match result {
+            Ok(_) => true,
+            Err(err) => sftp_healthy_error(err),
+        };
+        self.finish(keep).await;
+    }
+}
+
+/// Acquire a pooled SFTP connection over the host's jump chain. Always
+/// validates actor authorization and current credentials before reusing.
+pub(super) async fn checkout_sftp(
+    state: &Shared,
+    actor: &Actor,
+    host_id: &str,
+) -> Result<SftpLease> {
+    let (chain, pool) = {
+        let w = state.lock().await;
+        let chain = w.catalog.chain_for(actor, host_id, 80, 24)?;
+        (chain, w.sftp_pool.clone())
+    };
+    let (epoch, cached) = pool.take(host_id).await;
+    let client = match cached {
+        Some(client) => client,
+        None => nyoru_ssh::SftpClient::connect_chain(chain).await?,
+    };
+    Ok(SftpLease {
+        pool,
+        host_id: host_id.to_owned(),
+        epoch,
+        client: Some(client),
+    })
+}
 
 /// 按转发 id 停止一条活动条目。pump 收到 stop 后会自行断开 SSH，
 /// 不能在这里 abort，否则会跳过它的清理路径。
@@ -62,6 +205,97 @@ pub(super) async fn pump(
     forwarder.disconnect().await;
 }
 
+/// SOCKS5 dynamic forwarding pump (-D): RFC 1928 no-auth CONNECT over the
+/// dedicated SSH Forwarder connection. Only binds loopback (127.0.0.1).
+pub(super) async fn pump_socks5(
+    listener: TcpListener,
+    forwarder: Arc<nyoru_ssh::Forwarder>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::timeout;
+    loop {
+        let accepted = tokio::select! {
+            _ = &mut stop => break,
+            a = listener.accept() => a,
+        };
+        let Ok((mut socket, _)) = accepted else { break };
+        let forwarder = forwarder.clone();
+        tokio::spawn(async move {
+            let res = timeout(Duration::from_secs(5), async {
+                let mut hdr = [0u8; 2];
+                socket.read_exact(&mut hdr).await?;
+                if hdr[0] != 5 {
+                    return Err(anyhow!("SOCKS_VERSION"));
+                }
+                let nmethods = hdr[1] as usize;
+                let mut methods = vec![0u8; nmethods];
+                socket.read_exact(&mut methods).await?;
+                if !methods.contains(&0) {
+                    let _ = socket.write_all(&[5, 0xff]).await;
+                    return Err(anyhow!("SOCKS_AUTH"));
+                }
+                socket.write_all(&[5, 0]).await?;
+
+                let mut req = [0u8; 4];
+                socket.read_exact(&mut req).await?;
+                if req[0] != 5 || req[1] != 1 {
+                    let _ = socket.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                    return Err(anyhow!("SOCKS_CMD"));
+                }
+                let target_host = match req[3] {
+                    1 => {
+                        let mut ip = [0u8; 4];
+                        socket.read_exact(&mut ip).await?;
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    3 => {
+                        let len = socket.read_u8().await? as usize;
+                        let mut domain = vec![0u8; len];
+                        socket.read_exact(&mut domain).await?;
+                        String::from_utf8(domain).map_err(|_| anyhow!("SOCKS_ADDR"))?
+                    }
+                    4 => {
+                        let mut ip = [0u8; 16];
+                        socket.read_exact(&mut ip).await?;
+                        std::net::Ipv6Addr::from(ip).to_string()
+                    }
+                    _ => {
+                        let _ = socket.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                        return Err(anyhow!("SOCKS_ADDR"));
+                    }
+                };
+                let target_port = socket.read_u16().await?;
+                if !is_endpoint(&target_host) || target_port == 0 {
+                    let _ = socket.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                    return Err(anyhow!("SOCKS_TARGET"));
+                }
+                Ok::<(String, u16), anyhow::Error>((target_host, target_port))
+            })
+            .await;
+            let Ok(Ok((target_host, target_port))) = res else {
+                return;
+            };
+            match forwarder.open(&target_host, target_port).await {
+                Ok(mut remote) => {
+                    if socket
+                        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut remote).await;
+                }
+                Err(_) => {
+                    let _ = socket.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                }
+            }
+        });
+    }
+    forwarder.disconnect().await;
+}
+
 pub(super) async fn file_transfer(
     state: &Shared,
     actor: &Actor,
@@ -95,37 +329,38 @@ pub(super) async fn transfer_start(
     let expected_version = req["expected_version"].as_str().map(str::to_owned);
     let expected_sha256 = transfer_hash(req, "sha256")?;
     let overwrite = req["overwrite"].as_bool().unwrap_or(false);
-    let config = state
-        .lock()
-        .await
-        .catalog
-        .config_for(actor, host_id, 80, 24)?;
     let id = Uuid::new_v4().simple().to_string();
+    let mut lease = checkout_sftp(state, actor, host_id)
+        .await
+        .map_err(|e| file_failure("file_transfer_start", e))?;
 
     if direction == "upload" {
-        let current = nyoru_ssh::file_stat(config, &path)
-            .await
-            .map_err(|e| file_failure("file_transfer_start", e))?;
+        let stat_res = lease.client().stat(&path).await;
+        let current = match stat_res {
+            Ok(v) => v,
+            Err(e) => {
+                lease.finish(sftp_healthy_error(&e)).await;
+                return Err(file_failure("file_transfer_start", e));
+            }
+        };
         if let Some(expected) = expected_version.as_deref() {
-            ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == Some(expected), "SFTP_CONFLICT");
-        } else if current.is_some() {
-            ensure!(overwrite, "SFTP_FILE_EXISTS");
+            if current.as_ref().and_then(|(_, v)| v.as_deref()) != Some(expected) {
+                lease.finish(true).await;
+                bail!("SFTP_CONFLICT");
+            }
+        } else if current.is_some() && !overwrite {
+            lease.finish(true).await;
+            bail!("SFTP_FILE_EXISTS");
         }
         if size == 0 {
-            let config = state
-                .lock()
-                .await
-                .catalog
-                .config_for(actor, host_id, 80, 24)?;
-            nyoru_ssh::file_write_chunk(
-                config,
-                &transfer_temp_path(&path, &id),
-                0,
-                &[],
-                None,
-            )
-            .await
-            .map_err(|e| file_failure("file_transfer_start", e))?;
+            let res = lease
+                .client()
+                .write_chunk(&transfer_temp_path(&path, &id), 0, &[], None)
+                .await;
+            lease.finish_result(&res).await;
+            res.map_err(|e| file_failure("file_transfer_start", e))?;
+        } else {
+            lease.finish(true).await;
         }
         let transfer = FileTransfer {
             committing: false,
@@ -152,8 +387,9 @@ pub(super) async fn transfer_start(
         }));
     }
 
-    let Some((remote_size, version)) = nyoru_ssh::file_stat(config, &path)
-        .await
+    let stat_res = lease.client().stat(&path).await;
+    lease.finish_result(&stat_res).await;
+    let Some((remote_size, version)) = stat_res
         .map_err(|e| file_failure("file_transfer_start", e))?
     else {
         bail!("NOT_FOUND")
@@ -210,20 +446,20 @@ pub(super) async fn transfer_chunk(
         if range_covered(&snapshot.ranges, offset, end) {
             return Ok(transfer_progress(id, &snapshot, true));
         }
-        let config = state
-            .lock()
+        let mut lease = checkout_sftp(state, actor, &snapshot.host_id)
             .await
-            .catalog
-            .config_for(actor, &snapshot.host_id, 80, 24)?;
-        nyoru_ssh::file_write_chunk(
-            config,
-            snapshot.temp_path.as_deref().ok_or_else(invalid)?,
-            offset,
-            &data,
-            snapshot.ranges.last().map(|&(_, end)| end),
-        )
-        .await
-        .map_err(|e| file_failure("file_transfer_chunk", e))?;
+            .map_err(|e| file_failure("file_transfer_chunk", e))?;
+        let res = lease
+            .client()
+            .write_chunk(
+                snapshot.temp_path.as_deref().ok_or_else(invalid)?,
+                offset,
+                &data,
+                snapshot.ranges.last().map(|&(_, end)| end),
+            )
+            .await;
+        lease.finish_result(&res).await;
+        res.map_err(|e| file_failure("file_transfer_chunk", e))?;
         let mut w = state.lock().await;
         recheck(&w.catalog.store, reauth, req)?;
         let transfer = confirm_chunk(&mut w, id, offset, end).map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
@@ -236,14 +472,12 @@ pub(super) async fn transfer_chunk(
         .ok_or_else(invalid)?;
     let end = offset.checked_add(length).ok_or_else(invalid)?;
     ensure!(end <= snapshot.size, "INVALID_ARGUMENT");
-    let config = state
-        .lock()
-        .await
-        .catalog
-        .config_for(actor, &snapshot.host_id, 80, 24)?;
-    let (data, version) = nyoru_ssh::file_read_range(config, &snapshot.path, offset, length)
+    let mut lease = checkout_sftp(state, actor, &snapshot.host_id)
         .await
         .map_err(|e| file_failure("file_transfer_chunk", e))?;
+    let res = lease.client().read_range(&snapshot.path, offset, length).await;
+    lease.finish_result(&res).await;
+    let (data, version) = res.map_err(|e| file_failure("file_transfer_chunk", e))?;
     ensure!(data.len() as u64 == length, "SFTP_CONFLICT");
     ensure!(version == snapshot.version, "SFTP_CONFLICT");
     let mut w = state.lock().await;
@@ -301,60 +535,69 @@ pub(super) async fn transfer_finish(
     }
     let expected_hash = snapshot.expected_sha256.as_ref().or(supplied_hash.as_ref())
         .ok_or_else(invalid)?;
-    let config = state
-        .lock()
-        .await
-        .catalog
-        .config_for(actor, &snapshot.host_id, 80, 24)?;
-    let hash_path = snapshot.temp_path.as_deref().unwrap_or(&snapshot.path);
-    let (size, digest, _) = nyoru_ssh::file_sha256(config, hash_path, TRANSFER_LIMIT)
+    let mut lease = checkout_sftp(state, actor, &snapshot.host_id)
         .await
         .map_err(|e| file_failure("file_transfer_finish", e))?;
-    ensure!(size == snapshot.size && &digest == expected_hash, "TRANSFER_HASH_MISMATCH");
+    let hash_path = snapshot.temp_path.as_deref().unwrap_or(&snapshot.path);
+    let sha_res = lease.client().sha256(hash_path, TRANSFER_LIMIT).await;
+    let (size, digest, _) = match sha_res {
+        Ok(v) => v,
+        Err(e) => {
+            lease.finish(sftp_healthy_error(&e)).await;
+            return Err(file_failure("file_transfer_finish", e));
+        }
+    };
+    if !(size == snapshot.size && &digest == expected_hash) {
+        lease.finish(true).await;
+        bail!("TRANSFER_HASH_MISMATCH");
+    }
 
     if snapshot.upload {
-        let config = state
-            .lock()
-            .await
-            .catalog
-            .config_for(actor, &snapshot.host_id, 80, 24)?;
-        let current = nyoru_ssh::file_stat(config, &snapshot.path)
-            .await
-            .map_err(|e| file_failure("file_transfer_finish", e))?;
-        ensure!(
-            current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(),
-            "SFTP_CONFLICT"
-        );
-        if current.is_some() {
-            ensure!(snapshot.overwrite, "SFTP_FILE_EXISTS");
+        let stat_res = lease.client().stat(&snapshot.path).await;
+        let current = match stat_res {
+            Ok(v) => v,
+            Err(e) => {
+                lease.finish(sftp_healthy_error(&e)).await;
+                return Err(file_failure("file_transfer_finish", e));
+            }
+        };
+        if current.as_ref().and_then(|(_, v)| v.as_deref()) != snapshot.version.as_deref() {
+            lease.finish(true).await;
+            bail!("SFTP_CONFLICT");
         }
-        let config = state
-            .lock()
-            .await
-            .catalog
-            .config_for(actor, &snapshot.host_id, 80, 24)?;
+        if current.is_some() && !snapshot.overwrite {
+            lease.finish(true).await;
+            bail!("SFTP_FILE_EXISTS");
+        }
         let temp = snapshot.temp_path.as_deref().ok_or_else(invalid)?;
         let backup = format!("{temp}.backup");
         // A crash during either remote rename leaves an uncertain outcome.
         // Record that possibility before allowing any mutation of the target.
         {
             let mut w = state.lock().await;
-            recheck(&w.catalog.store, reauth, req)?;
-            w.catalog.store.transfer_begin_commit(id)?;
-            w.transfers.get_mut(id).ok_or_else(|| anyhow!("NOT_FOUND"))?.committing = true;
+            if let Err(e) = recheck(&w.catalog.store, reauth, req) {
+                lease.finish(true).await;
+                return Err(e);
+            }
+            if let Err(e) = w.catalog.store.transfer_begin_commit(id) {
+                lease.finish(true).await;
+                return Err(e);
+            }
+            match w.transfers.get_mut(id) {
+                Some(t) => t.committing = true,
+                None => {
+                    lease.finish(true).await;
+                    bail!("NOT_FOUND");
+                }
+            }
         }
-        nyoru_ssh::file_promote(config, temp, &snapshot.path, &backup)
-            .await
-            .map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
+        let promote_res = lease.client().promote(temp, &snapshot.path, &backup).await;
+        lease.finish_result(&promote_res).await;
+        promote_res.map_err(|_| anyhow!("RESULT_UNKNOWN"))?;
     } else {
-        let config = state
-            .lock()
-            .await
-            .catalog
-            .config_for(actor, &snapshot.host_id, 80, 24)?;
-        let current = nyoru_ssh::file_stat(config, &snapshot.path)
-            .await
-            .map_err(|e| file_failure("file_transfer_finish", e))?;
+        let stat_res = lease.client().stat(&snapshot.path).await;
+        lease.finish_result(&stat_res).await;
+        let current = stat_res.map_err(|e| file_failure("file_transfer_finish", e))?;
         ensure!(current.as_ref().and_then(|(_, v)| v.as_deref()) == snapshot.version.as_deref(), "SFTP_CONFLICT");
     }
     let mut w = state.lock().await;
@@ -378,12 +621,15 @@ pub(super) async fn transfer_cancel(
     let _gate = first.gate.lock().await;
     let snapshot = transfer_snapshot(state, actor, id).await?;
     if snapshot.upload {
-        let config = state
-            .lock()
+        let mut lease = checkout_sftp(state, actor, &snapshot.host_id)
             .await
-            .catalog
-            .config_for(actor, &snapshot.host_id, 80, 24)?;
-        match nyoru_ssh::file_delete(config, snapshot.temp_path.as_deref().ok_or_else(invalid)?).await {
+            .map_err(|e| file_failure("file_transfer_cancel", e))?;
+        let res = lease
+            .client()
+            .delete(snapshot.temp_path.as_deref().ok_or_else(invalid)?)
+            .await;
+        lease.finish_result(&res).await;
+        match res {
             Ok(()) => {}
             Err(error) if error.to_string() == "NOT_FOUND" => {}
             Err(error) => return Err(file_failure("file_transfer_cancel", error)),
@@ -459,18 +705,18 @@ pub(super) fn ranges_complete(ranges: &[(u64, u64)], size: u64) -> bool {
     size == 0 || ranges.iter().any(|(start, end)| *start == 0 && *end >= size)
 }
 
-/// 新增文件 op 的路径校验：必须是根内相对路径。拒绝 ".." 路段、
-/// 绝对路径（POSIX 与 Windows 盘符），防止把请求映射到主机根的其他位置。
+/// 文件 op 的路径校验：允许 POSIX 绝对路径（/path/...）与相对路径，
+/// 拒绝 ".." 路段、反斜杠、NUL 与 Windows 盘符，防止路径遍历逃逸。
 pub(super) fn checked_path(path: &str) -> Result<&str> {
-    ensure!(!path.starts_with('/') && !path.starts_with('\\'), "INVALID_ARGUMENT");
-    ensure!(!path.contains('\0'), "INVALID_ARGUMENT");
+    ensure!(!path.is_empty() && !path.contains('\0'), "INVALID_ARGUMENT");
+    ensure!(!path.contains('\\'), "INVALID_ARGUMENT");
     let bytes = path.as_bytes();
     let windows_drive = bytes.len() >= 2
         && bytes[1] == b':'
         && (bytes[0].is_ascii_alphabetic() || matches!(bytes[0], b'\\' | b'/'));
     ensure!(!windows_drive, "INVALID_ARGUMENT");
     ensure!(
-        !path.split(['/', '\\']).any(|segment| segment == ".."),
+        !path.split('/').any(|segment| segment == ".."),
         "INVALID_ARGUMENT"
     );
     Ok(path)

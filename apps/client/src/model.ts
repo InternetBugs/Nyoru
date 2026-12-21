@@ -8,6 +8,7 @@ export type Identity = {
   local: boolean;
   role: "owner" | "operate" | "observe" | "approve";
   version: string;
+  agent_available?: boolean;
   demo?: boolean;
 };
 
@@ -57,6 +58,9 @@ export type Frame = SessionSummary & {
   reset: boolean;
   gap: boolean;
   alt: boolean;
+  title?: string;
+  cwd?: string;
+  bell?: number;
 };
 
 export type Workspace = {

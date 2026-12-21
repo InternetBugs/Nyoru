@@ -1,5 +1,6 @@
-//! Nyoru SSH transport. All trust material and credentials come from the caller.
-//! No system SSH configuration, agents, key files or known_hosts are consulted.
+//! Nyoru SSH transport. Supports pinned fingerprints, passwords, in-memory keys,
+//! local key file paths, OS ssh-agent, keyboard-interactive (2FA/OTP), and
+//! read-only OpenSSH config / known_hosts helpers.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +13,11 @@ use russh::{Channel, ChannelMsg, Disconnect, client};
 use tokio::time::timeout;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+pub mod local_ssh;
 mod sftp;
 pub use sftp::{
-    BeforeSftp, FileEntry, file_delete, file_list, file_mkdir, file_read, file_read_range,
-    file_promote, file_rename, file_sha256, file_stat, file_write, file_write_chunk,
+    BeforeSftp, FileEntry, SftpClient, file_delete, file_list, file_mkdir, file_promote, file_read,
+    file_read_range, file_rename, file_sha256, file_stat, file_write, file_write_chunk,
 };
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -40,6 +42,37 @@ pub enum Auth {
     PrivateKey {
         pem: String,
         passphrase: Option<String>,
+    },
+    KeyFile {
+        path: String,
+        passphrase: Option<String>,
+    },
+    Agent,
+    KeyboardInteractive {
+        answers: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthPrompt {
+    pub prompt: String,
+    pub echo: bool,
+}
+
+/// Half-authenticated SSH session waiting for user keyboard-interactive replies.
+pub struct PendingAuth {
+    client: client::Handle<HostKey>,
+    cols: u16,
+    rows: u16,
+}
+
+pub enum ConnectOutcome {
+    Connected(Shell),
+    Prompt {
+        pending: PendingAuth,
+        name: String,
+        instructions: String,
+        prompts: Vec<AuthPrompt>,
     },
 }
 
@@ -167,44 +200,316 @@ async fn open(config: Config) -> Result<Session> {
     Ok(Session { client, channel })
 }
 
+#[cfg(windows)]
+const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
+/// Fast check whether an OS ssh-agent socket/pipe appears reachable.
+pub fn agent_available() -> bool {
+    #[cfg(unix)]
+    {
+        std::env::var_os("SSH_AUTH_SOCK")
+            .is_some_and(|p| std::path::Path::new(&p).exists())
+    }
+    #[cfg(windows)]
+    {
+        std::path::Path::new(OPENSSH_AGENT_PIPE).exists()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+async fn authenticate_with_agent(
+    client: &mut client::Handle<HostKey>,
+    user: &str,
+) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+            .await
+            .map_err(|_| anyhow!("未连接到 ssh-agent"))?;
+        try_agent_identities(client, user, &mut agent).await
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(mut agent) =
+            russh::keys::agent::client::AgentClient::connect_named_pipe(OPENSSH_AGENT_PIPE).await
+        {
+            return try_agent_identities(client, user, &mut agent).await;
+        }
+        let mut agent = russh::keys::agent::client::AgentClient::connect_pageant()
+            .await
+            .map_err(|_| anyhow!("未检测到可用的 Windows ssh-agent 或 Pageant"))?;
+        try_agent_identities(client, user, &mut agent).await
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (client, user);
+        bail!("当前平台暂不支持 ssh-agent");
+    }
+}
+
+async fn try_agent_identities<S>(
+    client: &mut client::Handle<HostKey>,
+    user: &str,
+    agent: &mut russh::keys::agent::client::AgentClient<S>,
+) -> Result<bool>
+where
+    S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
+{
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|_| anyhow!("读取 ssh-agent 密钥列表失败"))?;
+    if identities.is_empty() {
+        return Ok(false);
+    }
+    let rsa_hash = client
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .and_then(|v| v.flatten())
+        .unwrap_or(HashAlg::Sha256);
+    for id in identities {
+        let pubkey = id.public_key().into_owned();
+        let hash = pubkey.algorithm().is_rsa().then_some(rsa_hash);
+        match client
+            .authenticate_publickey_with(user, pubkey, hash, agent)
+            .await
+        {
+            Ok(res) if res.success() => return Ok(true),
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
+    }
+    Ok(false)
+}
+
+async fn authenticate_key_pem(
+    client: &mut client::Handle<HostKey>,
+    user: String,
+    pem: Zeroizing<String>,
+    passphrase: Zeroizing<Option<String>>,
+) -> Result<bool> {
+    let key = tokio::task::spawn_blocking(move || decode_secret_key(&pem, passphrase.as_deref()))
+        .await
+        .map_err(|_| anyhow!("SSH 私钥解析失败"))?
+        .map_err(|_| anyhow!("SSH 私钥格式或口令无效"))?;
+    let hash = if key.algorithm().is_rsa() {
+        let advertised = client
+            .best_supported_rsa_hash()
+            .await
+            .map_err(|_| anyhow!("SSH 签名算法协商失败"))?;
+        Some(advertised.flatten().unwrap_or(HashAlg::Sha256))
+    } else {
+        None
+    };
+    let response = client
+        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+        .await
+        .map_err(|_| anyhow!("SSH 身份验证中断"))?;
+    Ok(response.success())
+}
+
+async fn read_key_file(path: &str) -> Result<Zeroizing<String>> {
+    let expanded = local_ssh::expand_tilde(path);
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+        let meta = std::fs::metadata(&expanded).map_err(|_| anyhow!("无法读取私钥文件"))?;
+        ensure!(meta.is_file() && meta.len() <= 128 * 1024, "SSH 私钥文件无效或过大");
+        std::fs::read(&expanded).map_err(|_| anyhow!("无法读取私钥文件"))
+    })
+    .await
+    .map_err(|_| anyhow!("读取私钥文件失败"))??;
+    let pem = Zeroizing::new(String::from_utf8(bytes).map_err(|_| anyhow!("SSH 私钥文件不是 UTF-8"))?);
+    ensure!(pem.contains("PRIVATE KEY"), "SSH 私钥文件格式无效");
+    Ok(pem)
+}
+
 async fn authenticate(
     client: &mut client::Handle<HostKey>,
     user: String,
     mut auth: Auth,
 ) -> Result<()> {
-    let response = match &mut auth {
+    let ok = match &mut auth {
         // russh takes ownership and clears its password on drop.
         Auth::Password(secret) => {
-            client
-                .authenticate_password(user, std::mem::take(secret))
+            let pw = Zeroizing::new(std::mem::take(secret));
+            let response = client
+                .authenticate_password(user.clone(), pw.as_str())
                 .await
+                .map_err(|_| anyhow!("SSH 身份验证中断"))?;
+            if response.success() {
+                true
+            } else {
+                // Fallback: many OpenSSH servers use keyboard-interactive for PAM password auth.
+                match client
+                    .authenticate_keyboard_interactive_start(user, None)
+                    .await
+                {
+                    Ok(client::KeyboardInteractiveAuthResponse::Success) => true,
+                    Ok(client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. })
+                        if prompts.len() == 1 && !prompts[0].echo =>
+                    {
+                        matches!(
+                            client
+                                .authenticate_keyboard_interactive_respond(vec![pw.to_string()])
+                                .await,
+                            Ok(client::KeyboardInteractiveAuthResponse::Success)
+                        )
+                    }
+                    _ => false,
+                }
+            }
         }
         Auth::PrivateKey { pem, passphrase } => {
-            // Encrypted key decoding can be CPU intensive. Keep it off the runtime thread.
             let pem = Zeroizing::new(std::mem::take(pem));
             let passphrase = Zeroizing::new(passphrase.take());
-            let key =
-                tokio::task::spawn_blocking(move || decode_secret_key(&pem, passphrase.as_deref()))
-                    .await
-                    .map_err(|_| anyhow!("SSH 私钥解析失败"))?
-                    .map_err(|_| anyhow!("SSH 私钥格式或口令无效"))?;
-            let hash = if key.algorithm().is_rsa() {
-                let advertised = client
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|_| anyhow!("SSH 签名算法协商失败"))?;
-                Some(advertised.flatten().unwrap_or(HashAlg::Sha256))
-            } else {
-                None
-            };
-            client
-                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
+            authenticate_key_pem(client, user, pem, passphrase).await?
         }
-    }
-    .map_err(|_| anyhow!("SSH 身份验证中断"))?;
-    ensure!(response.success(), "SSH 身份验证失败");
+        Auth::KeyFile { path, passphrase } => {
+            let pem = read_key_file(path).await?;
+            let passphrase = Zeroizing::new(passphrase.take());
+            authenticate_key_pem(client, user, pem, passphrase).await?
+        }
+        Auth::Agent => authenticate_with_agent(client, &user).await?,
+        Auth::KeyboardInteractive { answers } => {
+            let mut reply = client
+                .authenticate_keyboard_interactive_start(user, None)
+                .await
+                .map_err(|_| anyhow!("SSH 交互验证启动失败"))?;
+            let mut idx = 0usize;
+            loop {
+                match reply {
+                    client::KeyboardInteractiveAuthResponse::Success => break true,
+                    client::KeyboardInteractiveAuthResponse::Failure { .. } => break false,
+                    client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                        let mut res = Vec::with_capacity(prompts.len());
+                        for _ in prompts {
+                            res.push(answers.get(idx).cloned().unwrap_or_default());
+                            idx += 1;
+                        }
+                        reply = client
+                            .authenticate_keyboard_interactive_respond(res)
+                            .await
+                            .map_err(|_| anyhow!("SSH 交互验证应答失败"))?;
+                    }
+                }
+            }
+        }
+    };
+    ensure!(ok, "SSH 身份验证失败");
     Ok(())
+}
+
+/// Start an SSH connection over a jump chain, returning either a ready shell
+/// or a keyboard-interactive prompt challenge for the user to answer.
+pub async fn connect_chain_interactive(mut chain: Vec<Config>) -> Result<ConnectOutcome> {
+    let Some(last) = chain.pop() else {
+        bail!("INVALID_ARGUMENT");
+    };
+    let (cols, rows) = (last.cols, last.rows);
+    ensure!(cols > 0 && rows > 0, "终端尺寸必须大于零");
+    let mut prev = None;
+    for hop_cfg in chain {
+        let key = pinned(&hop_cfg)?;
+        prev = Some(hop(prev, hop_cfg, key).await?);
+    }
+    let key = pinned(&last)?;
+    let host = last.host.clone();
+    let port = last.port;
+    let user = last.user.clone();
+    let mut client = timeout(SETUP_TIMEOUT, async {
+        match prev {
+            None => client::connect(client_config(), (host.as_str(), port), key)
+                .await
+                .map_err(hop_error),
+            Some(prev_client) => {
+                let stream = prev_client
+                    .channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0)
+                    .await
+                    .map_err(|_| anyhow!("SSH 跳板通道打开失败"))?
+                    .into_stream();
+                client::connect_stream(client_config(), stream, key)
+                    .await
+                    .map_err(hop_error)
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow!("SSH 连接超时"))??;
+
+    if matches!(last.auth, Auth::KeyboardInteractive { ref answers } if answers.is_empty()) {
+        let reply = client
+            .authenticate_keyboard_interactive_start(user, None)
+            .await
+            .map_err(|_| anyhow!("SSH 交互验证启动失败"))?;
+        return finish_kb_step(client, reply, cols, rows).await;
+    }
+
+    authenticate(&mut client, user, last.auth).await?;
+    let channel = timeout(SETUP_TIMEOUT, client.channel_open_session())
+        .await
+        .map_err(|_| anyhow!("SSH 会话通道打开超时"))?
+        .map_err(|_| anyhow!("SSH 会话通道打开失败"))?;
+    let shell = timeout(SETUP_TIMEOUT, pty(Session { client, channel }, cols, rows))
+        .await
+        .map_err(|_| anyhow!("SSH 终端连接超时"))??;
+    Ok(ConnectOutcome::Connected(shell))
+}
+
+/// Continue a parked keyboard-interactive authentication challenge.
+pub async fn respond_interactive(
+    mut pending: PendingAuth,
+    responses: Vec<String>,
+) -> Result<ConnectOutcome> {
+    let reply = timeout(
+        SETUP_TIMEOUT,
+        pending.client.authenticate_keyboard_interactive_respond(responses),
+    )
+    .await
+    .map_err(|_| anyhow!("SSH 交互验证超时"))?
+    .map_err(|_| anyhow!("SSH 交互验证应答失败"))?;
+    finish_kb_step(pending.client, reply, pending.cols, pending.rows).await
+}
+
+async fn finish_kb_step(
+    client: client::Handle<HostKey>,
+    reply: client::KeyboardInteractiveAuthResponse,
+    cols: u16,
+    rows: u16,
+) -> Result<ConnectOutcome> {
+    match reply {
+        client::KeyboardInteractiveAuthResponse::Success => {
+            let channel = timeout(SETUP_TIMEOUT, client.channel_open_session())
+                .await
+                .map_err(|_| anyhow!("SSH 会话通道打开超时"))?
+                .map_err(|_| anyhow!("SSH 会话通道打开失败"))?;
+            let shell = timeout(SETUP_TIMEOUT, pty(Session { client, channel }, cols, rows))
+                .await
+                .map_err(|_| anyhow!("SSH 终端连接超时"))??;
+            Ok(ConnectOutcome::Connected(shell))
+        }
+        client::KeyboardInteractiveAuthResponse::Failure { .. } => {
+            bail!("SSH 身份验证失败");
+        }
+        client::KeyboardInteractiveAuthResponse::InfoRequest {
+            name,
+            instructions,
+            prompts,
+        } => Ok(ConnectOutcome::Prompt {
+            pending: PendingAuth { client, cols, rows },
+            name,
+            instructions,
+            prompts: prompts
+                .into_iter()
+                .map(|p| AuthPrompt {
+                    prompt: p.prompt,
+                    echo: p.echo,
+                })
+                .collect(),
+        }),
+    }
 }
 
 /// One SSH login and one persistent, exclusively borrowed PTY.
@@ -353,11 +658,11 @@ pub async fn exec(config: Config, command: &str) -> Result<ExecResult> {
         .map_err(|_| anyhow!("SSH 命令超时，结果未知"))?
 }
 /// One command over a jump chain, same limits as exec().
+/// Each hop enforces SETUP_TIMEOUT independently so multi-hop chains don't
+/// exhaust a single shared handshake budget.
 pub async fn exec_chain(chain: Vec<Config>, command: &str) -> Result<ExecResult> {
-    let mut session = timeout(SETUP_TIMEOUT, open_chain(chain))
+    let mut session = open_chain(chain)
         .await
-        .map_err(|_| anyhow!("SSH 连接超时"))
-        .and_then(|result| result)
         .map_err(|e| e.context(BeforeExec))?;
     timeout(EXEC_TIMEOUT, run(&mut session.channel, command))
         .await
@@ -461,11 +766,11 @@ async fn chain_client_reverse(
     hop(Some(client), last, tail).await
 }
 
-async fn open_chain(chain: Vec<Config>) -> Result<Session> {
+pub(crate) async fn open_chain(chain: Vec<Config>) -> Result<Session> {
     let client = chain_client(chain).await?;
-    let channel = client
-        .channel_open_session()
+    let channel = timeout(SETUP_TIMEOUT, client.channel_open_session())
         .await
+        .map_err(|_| anyhow!("SSH 会话通道打开超时"))?
         .map_err(|_| anyhow!("SSH 会话通道打开失败"))?;
     Ok(Session { client, channel })
 }
@@ -476,12 +781,10 @@ pub async fn connect_chain(chain: Vec<Config>) -> Result<Shell> {
         bail!("INVALID_ARGUMENT");
     };
     ensure!(cols > 0 && rows > 0, "终端尺寸必须大于零");
-    timeout(SETUP_TIMEOUT, async {
-        let session = open_chain(chain).await?;
-        pty(session, cols, rows).await
-    })
-    .await
-    .map_err(|_| anyhow!("SSH 终端连接超时"))?
+    let session = open_chain(chain).await?;
+    timeout(SETUP_TIMEOUT, pty(session, cols, rows))
+        .await
+        .map_err(|_| anyhow!("SSH 终端连接超时"))?
 }
 
 /// 沿已登录的跳板链探测目标主机指纹。jumps 为空时等价于 probe()。

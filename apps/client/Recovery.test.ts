@@ -12,6 +12,7 @@ async function setup(state: object = empty, handle?: (op: string, r: RpcArgs) =>
     if (op === "recovery_list") return { ok: true, data: state };
     return handle?.(op, r);
   });
+  await ready.app.press("协作与管理");
   await ready.app.press("授权");
   await ready.app.press("联合恢复");
   return ready;

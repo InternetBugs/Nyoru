@@ -17,7 +17,7 @@ async def exercise(run):
     await peers.start(run)
     target = f"{fixture['username']}@127.0.0.1:{fixture['port']}"
     await native(run, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.type("id:quick-ssh", TARGET);
 await app.press("连接");
@@ -44,8 +44,10 @@ console.log("STEP answer");
     marker = e2e.dialogue(await e2e.observe(run.owner, sid, "PROMPT 2"), 2)
     print("PASS  Empty workspace to authenticated SSH using endpoint entry and independent fingerprint check")
     await native(run, r'''
-await app.waitFor("id:session-SESSION", {timeout: 10000});
-await app.press("id:session-SESSION");
+await app.waitFor("id:workspace-ready", {timeout: 10000});
+const restored = app.count("id:tab-SESSION");
+if (restored + app.count("id:session-SESSION") !== 1) throw Error("expected one session entry");
+await app.press(restored ? "id:tab-SESSION" : "id:session-SESSION");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 2"));
 await app.press("接管终端");
 await app.waitFor("text:命令栏");

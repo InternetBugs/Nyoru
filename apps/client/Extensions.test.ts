@@ -7,6 +7,7 @@ test("grants only selected extension operations and hides a one-time token after
     if (op === "extension_list") return { ok: true, data: { items: [] } };
     if (op === "extension_add") return { ok: true, data: { id: "ext-fake", token: "fixture-value" } };
   });
+  await app.press("协作与管理");
   await app.press("授权");
   await app.press("扩展管理");
   await app.press("新建扩展");

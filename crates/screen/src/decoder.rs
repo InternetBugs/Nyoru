@@ -4,6 +4,7 @@
 // A text byte can scroll at most one row. CSI S is capped separately.
 pub(super) const PAGE: usize = crate::MAX_ROWS as usize;
 const MAX_PARAMS: usize = 128;
+const MAX_OSC: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Decoder {
@@ -11,6 +12,7 @@ pub(super) struct Decoder {
     utf8: [u8; 4],
     pending: usize,
     params: String,
+    osc: String,
     text: String,
 }
 
@@ -22,6 +24,9 @@ enum State {
     Intermediate,
     Csi,
     IgnoreCsi,
+    Osc {
+        esc: bool,
+    },
     Discard {
         osc: bool,
         esc: bool,
@@ -92,6 +97,52 @@ impl Decoder {
             self.state = Text;
             return;
         }
+        if let Osc { esc } = self.state {
+            if ch == '\x07' || (esc && ch == '\\') {
+                if esc && self.osc.ends_with('\x1b') {
+                    self.osc.pop();
+                }
+                let raw = std::mem::take(&mut self.osc);
+                self.state = Text;
+                if let Some((code, body)) = raw.split_once(';') {
+                    match code {
+                        "0" | "2" => {
+                            let clean: String = body
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(256)
+                                .collect();
+                            if !clean.is_empty() {
+                                emit(&format!("\x1b]2;{clean}\x07"));
+                            }
+                        }
+                        "7" => {
+                            let clean: String = body
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(512)
+                                .collect();
+                            if !clean.is_empty() {
+                                emit(&format!("\x1b]7;{clean}\x07"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if ch == '\x1b' && !esc {
+                self.state = Osc { esc: true };
+            } else if self.osc.len() + ch.len_utf8() <= MAX_OSC {
+                self.osc.push(ch);
+                self.state = Osc { esc: false };
+            } else {
+                self.osc.clear();
+                self.state = Discard {
+                    osc: true,
+                    esc: ch == '\x1b',
+                };
+            }
+            return;
+        }
         if let Discard { osc, esc } = self.state {
             self.state = if (osc && ch == '\x07') || (esc && ch == '\\') {
                 Text
@@ -104,11 +155,15 @@ impl Decoder {
             return;
         }
         self.state = match (self.state, ch) {
+            (Text, '\x07') => {
+                emit("\x07");
+                Text
+            }
             (_, '\x1b') => Escape,
-            (Escape, ']') | (_, '\u{9d}') => Discard {
-                osc: true,
-                esc: false,
-            },
+            (Escape, ']') | (_, '\u{9d}') => {
+                self.osc.clear();
+                Osc { esc: false }
+            }
             (Escape, 'P' | 'X' | '^' | '_') | (_, '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}') => {
                 Discard {
                     osc: false,

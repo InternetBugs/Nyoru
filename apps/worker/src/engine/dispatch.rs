@@ -98,12 +98,13 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
     } else if peer
         || matches!(
         op,
-        "probe" | "open" | "exec" | "add_host" | "unlock" | "file_list" | "file_read" | "file_write"
+        "probe" | "open" | "quick_open" | "auth_respond" | "exec" | "add_host" | "edit_host" | "unlock"
+            | "file_list" | "file_read" | "file_write"
             | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
             | "file_download" | "file_transfer_start" | "file_transfer_chunk"
             | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-            | "resources" | "branch" | "forward_add"
-            | "reverse_add" | "backup_export" | "backup_restore"
+            | "resources" | "branch" | "forward_add" | "forward_restore"
+            | "reverse_add" | "dynamic_forward_add" | "backup_export" | "backup_restore"
     ) {
         w.in_flight += 1;
         drop(w);
@@ -311,7 +312,224 @@ pub(super) async fn outside(
             let mut w = state.lock().await;
             w.catalog.store.host(id)?;
             w.catalog.keys.insert(id.to_string(), cred);
+            w.sftp_pool.invalidate();
             Ok(host.public(actor, true))
+        }
+        "edit_host" => {
+            ensure!(actor.owner && actor.local, "FORBIDDEN");
+            let id = as_id(&req["host_id"])?;
+            let existing = state.lock().await.catalog.store.host(id)?;
+            let name = match req["name"].as_str() {
+                Some(s) if !s.trim().is_empty() => {
+                    ensure!(s.len() <= 96, "INVALID_ARGUMENT");
+                    s.trim().to_owned()
+                }
+                _ => existing.name.clone(),
+            };
+            let (host_addr, port) = if req.get("host").is_some() || req.get("port").is_some() {
+                let addr = req["host"].as_str().unwrap_or(&existing.host);
+                catalog::validate_endpoint_host(addr)?;
+                let p = match req.get("port") {
+                    None | Some(Value::Null) => existing.port,
+                    Some(v) => {
+                        let n = v.as_u64().ok_or_else(invalid)?;
+                        ensure!((1..=65535).contains(&n), "INVALID_ARGUMENT");
+                        n as u16
+                    }
+                };
+                (addr.to_owned(), p)
+            } else {
+                (existing.host.clone(), existing.port)
+            };
+            let username = match req["username"].as_str() {
+                Some(s) if !s.trim().is_empty() => {
+                    ensure!(s.len() <= 128, "INVALID_ARGUMENT");
+                    s.trim().to_owned()
+                }
+                _ => existing.username.clone(),
+            };
+            let tags = match req.get("tags") {
+                None | Some(Value::Null) => existing.tags.clone(),
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(invalid)?;
+                    ensure!(s.len() <= 500, "INVALID_ARGUMENT");
+                    s.to_owned()
+                }
+            };
+            let group = match req.get("group") {
+                None => existing.group.clone(),
+                Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().unwrap_or_default().trim();
+                    if s.is_empty() { None } else { Some(as_id(&json!(s))?.to_owned()) }
+                }
+            };
+            let jump = if req.get("jump").is_some() {
+                jump_ids(req)?
+            } else {
+                existing.jump.clone()
+            };
+            let fingerprint = match req["fingerprint"].as_str().filter(|s| !s.is_empty()) {
+                Some(fp) => {
+                    ensure!(fp.starts_with("SHA256:") && fp.len() == 50, "INVALID_ARGUMENT");
+                    ensure!(existing.fingerprint.is_empty() || existing.fingerprint == fp, "FINGERPRINT_CHANGED");
+                    fp.to_owned()
+                }
+                None => existing.fingerprint.clone(),
+            };
+            let new_cred = if req.get("auth").is_some() && !req["auth"].is_null() {
+                Some(catalog::credential(req)?)
+            } else {
+                None
+            };
+            let mut updated = existing.clone();
+            updated.name = name;
+            updated.host = host_addr;
+            updated.port = port;
+            updated.username = username;
+            updated.tags = tags;
+            updated.group = group;
+            updated.jump = jump;
+            updated.fingerprint = fingerprint;
+            let mut sealed = None;
+            if let Some(ref cred) = new_cred {
+                if let Some(pass) = req["vault_passphrase"].as_str().filter(|s| !s.is_empty()) {
+                    let (_, b) = catalog::seal(cred.clone(), Zeroizing::new(pass.to_owned())).await?;
+                    sealed = Some(b);
+                    updated.protected = true;
+                    updated.keychain = false;
+                } else if req["system_keychain"].as_bool().unwrap_or(false) {
+                    let serialized = Zeroizing::new(serde_json::to_vec(cred)?);
+                    nyoru_vault::platform_store(&updated.id, &serialized)?;
+                    updated.keychain = true;
+                    updated.protected = false;
+                }
+            }
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            validate_jump(&w.catalog.store, &updated.id, &updated.jump)?;
+            let saved = w.catalog.store.update_host(&updated)?;
+            if let Some(b) = sealed {
+                w.catalog.store.set_sealed(&saved.id, Some(b))?;
+            } else if new_cred.is_some() && req["clear_saved_credential"].as_bool().unwrap_or(false) {
+                w.catalog.store.set_sealed(&saved.id, None)?;
+            }
+            if let Some(cred) = new_cred {
+                w.catalog.keys.insert(saved.id.clone(), cred);
+            }
+            w.sftp_pool.invalidate();
+            let unlocked = w.catalog.keys.contains_key(&saved.id);
+            Ok(saved.public(actor, unlocked))
+        }
+        "quick_open" => {
+            ensure!(actor.owner && actor.local && actor.write, "FORBIDDEN");
+            let (host_addr, port) = catalog::endpoint(req)?;
+            let username = text_field(req, "username", 128)?;
+            let fingerprint = text_field(req, "fingerprint", 100)?;
+            ensure!(fingerprint.starts_with("SHA256:") && fingerprint.len() == 50, "INVALID_ARGUMENT");
+            let cred = catalog::credential(req)?;
+            let (cols, rows) = crate::session::size(req)?;
+            let record = req["record"].as_bool().unwrap_or(false);
+            let eph_host = Host {
+                id: format!("eph-{}", Uuid::new_v4().simple()),
+                name: format!("{username}@{host_addr}"),
+                host: host_addr.to_owned(),
+                port,
+                username: username.to_owned(),
+                fingerprint: fingerprint.to_owned(),
+                tags: String::new(),
+                protected: false,
+                keychain: false,
+                group: None,
+                jump: vec![],
+            };
+            let cfg = eph_host.ssh(&cred, cols, rows);
+            let outcome = nyoru_ssh::connect_chain_interactive(vec![cfg])
+                .await
+                .map_err(ssh_failure)?;
+            match outcome {
+                nyoru_ssh::ConnectOutcome::Connected(shell) => {
+                    let mut w = state.lock().await;
+                    recheck(&w.catalog.store, reauth, req)?;
+                    let mut session = Session::live(shell, &eph_host, actor, cols, rows, now(clock));
+                    if record {
+                        let home = w.home.clone();
+                        session.start_recording(&home)?;
+                    }
+                    w.add(session, actor)
+                }
+                nyoru_ssh::ConnectOutcome::Prompt {
+                    pending,
+                    name,
+                    instructions,
+                    prompts,
+                } => {
+                    let mut w = state.lock().await;
+                    w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                    let cid = Uuid::new_v4().simple().to_string();
+                    w.pending_auth.insert(cid.clone(), (Instant::now(), eph_host, pending, record));
+                    Ok(json!({
+                        "auth_pending": true,
+                        "challenge_id": cid,
+                        "name": name,
+                        "instructions": instructions,
+                        "prompts": prompts.into_iter().map(|p| json!({"prompt": p.prompt, "echo": p.echo})).collect::<Vec<_>>(),
+                    }))
+                }
+            }
+        }
+        "auth_respond" => {
+            ensure!(actor.owner && actor.write, "FORBIDDEN");
+            let cid = as_id(&req["challenge_id"])?;
+            let responses: Vec<String> = req["responses"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(invalid))
+                .collect::<Result<_>>()?;
+            ensure!(responses.len() <= 16, "INVALID_ARGUMENT");
+            let (started, host, pending, record) = {
+                let mut w = state.lock().await;
+                w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                w.pending_auth
+                    .remove(cid)
+                    .ok_or_else(|| anyhow!("CHALLENGE_EXPIRED"))?
+            };
+            if started.elapsed() >= Duration::from_secs(90) {
+                bail!("CHALLENGE_EXPIRED");
+            }
+            let outcome = nyoru_ssh::respond_interactive(pending, responses)
+                .await
+                .map_err(ssh_failure)?;
+            match outcome {
+                nyoru_ssh::ConnectOutcome::Connected(shell) => {
+                    let mut w = state.lock().await;
+                    recheck(&w.catalog.store, reauth, req)?;
+                    let mut session = Session::live(shell, &host, actor, 80, 24, now(clock));
+                    if record {
+                        let home = w.home.clone();
+                        session.start_recording(&home)?;
+                    }
+                    w.add(session, actor)
+                }
+                nyoru_ssh::ConnectOutcome::Prompt {
+                    pending,
+                    name,
+                    instructions,
+                    prompts,
+                } => {
+                    let mut w = state.lock().await;
+                    let cid = Uuid::new_v4().simple().to_string();
+                    w.pending_auth.insert(cid.clone(), (Instant::now(), host, pending, record));
+                    Ok(json!({
+                        "auth_pending": true,
+                        "challenge_id": cid,
+                        "name": name,
+                        "instructions": instructions,
+                        "prompts": prompts.into_iter().map(|p| json!({"prompt": p.prompt, "echo": p.echo})).collect::<Vec<_>>(),
+                    }))
+                }
+            }
         }
         "open" | "exec" => {
             let id = as_id(&req["host_id"])?;
@@ -337,16 +555,42 @@ pub(super) async fn outside(
                 .last()
                 .map(|c| (c.cols, c.rows))
                 .unwrap_or((80, 24));
-            let shell = nyoru_ssh::connect_chain(chain).await.map_err(ssh_failure)?;
-            let mut w = state.lock().await;
-            recheck(&w.catalog.store, reauth, req)?;
-            let host = w.catalog.store.host(id)?;
-            let mut session = Session::live(shell, &host, actor, cols, rows, now(clock));
-            if record {
-                let home = w.home.clone();
-                session.start_recording(&home)?;
+            let outcome = nyoru_ssh::connect_chain_interactive(chain)
+                .await
+                .map_err(ssh_failure)?;
+            match outcome {
+                nyoru_ssh::ConnectOutcome::Connected(shell) => {
+                    let mut w = state.lock().await;
+                    recheck(&w.catalog.store, reauth, req)?;
+                    let host = w.catalog.store.host(id)?;
+                    let mut session = Session::live(shell, &host, actor, cols, rows, now(clock));
+                    if record {
+                        let home = w.home.clone();
+                        session.start_recording(&home)?;
+                    }
+                    w.add(session, actor)
+                }
+                nyoru_ssh::ConnectOutcome::Prompt {
+                    pending,
+                    name,
+                    instructions,
+                    prompts,
+                } => {
+                    let mut w = state.lock().await;
+                    recheck(&w.catalog.store, reauth, req)?;
+                    let host = w.catalog.store.host(id)?;
+                    w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                    let cid = Uuid::new_v4().simple().to_string();
+                    w.pending_auth.insert(cid.clone(), (Instant::now(), host, pending, record));
+                    Ok(json!({
+                        "auth_pending": true,
+                        "challenge_id": cid,
+                        "name": name,
+                        "instructions": instructions,
+                        "prompts": prompts.into_iter().map(|p| json!({"prompt": p.prompt, "echo": p.echo})).collect::<Vec<_>>(),
+                    }))
+                }
             }
-            w.add(session, actor)
         }
         // 分支：以父会话当前尺寸在同一主机上另开一条独立 SSH 连接，凭据
         // 沿用主机已解锁凭据；父会话与分支互不影响，血统双向可见。
@@ -412,85 +656,108 @@ pub(super) async fn outside(
         }
         "file_list" | "file_read" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
         | "file_upload" | "file_download" => {
-            let config = state.lock().await.catalog.config(actor, req)?;
+            let host_id = as_id(&req["host_id"])?;
             let raw_path = text_field(req, "path", 4096)?;
-            // 新增的五个 op 拒绝 ".."、绝对路径与盘符；旧的读写保持原有语义。
-            let path = if matches!(
-                op,
-                "file_mkdir" | "file_rename" | "file_delete" | "file_upload" | "file_download"
-            ) {
-                checked_path(raw_path)?
-            } else {
-                raw_path
-            };
-            let value = match op {
-                "file_mkdir" => {
-                    nyoru_ssh::file_mkdir(config, path)
+            let path = checked_path(raw_path)?;
+            let mut lease = checkout_sftp(state, actor, host_id)
+                .await
+                .map_err(|e| file_failure(op, e))?;
+            let outcome: Result<Value> = match op {
+                "file_mkdir" => lease
+                    .client()
+                    .mkdir(path)
+                    .await
+                    .map(|_| json!({"created": true})),
+                "file_rename" => match checked_path(text_field(req, "to", 4096)?) {
+                    Ok(to) => lease
+                        .client()
+                        .rename(path, to)
                         .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"created": true})
-                }
-                "file_rename" => {
-                    let to = checked_path(text_field(req, "to", 4096)?)?;
-                    nyoru_ssh::file_rename(config, path, to)
-                        .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"renamed": true})
-                }
-                "file_delete" => {
-                    nyoru_ssh::file_delete(config, path)
-                        .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"deleted": true})
-                }
+                        .map(|_| json!({"renamed": true})),
+                    Err(e) => {
+                        lease.finish(true).await;
+                        return Err(e);
+                    }
+                },
+                "file_delete" => lease
+                    .client()
+                    .delete(path)
+                    .await
+                    .map(|_| json!({"deleted": true})),
                 "file_upload" => {
-                    let raw = text_field(req, "content_b64", 3_000_000)?;
-                    let bytes =
-                        BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
-                    ensure!(bytes.len() <= 2 * 1024 * 1024, "INVALID_ARGUMENT");
-                    // expected 与 file_write 的版本标记同源：不一致按 SFTP_CONFLICT 拒绝。
+                    let raw = match text_field(req, "content_b64", 3_000_000) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            lease.finish(true).await;
+                            return Err(e);
+                        }
+                    };
+                    let bytes = match BASE64.decode(raw) {
+                        Ok(b) if b.len() <= 2 * 1024 * 1024 => b,
+                        _ => {
+                            lease.finish(true).await;
+                            bail!("INVALID_ARGUMENT");
+                        }
+                    };
                     let expected = req["expected"].as_str();
-                    nyoru_ssh::file_write(config, path, &bytes, true, expected)
+                    lease
+                        .client()
+                        .write(path, &bytes, true, expected)
                         .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"written": bytes.len()})
+                        .map(|_| json!({"written": bytes.len()}))
                 }
-                "file_download" => {
-                    let (data, _) = nyoru_ssh::file_read(config, path, 2 * 1024 * 1024)
-                        .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"content_b64": BASE64.encode(&data), "size": data.len()})
-                }
-                "file_list" => {
-                    let entries = nyoru_ssh::file_list(config, path)
-                        .await
-                        .map_err(|e| file_failure(op, e))?;
+                "file_download" => lease
+                    .client()
+                    .read(path, 2 * 1024 * 1024)
+                    .await
+                    .map(|(data, _)| json!({"content_b64": BASE64.encode(&data), "size": data.len()})),
+                "file_list" => lease.client().list(path).await.map(|entries| {
                     json!({"entries": entries
                         .iter()
-                        .map(|e| json!({"name":e.name, "size":e.size, "is_dir":e.is_dir}))
+                        .map(|e| json!({
+                            "name": e.name,
+                            "size": e.size,
+                            "is_dir": e.is_dir,
+                            "is_symlink": e.is_symlink,
+                            "permissions": e.permissions,
+                            "mtime": e.mtime,
+                        }))
                         .collect::<Vec<_>>()})
-                }
+                }),
                 "file_read" => {
                     let max = req["max_bytes"].as_u64().unwrap_or(1024 * 1024).min(16 * 1024 * 1024);
-                    let (data, version) = nyoru_ssh::file_read(config, path, max)
+                    lease
+                        .client()
+                        .read(path, max)
                         .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"data": BASE64.encode(&data), "size": data.len(), "version": version})
+                        .map(|(data, version)| json!({"data": BASE64.encode(&data), "size": data.len(), "version": version}))
                 }
                 _ => {
-                    let raw = text_field(req, "data", 1_500_000)?;
-                    let bytes = BASE64.decode(raw).map_err(|_| anyhow::anyhow!("INVALID_ARGUMENT"))?;
-                    ensure!(bytes.len() <= 1024 * 1024, "INVALID_ARGUMENT");
+                    let raw = match text_field(req, "data", 1_500_000) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            lease.finish(true).await;
+                            return Err(e);
+                        }
+                    };
+                    let bytes = match BASE64.decode(raw) {
+                        Ok(b) if b.len() <= 1024 * 1024 => b,
+                        _ => {
+                            lease.finish(true).await;
+                            bail!("INVALID_ARGUMENT");
+                        }
+                    };
                     let overwrite = req["overwrite"].as_bool().unwrap_or(false);
-                    // Some(expected_version) refuses with SFTP_CONFLICT when the
-                    // file changed since that version; None writes unconditionally.
                     let expected = req["expected_version"].as_str();
-                    nyoru_ssh::file_write(config, path, &bytes, overwrite, expected)
+                    lease
+                        .client()
+                        .write(path, &bytes, overwrite, expected)
                         .await
-                        .map_err(|e| file_failure(op, e))?;
-                    json!({"path": path, "size": bytes.len()})
+                        .map(|_| json!({"path": path, "size": bytes.len()}))
                 }
             };
+            lease.finish_result(&outcome).await;
+            let value = outcome.map_err(|e| file_failure(op, e))?;
             // The mutex was dropped for the whole network operation. Re-check the
             // actor before reporting, exactly like exec.
             recheck(&state.lock().await.catalog.store, reauth, req)?;
@@ -506,11 +773,19 @@ pub(super) async fn outside(
             ensure!(is_endpoint(&target_host), "INVALID_ARGUMENT");
             let target_port = req["target_port"].as_u64().unwrap_or(0);
             ensure!(matches!(target_port, 1..=65535), "INVALID_ARGUMENT");
+            let requested_listen = req["listen_port"].as_u64().unwrap_or(0);
+            ensure!(matches!(requested_listen, 0..=65535), "INVALID_ARGUMENT");
+            {
+                let w = state.lock().await;
+                if w.forwards.iter().filter(|f| f.host_id == id).count() >= 16 {
+                    bail!("LIMIT_REACHED");
+                }
+            }
             let chain = state.lock().await.catalog.chain_for(actor, id, 80, 24)?;
             let forwarder = nyoru_ssh::Forwarder::connect(chain)
                 .await
                 .map_err(ssh_failure)?;
-            let listener = TcpListener::bind(("127.0.0.1", 0))
+            let listener = TcpListener::bind(("127.0.0.1", requested_listen as u16))
                 .await
                 .map_err(|_| anyhow::anyhow!("FORWARD_BIND_FAILED"))?;
             let listen_port = listener
@@ -519,8 +794,8 @@ pub(super) async fn outside(
                 .port();
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
-            if w.forwards.iter().any(|f| f.host_id == id) {
-                bail!("LIMIT_REACHED")
+            if w.forwards.iter().filter(|f| f.host_id == id).count() >= 16 {
+                bail!("LIMIT_REACHED");
             }
             let fid = Uuid::new_v4().simple().to_string();
             w.catalog
@@ -542,6 +817,116 @@ pub(super) async fn outside(
                 stop: tx,
             });
             Ok(json!({"id":fid,"listen_port":listen_port}))
+        }
+        "dynamic_forward_add" => {
+            ensure!(actor.owner && actor.write, "FORBIDDEN");
+            let id = as_id(&req["host_id"])?;
+            let requested_listen = req["listen_port"].as_u64().unwrap_or(0);
+            ensure!(matches!(requested_listen, 0..=65535), "INVALID_ARGUMENT");
+            {
+                let w = state.lock().await;
+                if w.dynamic_forwards.iter().filter(|f| f.host_id == id).count() >= 8 {
+                    bail!("LIMIT_REACHED");
+                }
+            }
+            let chain = state.lock().await.catalog.chain_for(actor, id, 80, 24)?;
+            let forwarder = nyoru_ssh::Forwarder::connect(chain)
+                .await
+                .map_err(ssh_failure)?;
+            let listener = TcpListener::bind(("127.0.0.1", requested_listen as u16))
+                .await
+                .map_err(|_| anyhow::anyhow!("FORWARD_BIND_FAILED"))?;
+            let listen_port = listener
+                .local_addr()
+                .map_err(|_| anyhow::anyhow!("FORWARD_BIND_FAILED"))?
+                .port();
+            let mut w = state.lock().await;
+            recheck(&w.catalog.store, reauth, req)?;
+            let fid = Uuid::new_v4().simple().to_string();
+            w.catalog
+                .store
+                .dynamic_forward_insert(&fid, id, listen_port)?;
+            let (tx, rx) = oneshot::channel::<()>();
+            let shared = Arc::new(forwarder);
+            let task = tokio::spawn(pump_socks5(listener, shared, rx));
+            w.dynamic_forwards.push(ForwardEntry {
+                id: fid.clone(),
+                host_id: id.to_owned(),
+                task,
+                stop: tx,
+            });
+            Ok(json!({"id":fid,"listen_port":listen_port}))
+        }
+        "forward_restore" => {
+            ensure!(actor.owner && actor.write, "FORBIDDEN");
+            let host_id = as_id(&req["host_id"])?;
+            let (local_rows, reverse_rows, dynamic_rows, live_l, live_r, live_d, chain) = {
+                let w = state.lock().await;
+                let chain = w.catalog.chain_for(actor, host_id, 80, 24)?;
+                (
+                    w.catalog.store.forward_list(host_id)?,
+                    w.catalog.store.reverse_forward_list(Some(host_id))?,
+                    w.catalog.store.dynamic_forward_list(Some(host_id))?,
+                    w.forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
+                    w.reverse_forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
+                    w.dynamic_forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
+                    chain,
+                )
+            };
+            let _ = chain;
+            let mut restored = 0usize;
+            let mut failed = 0usize;
+            for (fid, target_host, target_port, listen_port) in local_rows {
+                if live_l.contains(&fid) { continue; }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
+                let (Ok(forwarder), Ok(listener)) = (
+                    nyoru_ssh::Forwarder::connect(chain).await,
+                    TcpListener::bind(("127.0.0.1", listen_port)).await,
+                ) else { failed += 1; continue; };
+                let (tx, rx) = oneshot::channel::<()>();
+                let task = tokio::spawn(pump(listener, Arc::new(forwarder), target_host, target_port, rx));
+                let mut w = state.lock().await;
+                if !w.forwards.iter().any(|f| f.id == fid) {
+                    w.forwards.push(ForwardEntry { id: fid, host_id: host_id.to_owned(), task, stop: tx });
+                    restored += 1;
+                } else {
+                    let _ = tx.send(());
+                }
+            }
+            for (rid, _, remote_port, local_port, _) in reverse_rows {
+                if live_r.contains(&rid) { continue; }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
+                let Ok(forwarder) = nyoru_ssh::Forwarder::connect_reverse(chain, local_port).await else { failed += 1; continue; };
+                if forwarder.listen_remote(remote_port).await.is_err() { failed += 1; continue; }
+                let (tx, rx) = oneshot::channel::<()>();
+                let shared = Arc::new(forwarder);
+                let task = tokio::spawn(async move { let _ = rx.await; shared.disconnect().await; });
+                let mut w = state.lock().await;
+                if !w.reverse_forwards.iter().any(|f| f.id == rid) {
+                    w.reverse_forwards.push(ForwardEntry { id: rid, host_id: host_id.to_owned(), task, stop: tx });
+                    restored += 1;
+                } else {
+                    let _ = tx.send(());
+                }
+            }
+            for (did, _, listen_port, _) in dynamic_rows {
+                if live_d.contains(&did) { continue; }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
+                let (Ok(forwarder), Ok(listener)) = (
+                    nyoru_ssh::Forwarder::connect(chain).await,
+                    TcpListener::bind(("127.0.0.1", listen_port)).await,
+                ) else { failed += 1; continue; };
+                let (tx, rx) = oneshot::channel::<()>();
+                let task = tokio::spawn(pump_socks5(listener, Arc::new(forwarder), rx));
+                let mut w = state.lock().await;
+                if !w.dynamic_forwards.iter().any(|f| f.id == did) {
+                    w.dynamic_forwards.push(ForwardEntry { id: did, host_id: host_id.to_owned(), task, stop: tx });
+                    restored += 1;
+                } else {
+                    let _ = tx.send(());
+                }
+            }
+            Ok(json!({"restored": restored, "failed": failed}))
         }
         // 反向端口转发（-R）：owner 专属，占一条专用 SSH 连接。请求服务端
         // 监听 remote_port（0 表示由服务端分配），进来的连接转回本机

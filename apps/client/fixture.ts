@@ -43,6 +43,6 @@ export async function fixture(sessions: Frame[] = [], respond?: (op: string, r: 
       },
     } },
   });
-  await app.waitUntil(() => app.texts().some(t => t === "后台在线" || t === "实时观察"));
+  await app.waitFor("id:workspace-ready");
   return { app, requests, writes: () => requests.filter(r => r.op === "input") };
 }

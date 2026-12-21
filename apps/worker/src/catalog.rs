@@ -126,6 +126,14 @@ impl Host {
                     pem: pem.clone(),
                     passphrase: passphrase.clone(),
                 },
+                Credentials::KeyFile { path, passphrase } => Auth::KeyFile {
+                    path: path.clone(),
+                    passphrase: passphrase.clone(),
+                },
+                Credentials::Agent => Auth::Agent,
+                Credentials::KeyboardInteractive { answers } => Auth::KeyboardInteractive {
+                    answers: answers.clone(),
+                },
             },
         }
     }
@@ -147,6 +155,18 @@ pub fn validate_credential(c: &Credentials) -> Result<()> {
             pem.len() <= 128 * 1024
                 && pem.contains("PRIVATE KEY")
                 && passphrase.as_ref().is_none_or(|s| s.len() <= 4096),
+            "INVALID_ARGUMENT"
+        ),
+        Credentials::KeyFile { path, passphrase } => ensure!(
+            !path.is_empty()
+                && path.len() <= 512
+                && !path.contains('\0')
+                && passphrase.as_ref().is_none_or(|s| s.len() <= 4096),
+            "INVALID_ARGUMENT"
+        ),
+        Credentials::Agent => {}
+        Credentials::KeyboardInteractive { answers } => ensure!(
+            answers.len() <= 16 && answers.iter().all(|a| a.len() <= 1024),
             "INVALID_ARGUMENT"
         ),
     }
@@ -181,21 +201,6 @@ impl Catalog {
         }
         Ok(Value::Array(results))
     }
-    pub fn config(&self, actor: &Actor, req: &Value) -> Result<Config> {
-        let id = as_id(&req["host_id"])?;
-        let (cols, rows) = crate::session::size(req)?;
-        self.config_for(actor, id, cols, rows)
-    }
-    pub fn config_for(&self, actor: &Actor, id: &str, cols: u16, rows: u16) -> Result<Config> {
-        ensure!(actor.can_host(id) && actor.write, "FORBIDDEN");
-        let host = self.store.host(id)?;
-        let credential = self
-            .keys
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-        Ok(host.ssh(credential, cols, rows))
-    }
-
     /// Worker 启动时尝试恢复明确选择系统密钥库的凭据。平台密钥库
     /// 不存在、未登录或条目被删除时保持锁定，不能改用明文文件。
     pub fn restore_platform_credentials(&mut self) -> Result<()> {

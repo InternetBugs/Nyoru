@@ -1,18 +1,27 @@
 import { Buffer } from "buffer";
 import { Picker, Text, View, signal } from "nsh";
 import { pickSavePath } from "nsh/desktop";
-import { Input } from "nsh/base";
+import { ContextMenu, Editor, Input } from "nsh/base";
 import { call, RpcError } from "./client";
 import { currentHost } from "./hosts";
-import { busy, dismiss, run } from "./session-state";
+import { fontFamily, fontSize } from "./settings";
+import { activeFrame, busy, dismiss, run } from "./session-state";
 import { Transfer, joinRemote, maxFileSize } from "./transfer";
 import { Action, Copy, Field, Note, Panel, Title, fieldClass, fieldStyle } from "./ui";
 import { theme } from "./theme";
 
-type Entry = { name: string; size: number; is_dir: boolean };
+type Entry = { name: string; size: number; is_dir: boolean; is_symlink?: boolean; permissions?: number; mtime?: number };
 type Document = { path: string; text: string; version: string };
 type Change = { op: "mkdir" | "rename" | "delete"; from?: string };
 const sizeLabel = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
+const permLabel = (p?: number) => p === undefined ? "" : (p & 0o777).toString(8).padStart(3, "0");
+const timeLabel = (t?: number) => t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
+const parentOf = (dir: string) => {
+  if (dir === "." || dir === "/") return dir;
+  const parts = dir.split("/").filter(Boolean);
+  if (dir.startsWith("/")) return parts.length <= 1 ? "/" : "/" + parts.slice(0, -1).join("/");
+  return parts.slice(0, -1).join("/") || ".";
+};
 
 async function read(host_id: string, path: string): Promise<Document> {
   const r = await call<{ data: string; version: string }>("file_read", { host_id, path });
@@ -27,8 +36,9 @@ async function read(host_id: string, path: string): Promise<Document> {
 export function Files() {
   const host = currentHost()!;
   const host_id = host.id;
-  const dir = signal(".");
-  const address = signal(".");
+  const startDir = activeFrame()?.host_id === host_id && activeFrame()?.cwd ? activeFrame()!.cwd! : ".";
+  const dir = signal(startDir);
+  const address = signal(startDir);
   const entries = signal<Entry[]>([]);
   const change = signal<Change | null>(null);
   const name = signal("");
@@ -46,8 +56,10 @@ export function Files() {
     dismiss();
   };
   async function list(path = dir()) {
-    if (path.startsWith("/") || path.includes("\\") || path.split("/").includes("..") || /^[a-z]:/i.test(path)) throw new Error("请使用相对登录目录的路径。");
-    const value = path.split("/").filter(part => part && part !== ".").join("/") || ".";
+    if (!path || path.includes("\0") || path.includes("\\") || path.split("/").includes("..") || /^[a-z]:/i.test(path)) throw new Error("无效路径，不支持 .. 或反斜杠。");
+    const isAbs = path.startsWith("/");
+    const parts = path.split("/").filter(part => part && part !== ".");
+    const value = isAbs ? ("/" + parts.join("/")) : (parts.join("/") || ".");
     const result = await call<{ entries: Entry[] }>("file_list", { host_id, path: value });
     entries.set(result.entries.filter(e => e.name !== "." && e.name !== "..").sort((a,b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)));
     dir.set(value); address.set(value); change.set(null);
@@ -114,8 +126,21 @@ export function Files() {
     <If when={!!message()}><Note text={message()} /></If>
     <If when={!!draft()}>
       <Title text={draft()!.path} />
-      <Input multiline value={text()} readonly={busy()} testID="file-editor" accessibilityLabel="文件内容" placeholder="文件内容" class={fieldClass + " h-56"}
-        autoCorrect={false} autoCapitalize="none" pasteMaxSize={0} onChange={e => { text.set(e.value); message.set(""); }} />
+      <View class="h-64 overflow-hidden rounded-[8px] border" style={{ borderColor: theme().border, backgroundColor: theme().termBg }}>
+        <Editor
+          testID="file-editor"
+          value={text()}
+          language={draft()!.path.split("/").pop() ?? "txt"}
+          readOnly={busy()}
+          lineNumbers
+          fontFamily={fontFamily()}
+          fontSize={Math.max(12, fontSize() - 1)}
+          accessibilityLabel="文件内容"
+          placeholder="文件内容"
+          class="flex-1"
+          onChange={e => { text.set(e.value); message.set(""); }}
+        />
+      </View>
       <If when={!!remote()}>
         <Note warning text="远端版本已变化。你的内容还在上方，请对照最新内容后处理。" />
         <Input readonly multiline value={remote()!.text} class={fieldClass + " h-28"} />
@@ -164,21 +189,38 @@ export function Files() {
     </If>
     <If when={!draft() && !task() && !change() && !upload()}>
       <View class="flex-row flex-wrap items-center gap-1.5">
-        <Action small label="上级" disabled={busy() || dir() === "."} onPress={() => void run(() => list(dir().split("/").slice(0,-1).join("/") || "."))} />
-        <Input class={fieldClass + " min-w-[120px] flex-1"} style={fieldStyle()} value={address()} onChange={e => address.set(e.value)} placeholder="相对登录目录的路径" onSubmit={() => void run(() => list(address()))} />
+        <Action small label="上级" disabled={busy() || dir() === "." || dir() === "/"} onPress={() => void run(() => list(parentOf(dir())))} />
+        <Input class={fieldClass + " min-w-[120px] flex-1"} style={fieldStyle()} value={address()} onChange={e => address.set(e.value)} placeholder="远程路径，支持 / 绝对路径" onSubmit={() => void run(() => list(address()))} />
         <Action small label="前往" onPress={() => void run(() => list(address()))} disabled={busy()} />
         <Action small label="新建目录" onPress={() => prompt("mkdir")} disabled={busy()} />
         <Action small label="上传" accent onPress={choose} disabled={busy()} />
       </View>
       <If when={!entries().length}><Note text={busy() ? "正在读取目录…" : "目录为空"} /></If>
-      <Each of={entries()}>{item => <View class="flex-row items-center gap-2 border-b pb-2" style={{ borderColor: theme().borderSubtle }}>
-        <View role="button" class="flex-1 rounded-[6px] px-2 py-2 motion-safe:transition-colors motion-safe:duration-150" disabled={busy()} onPress={() => open(item())}>
-          <Text class="text-sm" style={{ color: item().is_dir ? theme().accentLabel : theme().textPrimary }}>{item().name + (item().is_dir ? "/" : "")}</Text>
+      <Each of={entries()}>{item => <ContextMenu
+        popupStyle={{ backgroundColor: theme().bgElevated, borderColor: theme().borderStrong, borderWidth: 1, borderRadius: 8, padding: 4, minWidth: 140 }}
+        trigger={<View class="flex-row items-center gap-2 border-b pb-2" style={{ borderColor: theme().borderSubtle }}>
+          <View role="button" class="flex-1 rounded-[6px] px-2 py-1.5 motion-safe:transition-colors motion-safe:duration-150" disabled={busy()} onPress={() => open(item())}>
+            <Text class="text-sm" style={{ color: item().is_dir ? theme().accentLabel : item().is_symlink ? theme().mint : theme().textPrimary }}>
+              {item().name + (item().is_dir ? "/" : item().is_symlink ? " →" : "")}
+            </Text>
+            <If when={item().permissions !== undefined || !!item().mtime}>
+              <Text class="text-[11px]" style={{ color: theme().textMuted }}>
+                {[permLabel(item().permissions), timeLabel(item().mtime)].filter(Boolean).join(" · ")}
+              </Text>
+            </If>
+          </View>
+          <If when={!item().is_dir}><Note text={sizeLabel(item().size)} /><Action small label="下载" disabled={busy()} onPress={() => download(item())} /></If>
+          <Action small label="重命名" disabled={busy()} onPress={() => prompt("rename", item().name)} />
+          <Action small quiet label="删除" disabled={busy()} onPress={() => prompt("delete", item().name)} />
+        </View>}
+      >
+        <View class="gap-0.5">
+          <Action small quiet label={item().is_dir ? "打开目录" : "编辑文件"} onPress={() => open(item())} />
+          <If when={!item().is_dir}><Action small quiet label="下载到本地" onPress={() => download(item())} /></If>
+          <Action small quiet label="重命名" onPress={() => prompt("rename", item().name)} />
+          <Action small danger label="删除" onPress={() => prompt("delete", item().name)} />
         </View>
-        <If when={!item().is_dir}><Note text={sizeLabel(item().size)} /><Action small label="下载" disabled={busy()} onPress={() => download(item())} /></If>
-        <Action small label="重命名" disabled={busy()} onPress={() => prompt("rename", item().name)} />
-        <Action small quiet label="删除" disabled={busy()} onPress={() => prompt("delete", item().name)} />
-      </View>}</Each>
+      </ContextMenu>}</Each>
     </If>
   </Panel>;
 }

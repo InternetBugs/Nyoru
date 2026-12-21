@@ -22,15 +22,19 @@ export const modal = signal("");
 export const panelHost = signal("");
 export const initialTarget = signal<SshTarget | undefined>(undefined);
 export const streams = signal<SessionStream[]>([]);
+export const paneMaximized = signal<string | null>(null);
+export const sessionTitles = signal<Record<string, string>>({});
+export const paletteOpen = signal(false);
+export type AuthChallenge = {
+  challenge_id: string;
+  name: string;
+  instructions: string;
+  prompts: { prompt: string; echo: boolean }[];
+};
+export const pendingChallenge = signal<AuthChallenge | null>(null);
 export const activeSession = computed(() => session(selected()));
 export const activeStream = computed(() => streams().find(s => s.id === selected()));
 export const activeFrame = computed(() => activeStream()?.frame());
-export const status = computed(() => {
-  if (!online()) return busy() ? "正在连接" : "后台未连接";
-  if (!activeStream()) return "后台在线";
-  if (!activeStream()?.ready()) return "正在同步画面";
-  return activeFrame()?.status === "ended" ? "会话已结束" : "实时观察";
-});
 let storageKey = "";
 let deviceScope = "local";
 let savedLayout: { tabs: string[]; panes: string[]; selected: string | null; key: string } | undefined;
@@ -108,9 +112,20 @@ export function closeTab(id: string) {
 export function split() {
   const id = selected();
   if (!id) return;
+  paneMaximized.set(null);
   if (panes().length > 1) { layout(tabs(), [id], id); return; }
   const other = tabs().find(t => t !== id) ?? workspace().sessions.find(s => s.session_id !== id)?.session_id;
   if (other) layout([...tabs(), other], [id, other], id);
+}
+
+export function setSessionTitle(id: string, title: string) {
+  const clean = title.trim();
+  if (!clean || sessionTitles()[id] === clean) return;
+  sessionTitles.set({ ...sessionTitles(), [id]: clean });
+}
+
+export function togglePaneMaximize(id: string) {
+  paneMaximized.set(paneMaximized() === id ? null : id);
 }
 
 export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
@@ -137,6 +152,12 @@ export function connectSsh(raw = "") {
   }
   initialTarget.set(target);
   showPanel("new-host");
+}
+
+export function addHost() {
+  if (busy() || peer() || !online() || modal() || identity()?.demo) return;
+  initialTarget.set(undefined);
+  showPanel("add-host");
 }
 
 // Older Workers can still list local sessions. Never attach to or close them.
@@ -221,13 +242,37 @@ export async function switchDevice(remote?: Rpc, device?: string) {
   }
 }
 
-export async function openTerminal(op: "open" | "branch", args: Record<string, unknown>) {
-  const next = await call<SessionSummary>(op, { ...args, cols: 100, rows: 30 });
+export async function openTerminal(op: "open" | "branch" | "quick_open" | "auth_respond", args: Record<string, unknown>) {
+  const res = await call<SessionSummary | ({ auth_pending: true } & AuthChallenge)>(
+    op,
+    op === "auth_respond" ? args : { ...args, cols: 100, rows: 30 },
+  );
+  if ("auth_pending" in res && res.auth_pending) {
+    pendingChallenge.set({
+      challenge_id: res.challenge_id,
+      name: res.name,
+      instructions: res.instructions,
+      prompts: res.prompts,
+    });
+    modal.set("auth-prompt");
+    return;
+  }
+  const next = res as SessionSummary;
   if (!sshOnly(next)) throw new Error("后台没有返回 SSH 会话，请检查服务版本。");
+  pendingChallenge.set(null);
   revision++;
   updateSession(next);
   dismiss();
   selectSession(next.session_id);
+}
+
+export function reconnectSession(s: SessionSummary) {
+  const host = workspace().hosts.find(h => h.id === s.host_id);
+  if (!host) {
+    report(new Error("这是临时会话或主机已移除，请重新输入地址连接。"));
+    return;
+  }
+  openHost(host, true);
 }
 
 export function hostSessions(hostId: string) {

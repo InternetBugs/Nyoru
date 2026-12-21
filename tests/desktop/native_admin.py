@@ -53,7 +53,7 @@ async def exercise(source, dest):
     async with await asyncio.start_server(echo, "127.0.0.1", 0) as listener:
         port = listener.sockets[0].getsockname()[1]
         await native(source, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.press("id:manage-HOSTID");
 await app.press("端口转发");
@@ -90,7 +90,7 @@ console.log("STEP backup");
     files = [file for file in directory.iterdir() if file.is_file()]
     e2e.check(len(files) == 1, "backup file not found")
     await native(dest, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 await app.press("授权");
 await app.waitFor("text:加密备份与恢复");
 await app.press("加密备份与恢复");

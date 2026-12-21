@@ -25,7 +25,7 @@ async def exercise(desk, executor):
     peer = await peers.local(executor, "peer_init", workspace=uuid4().hex)
     invitation = json.dumps({"invite": peer["invite"], "host_id": target}, separators=(",", ":"))
     await native(desk, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.press("id:devices");
 await app.waitFor("id:invitation");
@@ -45,7 +45,7 @@ console.log("STEP paired");
     listener = await peers.local(executor, "peer_listen", kind="rpc", bind=peers.BIND, agent_token=issued["token"])
     print("PASS  Native invitation and device identity, no credential sharing")
     await native(desk, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.press("id:devices");
 await app.waitFor("text:连接终端");

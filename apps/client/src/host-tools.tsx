@@ -8,6 +8,7 @@ import { theme } from "./theme";
 
 type Forward = { id: string; live: boolean; target_host: string; target_port: number; listen_port: number };
 type Reverse = { id: string; live: boolean; remote_port: number; local_port: number };
+type Dynamic = { id: string; live: boolean; listen_port: number };
 function port(value: string) {
   return /^\d{1,5}$/.test(value) && Number(value) > 0 && Number(value) <= 65535;
 }
@@ -16,35 +17,55 @@ export function Tunnels() {
   const host_id = host.id;
   const forward = signal<Forward[]>([]);
   const reverse = signal<Reverse[]>([]);
-  const backwards = signal(false);
+  const dynamic = signal<Dynamic[]>([]);
+  const mode = signal<"local" | "reverse" | "socks5">("local");
   const address = signal("127.0.0.1");
   const target = signal("");
+  const listen = signal("");
   const local = signal("");
   const remote = signal("");
   const removing = signal("");
   const load = async () => {
     forward.set((await localCall<{ forwards: Forward[] }>("forward_list", { host_id })).forwards);
     reverse.set((await localCall<{ items: Reverse[] }>("reverse_list", { host_id })).items);
+    try {
+      dynamic.set((await localCall<{ items: Dynamic[] }>("dynamic_forward_list", { host_id })).items);
+    } catch { dynamic.set([]); }
   };
   void run(load);
-  const valid = () => backwards() ? port(local()) && (!remote() || port(remote())) : !!address().trim() && port(target());
+  const valid = () => {
+    if (mode() === "reverse") return port(local()) && (!remote() || port(remote()));
+    if (mode() === "socks5") return !listen() || port(listen());
+    return !!address().trim() && port(target()) && (!listen() || port(listen()));
+  };
   const add = () => run(async () => {
     if (!valid()) return;
-    if (backwards()) {
+    if (mode() === "reverse") {
       await localCall("reverse_add", { host_id, remote_port: remote() ? Number(remote()) : undefined, local_port: Number(local()) });
       local.set(""); remote.set("");
+    } else if (mode() === "socks5") {
+      await localCall("dynamic_forward_add", { host_id, listen_port: listen() ? Number(listen()) : undefined });
+      listen.set("");
     } else {
-      await localCall("forward_add", { host_id, target_host: address().trim(), target_port: Number(target()) });
-      target.set("");
+      await localCall("forward_add", { host_id, target_host: address().trim(), target_port: Number(target()), listen_port: listen() ? Number(listen()) : undefined });
+      target.set(""); listen.set("");
     }
     await load();
   });
   const rows = () => [
-    ...forward().map(f => ({ ...f, op: "forward_remove", text: "127.0.0.1:" + f.listen_port + " → " + f.target_host + ":" + f.target_port })),
-    ...reverse().map(f => ({ ...f, op: "reverse_remove", text: host.name + ":" + f.remote_port + " → 127.0.0.1:" + f.local_port })),
+    ...forward().map(f => ({ ...f, op: "forward_remove", text: "本地  127.0.0.1:" + f.listen_port + " → " + f.target_host + ":" + f.target_port })),
+    ...reverse().map(f => ({ ...f, op: "reverse_remove", text: "反向  " + host.name + ":" + f.remote_port + " → 127.0.0.1:" + f.local_port })),
+    ...dynamic().map(f => ({ ...f, op: "dynamic_forward_remove", text: "SOCKS5  127.0.0.1:" + f.listen_port + " (-D)" })),
   ];
+  const hasDead = () => rows().some(r => !r.live);
   return <Panel title={"端口转发 · " + host.name}>
-    <Note text="本地转发只在回环地址监听。反向转发由 SSH 服务端监听，请确认对端可以访问所选本机服务。后台重启后需要重新建立。" />
+    <Note text="本地转发与 SOCKS5（-D）只在回环地址监听，支持多条规则与指定端口。反向转发由 SSH 服务端监听。" />
+    <If when={hasDead() && !!currentHost()?.unlocked}>
+      <Action small label="恢复已保存的失效转发" disabled={busy()} onPress={() => void run(async () => {
+        await localCall("forward_restore", { host_id });
+        await load();
+      })} />
+    </If>
     <Each of={rows()} key={f => f.id}>{f => <View class="gap-2 border-b pb-3" style={{ borderColor: theme().border }}>
       <View selectable><Title text={f().text} /></View>
       <View class="flex-row items-center justify-between">
@@ -55,21 +76,28 @@ export function Tunnels() {
         }} />
       </View>
     </View>}</Each>
-    <View class="flex-row gap-2">
-      <Action small label="本地转发" selected={!backwards()} disabled={busy()} onPress={() => backwards.set(false)} />
-      <Action small label="反向转发" selected={backwards()} disabled={busy()} onPress={() => backwards.set(true)} />
+    <View class="flex-row flex-wrap gap-2">
+      <Action small label="本地 (-L)" selected={mode() === "local"} disabled={busy()} onPress={() => mode.set("local")} />
+      <Action small label="反向 (-R)" selected={mode() === "reverse"} disabled={busy()} onPress={() => mode.set("reverse")} />
+      <Action small label="SOCKS5 (-D)" selected={mode() === "socks5"} disabled={busy()} onPress={() => mode.set("socks5")} />
       <Action small quiet label="刷新转发" disabled={busy()} onPress={() => void run(load)} />
     </View>
-    <If when={!backwards()}>
+    <If when={mode() === "local"}>
       <Field label="目标地址" value={address()} set={address.set} max={253} />
-      <Field label="目标端口" value={target()} set={target.set} max={5} />
+      <View class="flex-row gap-2">
+        <View class="flex-1"><Field label="目标端口" value={target()} set={target.set} max={5} /></View>
+        <View class="flex-1"><Field label="本地端口，留空随机" value={listen()} set={listen.set} max={5} /></View>
+      </View>
     </If>
-    <If when={backwards()}>
+    <If when={mode() === "reverse"}>
       <Field label="远端端口，留空自动分配" value={remote()} set={remote.set} max={5} />
       <Field label="本机端口" value={local()} set={local.set} max={5} />
     </If>
+    <If when={mode() === "socks5"}>
+      <Field label="本地 SOCKS5 端口，留空随机" value={listen()} set={listen.set} max={5} />
+    </If>
     <If when={!currentHost()?.unlocked}><Note warning text="请先解锁主机凭据。" /></If>
-    <Action accent label={backwards() ? "添加反向转发" : "添加本地转发"} disabled={busy() || !currentHost()?.unlocked || !valid()} onPress={add} />
+    <Action accent label={mode() === "reverse" ? "添加反向转发" : mode() === "socks5" ? "添加 SOCKS5 转发" : "添加本地转发"} disabled={busy() || !currentHost()?.unlocked || !valid()} onPress={add} />
   </Panel>;
 }
 

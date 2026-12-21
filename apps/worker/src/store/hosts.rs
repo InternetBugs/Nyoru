@@ -175,6 +175,16 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    pub fn set_sealed(&self, id: &str, sealed: Option<Vec<u8>>) -> Result<()> {
+        ensure!(
+            self.conn.execute(
+                "UPDATE hosts SET sealed=?2 WHERE id=?1",
+                params![id, sealed],
+            )? == 1,
+            "NOT_FOUND"
+        );
+        Ok(())
+    }
     pub fn sealed(&self, id: &str) -> Result<Vec<u8>> {
         self.conn
             .query_row(
@@ -282,6 +292,56 @@ impl Store {
             params![id, serde_json::to_string(&host)?],
         )?;
         Ok(json!({"id":id,"jump":jump}))
+    }
+    /// 编辑已保存主机的资料。已有指纹不允许通过编辑改写（只能补写空指纹）。
+    pub fn update_host(&self, updated: &Host) -> Result<Host> {
+        let existing = self.host(&updated.id)?;
+        ensure!(
+            existing.fingerprint.is_empty() || existing.fingerprint == updated.fingerprint,
+            "FINGERPRINT_CHANGED"
+        );
+        self.conn.execute(
+            "UPDATE hosts SET profile=?2 WHERE id=?1",
+            params![updated.id, serde_json::to_string(updated)?],
+        )?;
+        Ok(updated.clone())
+    }
+    pub fn dynamic_forward_insert(
+        &self,
+        id: &str,
+        host_id: &str,
+        listen_port: u16,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO dynamic_forwards VALUES(?1,?2,?3,?4)",
+            params![id, host_id, listen_port, unix()],
+        )?;
+        Ok(())
+    }
+    pub fn dynamic_forward_list(
+        &self,
+        host_id: Option<&str>,
+    ) -> Result<Vec<(String, String, u16, u64)>> {
+        let mut q = self.conn.prepare(
+            "SELECT id,host_id,listen_port,created FROM dynamic_forwards \
+             WHERE (?1 IS NULL OR host_id=?1) ORDER BY created",
+        )?;
+        let rows = q.query_map(params![host_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u16>(2)?,
+                r.get::<_, u64>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+    pub fn dynamic_forward_delete(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM dynamic_forwards WHERE id=?1", [id])? == 1)
     }
     /// 本地端口转发档案。监听端口随 Worker 重启失效，live 状态以内存为准。
     pub fn forward_insert(

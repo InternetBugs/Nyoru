@@ -4,10 +4,9 @@ import { Terminal, type TerminalRef } from "nsh/base";
 import { describeError, localCall } from "./client";
 import type { SessionSummary } from "./model";
 import { activeSession, busy, refresh, run, updateSession } from "./session-state";
-import { palette } from "./terminal";
 import { fontFamily, fontSize } from "./settings";
 import { Action, Note, Panel, Title } from "./ui";
-import { theme } from "./theme";
+import { terminalPalette, theme } from "./theme";
 
 type Meta = { session_id: string; host_label: string; started: number; ended_reason: string; frames: number; truncated: boolean };
 type Frame = { seq: number; t_ms: number; data_b64: string };
@@ -75,7 +74,7 @@ function Replay(p: { meta: Meta; back: () => void }) {
   return <View class="gap-3">
     <Title text={p.meta.host_label + " · 只读回放"} />
     <View selectable class="rounded-[10px] border p-2.5" style={{ backgroundColor: theme().termBg, borderColor: theme().border, height: Math.max(180, Math.min(windowSize().height - 300, 490)) }}>
-      <Terminal testID="replay-terminal" ref={node => terminal = node} class="flex-1" readOnly palette={palette}
+      <Terminal testID="replay-terminal" ref={node => terminal = node} class="flex-1" readOnly palette={terminalPalette()}
         fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} scrollback={10000} />
     </View>
     <View class="h-1 overflow-hidden rounded" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1" style={{ backgroundColor: theme().accent, width: `${count() / frames * 100}%` }} /></View>

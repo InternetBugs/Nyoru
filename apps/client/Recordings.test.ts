@@ -11,6 +11,7 @@ test("replays paginated output with split UTF-8 without sending any terminal inp
       return { ok: true, data: { frames: [frame], meta, last_seq: frame.seq } };
     }
   });
+  await app.press("协作与管理");
   await app.press("活动");
   await app.press("会话录像");
   await app.press("回放");

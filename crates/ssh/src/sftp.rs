@@ -1,12 +1,12 @@
-//! Minimal SFTP version 3 client over one dedicated SSH connection per call,
-//! mirroring exec: connect, one operation, disconnect. No second SSH stack.
+//! Minimal SFTP version 3 client supporting persistent session reuse and jump
+//! chains over the workspace's single russh SSH stack.
 
 use anyhow::{Result, anyhow, bail, ensure};
 use russh::ChannelMsg;
 use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 
-use crate::{Config, IO_TIMEOUT, SETUP_TIMEOUT, Session, open, wait_for_success};
+use crate::{Config, IO_TIMEOUT, SETUP_TIMEOUT, Session, open_chain, wait_for_success};
 
 /// The operation was never submitted. Same discipline as BeforeExec.
 #[derive(Debug)]
@@ -22,6 +22,9 @@ pub struct FileEntry {
     pub name: String,
     pub size: u64,
     pub is_dir: bool,
+    pub is_symlink: bool,
+    pub permissions: Option<u32>,
+    pub mtime: Option<u32>,
 }
 
 const FXP_INIT: u8 = 1;
@@ -30,11 +33,13 @@ const FXP_OPEN: u8 = 3;
 const FXP_CLOSE: u8 = 4;
 const FXP_READ: u8 = 5;
 const FXP_WRITE: u8 = 6;
+const FXP_LSTAT: u8 = 7;
 const FXP_OPENDIR: u8 = 11;
 const FXP_READDIR: u8 = 12;
 const FXP_MKDIR: u8 = 14;
 const FXP_REMOVE: u8 = 13;
 const FXP_RMDIR: u8 = 15;
+const FXP_REALPATH: u8 = 16;
 const FXP_RENAME: u8 = 18;
 const FXP_STAT: u8 = 17;
 const FXP_STATUS: u8 = 101;
@@ -52,7 +57,7 @@ const ATTR_SIZE: u32 = 0x1;
 const ATTR_UIDGID: u32 = 0x2;
 const ATTR_PERMISSIONS: u32 = 0x4;
 const ATTR_ACMODTIME: u32 = 0x8;
-const ATTR_EXTENDED: u32 = 0x8000;
+const ATTR_EXTENDED: u32 = 0x8000_0000;
 
 const FX_OK: u32 = 0;
 const FX_EOF: u32 = 1;
@@ -62,19 +67,123 @@ const FX_PERMISSION_DENIED: u32 = 3;
 const CHUNK: usize = 32 * 1024;
 const LIMIT: usize = 32 * 1024 * 1024;
 
+/// Persistent SFTP session that can serve many operations over one SSH jump chain.
+pub struct SftpClient(Sftp);
+
+impl SftpClient {
+    pub async fn connect_chain(chain: Vec<Config>) -> Result<Self> {
+        let sftp = connect_chain(chain)
+            .await
+            .map_err(|e| e.context(BeforeSftp))?;
+        Ok(Self(sftp))
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.session.client.is_closed()
+    }
+
+    pub async fn close(self) {
+        let _ = self.0.session.channel.close().await;
+        let _ = self
+            .0
+            .session
+            .client
+            .disconnect(russh::Disconnect::ByApplication, "", "")
+            .await;
+    }
+
+    pub async fn list(&mut self, path: &str) -> Result<Vec<FileEntry>> {
+        list(&mut self.0, path).await
+    }
+
+    pub async fn realpath(&mut self, path: &str) -> Result<String> {
+        let mut out = Vec::new();
+        self.0.begin(&mut out, FXP_REALPATH);
+        put_str(&mut out, path);
+        match self.0.call(out).await? {
+            Reply::Name(body) => {
+                let mut c = Cursor::new(&body);
+                ensure!(c.u32()? >= 1, "SFTP_NOT_FOUND");
+                c.string()
+            }
+            Reply::Status(code) => Err(status_error(code)),
+            _ => bail!("SSH SFTP 应答类型错误"),
+        }
+    }
+
+    pub async fn stat(&mut self, path: &str) -> Result<Option<(u64, Option<String>)>> {
+        let stat = self.0.stat(path).await?;
+        Ok(stat.map(|(size, _permissions, mtime)| (size, Some(format!("{mtime}:{size}")))))
+    }
+
+    pub async fn read(&mut self, path: &str, max_bytes: u64) -> Result<(Vec<u8>, Option<String>)> {
+        let version = version_of(&mut self.0, path).await?;
+        let data = read(&mut self.0, path, max_bytes).await?;
+        Ok((data, version))
+    }
+
+    pub async fn read_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        max_bytes: u64,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        let version = version_of(&mut self.0, path).await?;
+        let data = read_range(&mut self.0, path, offset, max_bytes).await?;
+        Ok((data, version))
+    }
+
+    pub async fn write(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        overwrite: bool,
+        expected_version: Option<&str>,
+    ) -> Result<()> {
+        write(&mut self.0, path, data, overwrite, expected_version).await
+    }
+
+    pub async fn write_chunk(
+        &mut self,
+        path: &str,
+        offset: u64,
+        data: &[u8],
+        confirmed_end: Option<u64>,
+    ) -> Result<()> {
+        ensure!(data.len() <= 1024 * 1024, "SFTP_CHUNK_TOO_LARGE");
+        write_chunk(&mut self.0, path, offset, data, confirmed_end).await
+    }
+
+    pub async fn promote(&mut self, temp: &str, target: &str, backup: &str) -> Result<()> {
+        promote(&mut self.0, temp, target, backup).await
+    }
+
+    pub async fn sha256(&mut self, path: &str, max_bytes: u64) -> Result<(u64, String, Option<String>)> {
+        sha256(&mut self.0, path, max_bytes).await
+    }
+
+    pub async fn mkdir(&mut self, path: &str) -> Result<()> {
+        mkdir(&mut self.0, path).await
+    }
+
+    pub async fn rename(&mut self, path: &str, to: &str) -> Result<()> {
+        rename(&mut self.0, path, to).await
+    }
+
+    pub async fn delete(&mut self, path: &str) -> Result<()> {
+        delete(&mut self.0, path).await
+    }
+}
+
 /// List one remote directory. Directory entries are untrusted data.
 pub async fn file_list(config: Config, path: &str) -> Result<Vec<FileEntry>> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    list(&mut sftp, path).await
+    SftpClient::connect_chain(vec![config]).await?.list(path).await
 }
 
 /// Read one remote file in full, refusing anything above max_bytes. The
 /// version marker (mtime and size) is taken on the same connection.
 pub async fn file_read(config: Config, path: &str, max_bytes: u64) -> Result<(Vec<u8>, Option<String>)> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    let version = version_of(&mut sftp, path).await?;
-    let data = read(&mut sftp, path, max_bytes).await?;
-    Ok((data, version))
+    SftpClient::connect_chain(vec![config]).await?.read(path, max_bytes).await
 }
 
 /// Read a bounded range and its version marker on one SFTP connection. The
@@ -85,16 +194,14 @@ pub async fn file_read_range(
     offset: u64,
     max_bytes: u64,
 ) -> Result<(Vec<u8>, Option<String>)> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    let version = version_of(&mut sftp, path).await?;
-    let data = read_range(&mut sftp, path, offset, max_bytes).await?;
-    Ok((data, version))
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .read_range(path, offset, max_bytes)
+        .await
 }
 
 pub async fn file_stat(config: Config, path: &str) -> Result<Option<(u64, Option<String>)>> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    let stat = sftp.stat(path).await?;
-    Ok(stat.map(|(size, _permissions, mtime)| (size, Some(format!("{mtime}:{size}")))))
+    SftpClient::connect_chain(vec![config]).await?.stat(path).await
 }
 
 /// Only create the part before any confirmation. A missing or truncated
@@ -106,9 +213,10 @@ pub async fn file_write_chunk(
     data: &[u8],
     confirmed_end: Option<u64>,
 ) -> Result<()> {
-    ensure!(data.len() <= 1024 * 1024, "SFTP_CHUNK_TOO_LARGE");
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    write_chunk(&mut sftp, path, offset, data, confirmed_end).await
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .write_chunk(path, offset, data, confirmed_end)
+        .await
 }
 
 /// Promote a verified temporary file. Existing destinations are moved to a
@@ -117,25 +225,37 @@ pub async fn file_write_chunk(
 /// The two SFTP renames are a best-effort commit sequence, not a cross-server
 /// transaction. The caller treats an interrupted sequence as an unknown write.
 pub async fn file_promote(config: Config, temp: &str, target: &str, backup: &str) -> Result<()> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    if sftp.stat(target).await?.is_some() {
-        rename(&mut sftp, target, backup).await?;
-        if let Err(error) = rename(&mut sftp, temp, target).await {
-            let _ = rename(&mut sftp, backup, target).await;
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .promote(temp, target, backup)
+        .await
+}
+
+async fn promote(sftp: &mut Sftp, temp: &str, target: &str, backup: &str) -> Result<()> {
+    if sftp.lstat(target).await?.is_some() {
+        rename(sftp, target, backup).await?;
+        if let Err(error) = rename(sftp, temp, target).await {
+            let _ = rename(sftp, backup, target).await;
             return Err(error);
         }
-        let _ = remove_existing(&mut sftp, backup).await;
+        let _ = remove_existing(sftp, backup).await;
         Ok(())
     } else {
-        rename(&mut sftp, temp, target).await
+        rename(sftp, temp, target).await
     }
 }
 
 /// Stream a remote file through SFTP and return its SHA-256 digest without
 /// materializing the whole file in the Worker.
 pub async fn file_sha256(config: Config, path: &str, max_bytes: u64) -> Result<(u64, String, Option<String>)> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    let version = version_of(&mut sftp, path).await?;
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .sha256(path, max_bytes)
+        .await
+}
+
+async fn sha256(sftp: &mut Sftp, path: &str, max_bytes: u64) -> Result<(u64, String, Option<String>)> {
+    let version = version_of(sftp, path).await?;
     let handle = sftp.open_remote(path, FX_READ).await?;
     let mut offset = 0u64;
     let mut hasher = Sha256::new();
@@ -174,36 +294,41 @@ pub async fn file_write(
     overwrite: bool,
     expected_version: Option<&str>,
 ) -> Result<()> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    write(&mut sftp, path, data, overwrite, expected_version).await
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .write(path, data, overwrite, expected_version)
+        .await
 }
 
 /// Create one remote directory. The parent must already exist; mkdir is
 /// never recursive. A definitive refusal names the remote condition.
 pub async fn file_mkdir(config: Config, path: &str) -> Result<()> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    mkdir(&mut sftp, path).await
+    SftpClient::connect_chain(vec![config]).await?.mkdir(path).await
 }
 
 /// Rename one remote path to `to` on the same host. Both paths belong to the
 /// same SFTP connection, so they cannot cross hosts or roots.
 pub async fn file_rename(config: Config, path: &str, to: &str) -> Result<()> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    rename(&mut sftp, path, to).await
+    SftpClient::connect_chain(vec![config])
+        .await?
+        .rename(path, to)
+        .await
 }
 
-/// Delete one remote file or one empty directory. A non-empty directory is
-/// refused with NOT_EMPTY; Nyoru never deletes recursively. A missing path is
-/// NOT_FOUND before anything is touched.
+/// Delete one remote file, symlink, or one empty directory. Uses lstat so
+/// symlinks (including dangling ones and links to directories) are unlinked
+/// directly rather than followed.
 pub async fn file_delete(config: Config, path: &str) -> Result<()> {
-    let mut sftp = connect(config).await.map_err(|e| e.context(BeforeSftp))?;
-    let stat = sftp.stat(path).await?;
-    if stat.is_none() {
+    SftpClient::connect_chain(vec![config]).await?.delete(path).await
+}
+
+async fn delete(sftp: &mut Sftp, path: &str) -> Result<()> {
+    let Some((_, permissions, _)) = sftp.lstat(path).await? else {
         bail!("NOT_FOUND");
-    }
-    let is_dir = stat.is_some_and(|(_, permissions, _)| permissions & 0o170000 == 0o040000);
+    };
+    let is_dir = permissions & 0o170000 == 0o040000;
     if is_dir {
-        let entries = list(&mut sftp, path).await?;
+        let entries = list(sftp, path).await?;
         ensure!(entries.is_empty(), "NOT_EMPTY");
         let mut out = Vec::new();
         sftp.begin(&mut out, FXP_RMDIR);
@@ -234,7 +359,7 @@ async fn rename(sftp: &mut Sftp, path: &str, to: &str) -> Result<()> {
 }
 
 async fn remove_existing(sftp: &mut Sftp, path: &str) -> Result<()> {
-    let Some((_size, permissions, _mtime)) = sftp.stat(path).await? else {
+    let Some((_size, permissions, _mtime)) = sftp.lstat(path).await? else {
         return Ok(());
     };
     let mut out = Vec::new();
@@ -256,9 +381,9 @@ struct Sftp {
     next_id: u32,
 }
 
-async fn connect(config: Config) -> Result<Sftp> {
+async fn connect_chain(chain: Vec<Config>) -> Result<Sftp> {
+    let mut session = open_chain(chain).await?;
     timeout(SETUP_TIMEOUT, async {
-        let mut session = open(config).await?;
         session
             .channel
             .request_subsystem(true, "sftp")
@@ -400,11 +525,19 @@ impl Sftp {
         self.handle(out).await
     }
 
-    /// Some((size, permissions, mtime)) when the path exists. A missing path
-    /// is not an error; other refusals are definitive remote answers.
+    /// Some((size, permissions, mtime)) following symlinks.
     async fn stat(&mut self, path: &str) -> Result<Option<(u64, u32, u32)>> {
+        self.stat_kind(FXP_STAT, path).await
+    }
+
+    /// Some((size, permissions, mtime)) without following symlinks.
+    async fn lstat(&mut self, path: &str) -> Result<Option<(u64, u32, u32)>> {
+        self.stat_kind(FXP_LSTAT, path).await
+    }
+
+    async fn stat_kind(&mut self, kind: u8, path: &str) -> Result<Option<(u64, u32, u32)>> {
         let mut out = Vec::new();
-        self.begin(&mut out, FXP_STAT);
+        self.begin(&mut out, kind);
         put_str(&mut out, path);
         match self.call(out).await? {
             Reply::Attrs(attrs) => {
@@ -510,9 +643,12 @@ async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
                 for _ in 0..c.u32()? {
                     let name = c.string()?;
                     let _longname = c.string()?;
-                    let (size, permissions, _mtime) = parse_attrs(&mut c)?;
+                    let (size, permissions, mtime) = parse_attrs(&mut c)?;
                     entries.push(FileEntry {
                         is_dir: permissions.is_some_and(|p| p & 0o170000 == 0o040000),
+                        is_symlink: permissions.is_some_and(|p| p & 0o170000 == 0o120000),
+                        permissions,
+                        mtime,
                         size: size.unwrap_or(0),
                         name,
                     });
@@ -521,7 +657,8 @@ async fn list(sftp: &mut Sftp, path: &str) -> Result<Vec<FileEntry>> {
             _ => bail!("SSH SFTP 应答类型错误"),
         }
     }
-    sftp.close_handle(&handle).await?;
+    // A failed close after reading all entries never invalidates the listing.
+    let _ = sftp.close_handle(&handle).await;
     entries.retain(|e| e.name != "." && e.name != "..");
     Ok(entries)
 }

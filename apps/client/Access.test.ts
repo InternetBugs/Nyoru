@@ -21,6 +21,7 @@ test("defaults to time-limited observation on explicitly selected hosts", async 
     if (op === "hosts") return { ok: true, data: [{ id: "h1", name: "example" }, { id: "h2", name: "other" }] };
     if (op === "grant") return { ok: true, data: { id: "muse", token: "dummy-value-only", expires } };
   });
+  await app.press("协作与管理");
   await app.press("授权");
   await app.press("授权 Agent");
   await app.type("实例 ID", "muse");

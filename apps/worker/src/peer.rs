@@ -846,6 +846,11 @@ fn import(w: &mut Workspace, update: Update) -> Result<Value> {
                 pem.contains("PRIVATE KEY") && passphrase.as_ref().is_none_or(|s| s.len() <= 4096),
                 "INVALID_ARGUMENT"
             ),
+            // Local ssh-agent references, local key file paths, and interactive
+            // 2FA answers must never be accepted or synced across paired devices.
+            Credentials::Agent
+            | Credentials::KeyFile { .. }
+            | Credentials::KeyboardInteractive { .. } => bail!("INVALID_ARGUMENT"),
         }
         Some(key)
     } else {

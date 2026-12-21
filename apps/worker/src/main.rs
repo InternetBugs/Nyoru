@@ -40,6 +40,17 @@ enum Credentials {
         pem: String,
         passphrase: Option<String>,
     },
+    #[serde(alias = "key_file")]
+    KeyFile {
+        path: String,
+        passphrase: Option<String>,
+    },
+    Agent,
+    #[serde(alias = "keyboard_interactive")]
+    KeyboardInteractive {
+        #[serde(default)]
+        answers: Vec<String>,
+    },
 }
 
 struct Actor {
@@ -118,6 +129,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "STALE_CONTROL" => "控制权已变化，请刷新终端",
         "ALREADY_CLAIMED" => "任务已被其他实例领取",
         "SNAPSHOT_REQUIRED" => "请读取当前终端并核对最新画面",
+        "CHALLENGE_EXPIRED" => "交互验证已超时，请重新连接",
         "PRIVATE_RECORDING" => "私密会话不可录制。",
         "RECORD_FAILED" => "无法创建录像存储，会话本身不受影响。",
         "RECIPIENT_DENIED" => "接收者缺少此主机或身份的授权",

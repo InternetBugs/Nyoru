@@ -59,9 +59,15 @@ pub struct Workspace {
     /// 活动中的反向端口转发（-R）。与 forwards 同口径：重启后档案在、
     /// 服务端监听失效，live=false 由 UI 展示。
     reverse_forwards: Vec<ForwardEntry>,
+    /// 活动中的 SOCKS5 动态端口转发（-D）。
+    dynamic_forwards: Vec<ForwardEntry>,
+    /// 等待 keyboard-interactive（2FA/OTP）应答的半认证 SSH 会话。
+    pending_auth: HashMap<String, (Instant, Host, nyoru_ssh::PendingAuth, bool)>,
     /// Resumable file transfers. The remote upload is held in a unique
     /// temporary path until the final hash and version checks pass.
     transfers: HashMap<String, FileTransfer>,
+    /// Persistent SFTP connection pool keyed by host_id (supports jump chains).
+    pub(crate) sftp_pool: Arc<SftpPool>,
 }
 /// 单条转发：后台 pump 任务 + 停止开关。删除时先 stop 后回收任务。
 struct ForwardEntry {
@@ -187,7 +193,7 @@ const KNOWN_OPS: &[&str] = &[
     "whoami", "status", "prepare", "hosts", "sessions", "tasks", "session",
     "operation", "events", "memory", "remember",
     // 终端与会话
-    "open", "exec", "input", "resize", "takeover", "claim", "observe",
+    "open", "quick_open", "auth_respond", "exec", "input", "resize", "takeover", "claim", "observe",
     "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
     "branch", "resources",
     // 远程文件
@@ -196,8 +202,8 @@ const KNOWN_OPS: &[&str] = &[
     "file_transfer_start", "file_transfer_chunk", "file_transfer_status",
     "file_transfer_finish", "file_transfer_cancel",
     // 主机与连接
-    "probe", "add_host", "unlock", "lock", "set_host_group", "set_host_jump",
-    "forget_host", "import_scan", "import_commit",
+    "probe", "add_host", "edit_host", "unlock", "lock", "set_host_group", "set_host_jump",
+    "forget_host", "import_scan", "import_commit", "system_ssh_scan", "system_known_hosts",
     // 身份与授权
     "agents", "grant", "web_login", "revoke", "approve_memory",
     // 恢复、片段、录像、转发、提醒、审批
@@ -206,8 +212,9 @@ const KNOWN_OPS: &[&str] = &[
     "snippet_list", "snippet_save", "snippet_delete",
     "dismiss", "shutdown",
     "recording_list", "recording_read", "recording_delete", "recording_start",
-    "forward_add", "forward_list", "forward_remove",
+    "forward_add", "forward_list", "forward_remove", "forward_restore",
     "reverse_add", "reverse_list", "reverse_remove",
+    "dynamic_forward_add", "dynamic_forward_list", "dynamic_forward_remove",
     "reminder_list", "reminder_save", "reminder_delete",
     "approval_list", "approval_decide",
     // 设备协同
@@ -388,7 +395,10 @@ impl Workspace {
             home,
             forwards: vec![],
             reverse_forwards: vec![],
+            dynamic_forwards: vec![],
+            pending_auth: HashMap::new(),
             transfers,
+            sftp_pool: Arc::new(SftpPool::new()),
         })
     }
     fn add(&mut self, s: Session, actor: &Actor) -> Result<Value> {
@@ -418,7 +428,15 @@ impl Workspace {
         )
     }
     fn identity(&self, actor: &Actor) -> Value {
-        json!({"id":actor.id,"instance_id":actor.id,"owner":actor.owner,"role":if actor.owner{"owner"}else if actor.approve{"approve"}else if actor.write{"operate"}else{"observe"},"local":actor.local,"version":env!("CARGO_PKG_VERSION")})
+        json!({
+            "id": actor.id,
+            "instance_id": actor.id,
+            "owner": actor.owner,
+            "role": if actor.owner { "owner" } else if actor.approve { "approve" } else if actor.write { "operate" } else { "observe" },
+            "local": actor.local,
+            "agent_available": nyoru_ssh::agent_available(),
+            "version": env!("CARGO_PKG_VERSION"),
+        })
     }
     async fn local(&mut self, actor: &Actor, req: &Value, op: &str, ms: u64) -> Result<Value> {
         self.update(ms);
@@ -490,6 +508,7 @@ impl Workspace {
             "events" if actor.local => db.events(),
             "lock" if actor.local => {
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
+                self.sftp_pool.invalidate();
                 Ok(json!({"locked":true}))
             }
             // 分组仅影响 group 层记忆的可见性；不传或 null 清除分组。
@@ -507,7 +526,9 @@ impl Workspace {
                 let jump = jump_ids(req)?;
                 db.host(id)?;
                 validate_jump(db, id, &jump)?;
-                db.set_jump(id, &jump)
+                let out = db.set_jump(id, &jump)?;
+                self.sftp_pool.invalidate();
+                Ok(out)
             }
             "forget_host" if actor.local => {
                 let id = as_id(&req["host_id"])?;
@@ -517,11 +538,13 @@ impl Workspace {
                 );
                 stop_forwards(&mut self.forwards, id);
                 stop_forwards(&mut self.reverse_forwards, id);
+                stop_forwards(&mut self.dynamic_forwards, id);
                 if db.host(id)?.keychain {
                     nyoru_vault::platform_remove(id)?;
                 }
                 db.delete(id)?;
                 self.catalog.keys.remove(id);
+                self.sftp_pool.invalidate();
                 self.transfers.retain(|_, transfer| transfer.host_id != id);
                 self.sessions.retain(|s| s.host != id);
                 Ok(json!({"forgotten":true}))
@@ -780,6 +803,76 @@ impl Workspace {
                     .collect();
                 Ok(json!({"items": items}))
             }
+            "system_ssh_scan" if actor.owner && actor.local => {
+                let config = nyoru_ssh::local_ssh::read_system_config()?;
+                let known = nyoru_ssh::local_ssh::read_known_hosts().unwrap_or_default();
+                let entries: Vec<Value> = config
+                    .into_iter()
+                    .map(|e| {
+                        let fps = nyoru_ssh::local_ssh::match_known_host_fingerprints(
+                            &known,
+                            &e.hostname,
+                            e.port,
+                        );
+                        json!({
+                            "alias": e.alias,
+                            "hostname": e.hostname,
+                            "port": e.port,
+                            "user": e.user,
+                            "identity_files": e.identity_files,
+                            "proxy_jump": e.proxy_jump,
+                            "has_proxy_command": e.has_proxy_command,
+                            "source": e.source,
+                            "known_fingerprints": fps,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "entries": entries,
+                    "known_hosts_count": known.len(),
+                    "agent_available": nyoru_ssh::agent_available(),
+                }))
+            }
+            "system_known_hosts" if actor.owner && actor.local => {
+                let (host, port) = catalog::endpoint(req)?;
+                let fps = nyoru_ssh::local_ssh::lookup_known_host_fingerprints(host, port);
+                Ok(json!({"fingerprints": fps}))
+            }
+            "dynamic_forward_list" if actor.owner => {
+                let host_id = match req["host_id"].as_str() {
+                    Some(_) => Some(as_id(&req["host_id"])?),
+                    None => None,
+                };
+                if let Some(id) = host_id {
+                    db.host(id)?;
+                }
+                let live: HashSet<&str> = self
+                    .dynamic_forwards
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect();
+                let items: Vec<Value> = db
+                    .dynamic_forward_list(host_id)?
+                    .into_iter()
+                    .map(|(did, host, listen, created)| {
+                        json!({
+                            "id": did,
+                            "host_id": host,
+                            "listen_port": listen,
+                            "created": created,
+                            "live": live.contains(did.as_str()),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items": items}))
+            }
+            "dynamic_forward_remove" if actor.owner => {
+                let id = as_id(&req["id"])?;
+                let mut removed = remove_forward(&mut self.dynamic_forwards, id);
+                removed |= db.dynamic_forward_delete(id)?;
+                ensure!(removed, "NOT_FOUND");
+                Ok(json!({"removed": true}))
+            }
             "reverse_remove" if actor.owner => {
                 let id = as_id(&req["id"])?;
                 let mut removed = remove_forward(&mut self.reverse_forwards, id);
@@ -915,6 +1008,9 @@ fn effect(op: &str) -> bool {
             | "recovery_list"
             | "forward_list"
             | "reverse_list"
+            | "dynamic_forward_list"
+            | "system_ssh_scan"
+            | "system_known_hosts"
             | "reminder_list"
             | "extension_list"
             | "recording_list"

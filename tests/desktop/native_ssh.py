@@ -86,7 +86,7 @@ async def exercise(run):
     first = await e2e.observe(run.muse, sid, "PROMPT 1")
     marker = e2e.dialogue(first, 1)
     await native(run, r'''
-await app.waitFor("text:后台在线", {timeout: 10000});
+await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.press("id:host-HOST");
 await app.waitFor("id:view-SESSION");

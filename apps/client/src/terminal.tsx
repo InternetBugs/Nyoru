@@ -1,18 +1,22 @@
 import { Clipboard, Scroll, Text, View, cleanup, computed, createMotion, effect, keymap, signal } from "nsh";
-import { Input, Terminal, type TerminalRef } from "nsh/base";
+import { ContextMenu, Input, Terminal, type TerminalRef } from "nsh/base";
 import { sessionLabel } from "./model";
 import { fontFamily, fontSize } from "./settings";
 import { type SessionStream, oversized } from "./session-stream";
-import { identity, modal, report, selectSession, selected, session } from "./session-state";
-import { terminalPalette, theme } from "./theme";
-import { Action, Copy, Note, Reveal, copyText, fieldClass, fieldStyle } from "./ui";
+import {
+  identity, modal, paneMaximized, panes, reconnectSession, report, selectSession, selected,
+  session, sessionTitles, setSessionTitle, showPanel, split, togglePaneMaximize,
+} from "./session-state";
+import { palettes, terminalPalette, theme } from "./theme";
+import { springEnter, springTransition } from "./motion";
+import { Action, Copy, Note, Reveal, StatusDot, copyText, fieldClass, fieldStyle } from "./ui";
 
 const startPaste = "\x1b[200~";
 const endPaste = "\x1b[201~";
 export const palette = {
-  foreground: "#E4E8FA", background: "#090B14",
-  ansi: ["#23283F", "#FF8DA6", "#7CE6C6", "#F2C97D", "#8DAEFF", "#B9A6FF", "#82DAE6", "#D9E0F2",
-    "#7E88A6", "#FFB3C4", "#A4F0DA", "#FFDF9F", "#B6CCFF", "#D8CCFF", "#B5EEF6", "#F0F3FF"],
+  foreground: palettes["night-cat"].termFg,
+  background: palettes["night-cat"].termBg,
+  ansi: palettes["night-cat"].termAnsi,
 };
 
 type Tools = { find(): void; copy(): void; paste(): void; compose(text?: string): void; escape(): boolean };
@@ -33,7 +37,7 @@ function Find(p: { lines: string[]; close: () => void }) {
     const n = matches().length;
     if (n) index.set((index() + n + delta) % n);
   };
-  const enter = createMotion({ enter: "fadeInDown", duration: 180 });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [-10, 0], scale: [0.99, 1] }, "snappy") });
   return <View class="shrink-0 gap-2 border-b p-3" style={{ borderColor: theme().border, backgroundColor: theme().bgElevated, ...enter.style }}>
     <View class="flex-row items-center gap-1">
       <Input autoFocus value={query()} class={fieldClass + " flex-1"} style={fieldStyle()} placeholder="查找终端历史"
@@ -65,6 +69,8 @@ export function TerminalPane(p: { stream: SessionStream }) {
   const draft = signal("");
   const selection = signal("");
   const message = signal("");
+  const bellFlash = signal(false);
+  const ctxOpen = signal(false);
   const writable = () => active() && !modal() && s.writable() && !history() && !preview();
   const direct = () => writable() && !editing();
   let bracketed = false;
@@ -216,7 +222,7 @@ export function TerminalPane(p: { stream: SessionStream }) {
   tools.set(s.id, actions);
   cleanup(() => { disposed = true; tools.delete(s.id); });
 
-  const enter = createMotion({ enter: "fadeIn", duration: 160 });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [6, 0], scale: [0.988, 1] }, "gentle") });
   const frameBorder = () => {
     const t = theme();
     const f = s.frame();
@@ -228,14 +234,26 @@ export function TerminalPane(p: { stream: SessionStream }) {
   const stateBanner = () => {
     const f = s.frame();
     if (!f || f.status !== "live") return null;
-    if (f.recipient) return { bg: theme().amberSoft, border: theme().amberBorder, fg: theme().amber, text: f.note ? "等待交接 · " + f.note : "等待交接确认" };
-    if (!s.writable()) return { bg: theme().accentSoft, border: theme().accentBorder, fg: theme().accentLabel, text: (f.controller ? f.controller + " 正在控制" : "只读旁观") + (f.note ? " · " + f.note : "") };
+    if (f.recipient) return { bg: theme().amberSoft, border: theme().amberBorder, fg: theme().amber, pulse: "alert" as const, text: f.note ? "等待交接 · " + f.note : "等待交接确认" };
+    if (!s.writable()) return { bg: theme().accentSoft, border: theme().accentBorder, fg: theme().accentLabel, pulse: undefined, text: (f.controller ? f.controller + " 正在控制" : "只读旁观") + (f.note ? " · " + f.note : "") };
     return null;
   };
+  const paneTitle = () => sessionTitles()[s.id] || s.frame()?.title || session(s.id)?.name;
+  const triggerBell = () => {
+    bellFlash.set(true);
+    message.set("收到终端响铃");
+    setTimeout(() => {
+      if (!disposed) {
+        bellFlash.set(false);
+        if (message() === "收到终端响铃") message.set("");
+      }
+    }, 1200);
+  };
   return <View testID={"pane-" + s.id} class="min-w-0 flex-1 overflow-hidden rounded-[10px] border motion-safe:transition-colors motion-safe:duration-200"
-    style={{ backgroundColor: theme().termBg, borderColor: frameBorder(), ...enter.style }} onPressDown={() => { if (!modal()) selectSession(s.id); }}>
+    style={{ backgroundColor: theme().termBg, borderColor: bellFlash() ? theme().amber : frameBorder(), ...springTransition("gentle"), ...enter.style }} onPressDown={() => { if (!modal()) selectSession(s.id); }}>
     <View class="h-9 shrink-0 flex-row items-center gap-1 border-b px-2.5" style={{ borderColor: theme().borderSubtle, backgroundColor: theme().bgShell }}>
-      <Text class="flex-1 text-xs font-medium" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{session(s.id)?.name}</Text>
+      <Text class="flex-1 text-xs font-medium" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{paneTitle()}</Text>
+      <If when={!!s.frame()?.cwd}><Text class="max-w-[140px] text-[11px]" style={{ color: theme().textMuted, numberOfLines: 1 }}>{s.frame()?.cwd}</Text></If>
       <If when={s.gap()}><Text class="text-xs" style={{ color: theme().amber }}>较早输出缺失</Text></If>
       <If when={s.frame()?.alt}><Text class="text-xs" style={{ color: theme().accentLabel }}>全屏</Text></If>
       <Action small quiet label="查找" onPress={actions.find} disabled={!s.frame()} />
@@ -244,12 +262,25 @@ export function TerminalPane(p: { stream: SessionStream }) {
         <Action small quiet label="粘贴" onPress={actions.paste} disabled={!writable()} />
         <Action small quiet label="命令栏" selected={editing()} onPress={() => actions.compose()} disabled={!writable()} />
       </If>
+      <If when={panes().length > 1}>
+        <Action small quiet label={paneMaximized() === s.id ? "还原" : "最大化"} onPress={() => togglePaneMaximize(s.id)} />
+      </If>
     </View>
-    <If when={!!stateBanner()}>
-      <View class="h-8 shrink-0 flex-row items-center gap-2 overflow-hidden border-b px-3" style={{ backgroundColor: stateBanner()!.bg, borderColor: stateBanner()!.border }}>
-        <View class="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: stateBanner()!.fg }} />
-        <Text class="min-w-0 flex-1 text-xs font-medium" style={{ color: stateBanner()!.fg, numberOfLines: 1 }}>{stateBanner()!.text}</Text>
+    <If when={s.frame()?.status === "ended"}>
+      <View class="h-9 shrink-0 flex-row items-center gap-2 border-b px-3" style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}>
+        <Text class="flex-1 text-xs font-medium" style={{ color: theme().amber }}>SSH 连接已断开（不会重发未知输入）</Text>
+        <If when={!!session(s.id)}>
+          <Action small accent label="重新连接" onPress={() => reconnectSession(session(s.id)!)} />
+        </If>
       </View>
+    </If>
+    <If when={!!stateBanner()}>
+      <Reveal enter="fadeInDown">
+        <View class="h-8 shrink-0 flex-row items-center gap-2 overflow-hidden border-b px-3 motion-safe:transition-colors motion-safe:duration-200" style={{ backgroundColor: stateBanner()!.bg, borderColor: stateBanner()!.border }}>
+          <StatusDot color={stateBanner()!.fg} pulse={stateBanner()!.pulse} size={6} />
+          <Text class="min-w-0 flex-1 text-xs font-medium" style={{ color: stateBanner()!.fg, numberOfLines: 1 }}>{stateBanner()!.text}</Text>
+        </View>
+      </Reveal>
     </If>
     <If when={s.unknown()}><Reveal class="gap-1 p-2" enter="fadeInDown" duration={160}>
       <View class="gap-1 rounded-[8px] border p-2.5" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
@@ -263,11 +294,30 @@ export function TerminalPane(p: { stream: SessionStream }) {
     <If when={!!s.notice()}><Reveal class="flex-row items-center gap-2 p-2" enter="fadeInDown" duration={160}><Note warning text={s.notice()} />
       <Action small label="重新同步" onPress={() => void s.read(true)} /></Reveal></If>
     <If when={!!history()}><Find lines={history()!} close={() => history.set(null)} /></If>
-    <View class="min-h-0 flex-1 overflow-hidden px-2.5 pt-2.5" selectable onSelectionChange={e => selection.set(e.text)}>
-      <Terminal ref={node => ref.set(node)} class="flex-1" testID={"tty-" + s.id} accessibilityLabel="终端"
-        fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} palette={terminalPalette()} scrollback={10000}
-        readOnly={!acceptingKeys()} sendComposing={false} onData={e => receive(e.data)} onResize={e => size.set(e)} />
-    </View>
+    <ContextMenu
+      open={ctxOpen()}
+      onOpenChange={e => ctxOpen.set(e.open)}
+      popupStyle={{ backgroundColor: theme().bgElevated, borderColor: theme().borderStrong, borderWidth: 1, borderRadius: 8, padding: 4, minWidth: 148 }}
+      trigger={
+        <View class="min-h-0 flex-1 overflow-hidden px-2.5 pt-2.5" selectable onSelectionChange={e => selection.set(e.text)}>
+          <Terminal ref={node => ref.set(node)} class="flex-1" testID={"tty-" + s.id} accessibilityLabel="终端"
+            fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} palette={terminalPalette()} scrollback={10000}
+            readOnly={!acceptingKeys()} sendComposing={false} onData={e => receive(e.data)} onResize={e => size.set(e)}
+            onTitleChange={e => setSessionTitle(s.id, e.title)} onBell={triggerBell} />
+        </View>
+      }
+    >
+      <View class="gap-0.5">
+        <Action small quiet label={selection() ? "复制选区" : "复制画面"} onPress={() => { ctxOpen.set(false); void actions.copy(); }} />
+        <Action small quiet label="粘贴" disabled={!writable()} onPress={() => { ctxOpen.set(false); void actions.paste(); }} />
+        <Action small quiet label="查找历史" onPress={() => { ctxOpen.set(false); void actions.find(); }} />
+        <Action small quiet label="命令栏" disabled={!writable()} onPress={() => { ctxOpen.set(false); actions.compose(); }} />
+        <Action small quiet label={panes().length > 1 ? "合并分屏" : "分屏"} onPress={() => { ctxOpen.set(false); split(); }} />
+        <If when={s.frame()?.status === "live" && s.writable()}>
+          <Action small danger label="断开 SSH" onPress={() => { ctxOpen.set(false); showPanel("disconnect"); }} />
+        </If>
+      </View>
+    </ContextMenu>
     <If when={editing()}><Reveal class="flex-row items-center gap-2 border-t p-2" enter="fadeInUp" duration={160}>
       <View class="flex-1 flex-row items-center gap-2" style={{ borderColor: theme().border }}>
         <Input autoFocus autoCorrect={false} multiline value={draft()} class={fieldClass + " h-14 flex-1"} style={fieldStyle()}

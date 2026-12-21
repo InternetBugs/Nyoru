@@ -1,6 +1,7 @@
-import { Canvas, Clipboard, Path2D, Scroll, Text, View, cleanup, createMotion, keymap, signal, windowSize, type JSX } from "nsh";
+import { Canvas, Clipboard, Path2D, Scroll, Text, View, cleanup, createMotion, keymap, reduceMotion, signal, windowSize, type JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { busy, dismiss, error, report } from "./session-state";
+import { springEnter, springTransition, springs } from "./motion";
 import { theme } from "./theme";
 
 export type IconName =
@@ -78,14 +79,34 @@ export function Icon(p: { name: IconName; size?: number; color?: string; stroke?
   }} />;
 }
 
-export function StatusDot(p: { color: string; size?: number }) {
+export function StatusDot(p: { color: string; size?: number; pulse?: "slow" | "alert" }) {
   const size = p.size ?? 7;
-  return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.color }} class="shrink-0" />;
+  const active = () => !!p.pulse && !reduceMotion();
+  return <View style={{ width: size, height: size }} class="relative shrink-0 items-center justify-center">
+    <If when={active()}>
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: p.color,
+          opacity: p.pulse === "alert" ? 0.65 : 0.45,
+          animationName: "ping",
+          animationDuration: p.pulse === "alert" ? "1.6s" : "2.4s",
+          animationTimingFunction: "ease-out",
+          animationIterationCount: "infinite",
+          animationFrameRate: 30,
+        }}
+        class="absolute inset-0"
+      />
+    </If>
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.color }} class="shrink-0" />
+  </View>;
 }
 
 export function Action(p: {
   label: string; icon?: IconName; onPress: () => void; disabled?: boolean; id?: string;
-  accent?: boolean; danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string;
+  accent?: boolean; danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string; pressEffect?: boolean;
 }) {
   const hovered = signal(false);
   const bg = () => {
@@ -129,12 +150,13 @@ export function Action(p: {
       borderColor: borderColor(),
       borderWidth: p.quiet || (p.accent && !p.disabled) ? 0 : 1,
       borderRadius: p.small ? 6 : 8,
+      ...(p.disabled || p.pressEffect === false ? {} : springTransition("snappy")),
     }}
     class={
       "shrink-0 flex-row items-center justify-center " +
       (p.icon && p.label ? "gap-1.5 " : "") +
       (p.small ? (iconOnly() ? "h-7 w-7 " : "h-7 px-2.5 ") : (iconOnly() ? "h-9 w-9 " : "h-9 px-3.5 ")) +
-      (p.disabled ? (p.accent ? "opacity-80 " : "opacity-45 ") : "motion-safe:transition motion-safe:duration-150 motion-safe:ease-out motion-safe:active:scale-95 ")
+      (p.disabled ? (p.accent ? "opacity-80 " : "opacity-45 ") : p.pressEffect === false ? "motion-safe:transition-colors motion-safe:duration-150 " : "motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.94] ")
     }>
     <If when={!!p.icon}><Icon name={p.icon!} size={p.small ? 14 : 16} color={fg()} /></If>
     <If when={!!p.label}>
@@ -188,8 +210,19 @@ export function Title(p: { text: string }) {
 }
 
 export type RevealEnter = "fadeIn" | "fadeInUp" | "fadeInDown" | "fadeInLeft" | "fadeInRight" | "zoomIn";
+const revealKeyframes: Record<RevealEnter, Record<string, number[]>> = {
+  fadeIn: { opacity: [0, 1], scale: [0.985, 1] },
+  fadeInUp: { opacity: [0, 1], translateY: [10, 0], scale: [0.988, 1] },
+  fadeInDown: { opacity: [0, 1], translateY: [-10, 0], scale: [0.988, 1] },
+  fadeInLeft: { opacity: [0, 1], translateX: [-12, 0] },
+  fadeInRight: { opacity: [0, 1], translateX: [12, 0] },
+  zoomIn: { opacity: [0, 1], scale: [0.94, 1] },
+};
 export function Reveal(p: { class?: string; children?: JSX.Element; enter?: RevealEnter; duration?: number; delay?: number }) {
-  const motion = createMotion({ enter: p.enter ?? "fadeIn", duration: p.duration ?? 180, delay: p.delay ?? 0 });
+  const kind = p.enter ?? "fadeIn";
+  const motion = createMotion({
+    enter: springEnter(revealKeyframes[kind], kind === "zoomIn" ? "snappy" : "card", p.delay ?? 0),
+  });
   return <View class={p.class} style={motion.style}>{p.children}</View>;
 }
 
@@ -208,7 +241,7 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
   const mode = p.mode ?? panelModeResolver();
 
   if (mode === "view") {
-    const enter = createMotion({ enter: { duration: 180, easing: "easeOut", keyframes: { opacity: [0, 1], translateY: [6, 0] } } });
+    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [10, 0], scale: [0.99, 1] }, "gentle") });
     return <View class="min-w-0 flex-1 overflow-hidden" style={{ backgroundColor: theme().bgCanvas, ...enter.style }}>
       <View class="h-12 shrink-0 flex-row items-center gap-3 border-b px-5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
         <Action label="返回" icon="chevronLeft" quiet small disabled={busy()} onPress={close} />
@@ -230,7 +263,7 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
   }
 
   if (mode === "drawer") {
-    const enter = createMotion({ enter: { duration: 160, easing: "easeOut", keyframes: { opacity: [0, 1], translateX: [12, 0] } } });
+    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [22, 0] }, "gentle") });
     const drawerWidth = () => Math.min(p.wide ? 520 : 360, Math.max(280, Math.floor(windowSize().width * 0.42)));
     return <View class="shrink-0 overflow-hidden border-l" style={{ width: drawerWidth(), borderColor: theme().border, backgroundColor: theme().bgSidebar, ...enter.style }}>
       <View class="h-11 shrink-0 flex-row items-center gap-2 border-b px-3.5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
@@ -248,7 +281,7 @@ export function Panel(p: { title: string; children?: JSX.Element; wide?: boolean
     </View>;
   }
 
-  const enter = createMotion({ enter: { duration: 180, easing: "easeOut", keyframes: { opacity: [0, 1], translateY: [8, 0], scale: [0.985, 1] } } });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [14, 0], scale: [0.94, 1] }, "snappy") });
   return <Dialog
     animation="fade"
     accessibilityLabel={p.title}
@@ -290,7 +323,14 @@ export async function copyText(value: string) {
 
 export function Copy(p: { value: string; label?: string }) {
   const copied = signal(false);
-  return <Action small label={copied() ? "已复制" : p.label ?? "复制"} disabled={!p.value} onPress={async () => {
-    if (await copyText(p.value)) { copied.set(true); setTimeout(() => copied.set(false), 1600); }
-  }} />;
+  const pop = createMotion();
+  return <View style={pop.style}>
+    <Action small label={copied() ? "已复制" : p.label ?? "复制"} selected={copied()} disabled={!p.value} onPress={async () => {
+      if (await copyText(p.value)) {
+        copied.set(true);
+        void pop.play({ spring: springs.bouncy, keyframes: { scale: [0.88, 1] } });
+        setTimeout(() => copied.set(false), 1600);
+      }
+    }} />
+  </View>;
 }

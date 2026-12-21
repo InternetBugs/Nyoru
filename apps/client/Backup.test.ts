@@ -11,6 +11,7 @@ async function setup() {
     if (op === "backup_export") return { ok: true, data: { count: 1, path: "C:/fixture/out" } };
     if (op === "backup_restore") return { ok: true, data: { restored: ["ok"], rejected: [{ id: "b", error: "PEER_CONFLICT" }] } };
   });
+  await result.app.press("协作与管理");
   await result.app.press("授权");
   await result.app.press("加密备份与恢复");
   return result;
