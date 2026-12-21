@@ -30,6 +30,12 @@ async def exercise(run):
     public = asyncssh.import_public_key(generated["public_key"])
     check(generated["algorithm"] == "ssh-ed25519" and
           public.get_fingerprint("sha256") == generated["fingerprint"], "bad public key")
+    rsa = asyncssh.generate_private_key("ssh-rsa")
+    imported = await write("ssh_key_import", name="rsa", key_passphrase=phrase,
+                           pem=rsa.export_private_key("openssh").decode())
+    check(imported["algorithm"] == "ssh-rsa" and imported["fingerprint"] == rsa.get_fingerprint(),
+          "RSA key type or fingerprint mismatch")
+    await write("ssh_key_delete", key_id=imported["id"])
     await write("ssh_key_import", name="test", pem=pem, passphrase="wrong",
                 key_passphrase=phrase, denied={"SSH_KEY_INVALID"})
     key = await write("ssh_key_import", name="test", pem=pem, passphrase=original,
@@ -56,6 +62,13 @@ async def exercise(run):
     check(updated["group"] == "开发环境", "group name did not round-trip")
     await write("ssh_key_delete", key_id=key["id"], denied={"SSH_KEY_IN_USE"})
     check((await rpc(owner, "ssh_key_list"))[0]["host_count"] == 2, "wrong usage count")
+    directory = run.base / "backups"
+    directory.mkdir()
+    backup = dict(dir=str(directory), passphrase=uuid4().hex)
+    manual = await write("backup_export", ids=[first["id"]], **backup)
+    check(manual["count"] == 1, "selected host missing from backup")
+    await write("backup_export", keep=1, denied={"BACKUP_NO_CREDENTIALS"}, **backup)
+    check(Path(manual["path"]).is_file(), "empty backup displaced selected credentials")
     grant = await write("grant", id="viewer", label="viewer", mode="operate",
                         host_ids=[first["id"]], ttl_seconds=600)
     run.muse_token = grant["token"]

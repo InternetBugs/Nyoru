@@ -1006,6 +1006,11 @@ pub(super) async fn outside(
                             }
                             // 无凭据可取的主机不出现在备份里。
                         }
+                        // Never rotate out a usable backup for an empty library-only export.
+                        ensure!(
+                            linked.is_empty() || !picked.is_empty() || !sealed_hosts.is_empty(),
+                            "BACKUP_NO_CREDENTIALS"
+                        );
                     }
                     Some(Value::Array(ids)) => {
                         ensure!(!ids.is_empty() && ids.len() <= 1000, "INVALID_ARGUMENT");

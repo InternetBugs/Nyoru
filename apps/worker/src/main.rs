@@ -192,6 +192,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "RECOVERY_GRANTED" => "该接入已完成授权，不能重复授予",
         "BACKUP_DECRYPT" => "备份口令不对或备份文件已损坏",
         "BACKUP_WRITE_FAILED" => "备份文件写入失败，请检查目录是否可用",
+        "BACKUP_NO_CREDENTIALS" => "没有可自动备份的凭据。请解锁主机后手动选择要备份的 SSH 密钥",
         "UNKNOWN_OPERATION" => "此版本尚不支持该操作",
         _ => "操作未完成，请核对当前状态",
     };

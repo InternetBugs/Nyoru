@@ -70,6 +70,9 @@ export function Backups() {
     <If when={config()}>{cfg => <View class="gap-3">
       <If when={schedule()}>
         <Note text="由本机后台定时执行，需要近期解锁过保管口令。定时备份使用保管口令加密，只包含后台能够取到凭据的主机。" />
+        <If when={workspace().hosts.some(h => !!h.ssh_key_id)}>
+          <Note text="密钥库中的私钥需要手动备份。请先解锁关联主机，再到「手动导出」中勾选该主机。" />
+        </If>
         <Action label={enabled() ? "定时备份已开启" : "定时备份已关闭"} selected={enabled()} onPress={() => { enabled.set(!enabled()); reset(); }} />
         <Field label="间隔小时数，1 到 8760" value={hours()} set={v => { hours.set(v); reset(); }} />
         <Note text={cfg().last_run ? "上次运行 " + new Date(cfg().last_run! * 1000).toLocaleString() + " · " + cfg().last_result : "尚未运行定时备份。"} />
