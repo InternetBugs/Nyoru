@@ -17,10 +17,46 @@ test("pins a first-use key without a confirmation step in a new SSH connection",
   expect(requests.find(r => r.op === "probe")).toMatchObject({ host: host.host, port: 22 });
   await app.type("登录用户", "tester");
   await app.type("登录密码", "synthetic-only");
+  expect(app.accessibility("role:checkbox[保存密码]")?.checked).toBe("true");
+  expect(app.texts().join("")).not.toContain("保管口令");
+  expect(app.texts().join("")).not.toContain("系统密钥库");
   await app.press("保存主机");
-  expect(requests.find(r => r.op === "add_host")).toMatchObject({ username: "tester", fingerprint, system_keychain: false });
+  const added = requests.find(r => r.op === "add_host");
+  expect(added).toMatchObject({ username: "tester", fingerprint, save_credential: true });
+  expect(added?.vault_passphrase).toBe(undefined);
+  expect(added?.system_keychain).toBe(undefined);
   expect(requests.find(r => r.op === "open")?.host_id).toBe(host.id);
   expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
+});
+
+test("an unchecked password is only used for the current login", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ ...host, fingerprint }] };
+    if (op === "unlock") return { ok: true, data: { ...host, fingerprint, unlocked: true } };
+  });
+  await app.press("id:host-example");
+  await app.type("登录密码", "synthetic-only");
+  await app.press("role:checkbox[保存密码]");
+  expect(app.accessibility("role:checkbox[保存密码]")?.checked).toBe("false");
+  await app.press("解锁");
+  expect(requests.find(r => r.op === "unlock")).toMatchObject({ host_id: host.id, save_credential: false });
+});
+
+test("unlocks a remembered login without asking for a new secret", async () => {
+  const saved = { ...host, fingerprint, saved_login: true };
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [saved] };
+    if (op === "unlock") return { ok: true, data: Object.assign(saved, { unlocked: true }) };
+  });
+  await app.press("id:host-example");
+  expect(app.count("text:登录密码")).toBe(0);
+  expect(app.count("text:凭据保管口令")).toBe(0);
+  await app.press("解锁");
+  await app.waitFor("id:tty-term1");
+  const request = requests.find(r => r.op === "unlock");
+  expect(request?.host_id).toBe(host.id);
+  expect(request?.auth).toBe(undefined);
+  expect(request?.vault_passphrase).toBe(undefined);
 });
 
 test("stops before asking for credentials when an imported host conflicts with known_hosts", async () => {

@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { Picker, Text, View, effect, signal } from "nsh";
+import { Picker, Text, View, cleanup, effect, signal } from "nsh";
 import { call } from "./client";
 import { LoginFields, loginFields } from "./login";
 import { FormatButtons } from "./host-exchange";
@@ -77,7 +77,9 @@ export function Connect() {
   const route = signal([...(host?.jump ?? [])].reverse());
   const fp = signal(host?.fingerprint ?? "");
   const login = loginFields(host);
-  const stored = !!host?.keychain || !!host?.protected;
+  const stored = !!host?.saved_login || !!host?.keychain || !!host?.protected;
+  const vault = signal("");
+  cleanup(() => vault.set(""));
   const connect = signal(!adding);
   const ephemeral = signal(modal() === "retry-quick");
   const validTarget = () => !!address().trim() && /^\d+$/.test(port()) && Number(port()) >= 1 && Number(port()) <= 65535;
@@ -94,7 +96,7 @@ export function Connect() {
     queueMicrotask(probe);
   });
   const canSave = () => (adding ? validTarget() : !!fp()) && !!username().trim() && !busy() &&
-    (stored ? (!host?.protected || !!login.vault()) : login.ready(ephemeral()));
+    (stored ? (!host?.protected || !!vault()) : login.ready());
   const save = () => {
     if (!canSave()) return;
     if (ephemeral()) {
@@ -107,9 +109,9 @@ export function Connect() {
       const record = host ? { host_id: host.id, probed_target: host.fingerprint ? undefined : target() } : {
         ...target(), name: name().trim() || address().trim(), tags: tags().trim(), group: group().trim() || null,
       };
-      const credentials = stored ? { vault_passphrase: login.vault() || undefined } : login.fields();
+      const credentials = stored ? { vault_passphrase: vault() || undefined } : login.fields();
       const bind = host && !stored && !host.ssh_key_id &&
-        (!host.username || login.method() === "密钥库" || login.storage() !== "仅本次");
+        (!host.username || login.method() === "密钥库");
       const operation = !host ? "add_host" : bind ? "edit_host" : "unlock";
       return call<HostSummary>(operation, {
         ...record, username: username().trim(), fingerprint: adding ? undefined : fp(), ...credentials,
@@ -152,7 +154,7 @@ export function Connect() {
         <Field value={username()} set={username.set} label="登录用户" max={128} />
       </If>
       <If when={!stored}><LoginFields login={login} temporary={ephemeral()} bound={host?.ssh_key_name} /></If>
-      <If when={!!host?.protected}><Field secret value={login.vault()} set={login.vault.set} label="凭据保管口令" /></If>
+      <If when={!!host?.protected}><Field secret value={vault()} set={vault.set} label="凭据保管口令" /></If>
       <If when={!!host?.keychain}><Note text="使用本机系统密钥库中的凭据解锁。" /></If>
       <If when={adding && workspace().hosts.length > 0}>
         <Title text="跳板主机" />
@@ -215,7 +217,8 @@ export function ManageHost(p: { host: HostSummary }) {
   const replacing = signal(false);
   const login = loginFields();
   const credential = () => p.host.ssh_key_name ? "密钥库 · " + p.host.ssh_key_name :
-    p.host.keychain ? "系统密钥库" : p.host.protected ? "凭据保管口令" : p.host.unlocked ? "仅本次" : "连接时提供凭据";
+    p.host.saved_login ? "已保存登录信息" : p.host.keychain ? "系统密钥库" :
+    p.host.protected ? "凭据保管口令" : p.host.unlocked ? "仅本次" : "连接时提供凭据";
   const changed = () => replacing() || name().trim() !== host.name || addr().trim() !== (host.host ?? "") ||
     port() !== String(host.port ?? 22) || user().trim() !== (host.username ?? "") ||
     tags().trim() !== (host.tags ?? "") || group().trim() !== (host.group ?? "") ||
@@ -280,7 +283,7 @@ export function ManageHost(p: { host: HostSummary }) {
       </View>
       <If when={replacing()}>
         <LoginFields login={login} />
-        <If when={!!host.keychain || !!host.protected || !!host.ssh_key_id}>
+        <If when={!!host.saved_login || !!host.keychain || !!host.protected || !!host.ssh_key_id}>
           <Note warning text="保存后，新凭据会替换这台主机原来的登录凭据。" />
         </If>
       </If>

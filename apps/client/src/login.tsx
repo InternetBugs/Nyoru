@@ -1,23 +1,33 @@
-import { View, cleanup, signal } from "nsh";
+import { Text, View, cleanup, signal } from "nsh";
+import { Checkbox } from "nsh/base";
 import type { HostSummary } from "./model";
 import { busy, identity, run } from "./session-state";
 import { KeyPicker, canManageKeys, pickPrivateKey } from "./ssh-keys";
-import { Action, Field, Note } from "./ui";
+import { theme } from "./theme";
+import { Action, Field, Icon, Note } from "./ui";
 
 export function loginFields(host?: HostSummary) {
   const method = signal(host?.ssh_key_id ? "密钥库" : identity()?.agent_available ? "ssh-agent" : "密码");
   const keyId = signal(host?.ssh_key_id ?? "");
-  const storage = signal("仅本次");
+  const remember = signal(method() === "密码");
+  const saveLabel = () => {
+    switch (method()) {
+      case "密码": return "保存密码";
+      case "私钥": return "保存私钥";
+      case "私钥路径": return "记住私钥路径";
+      case "ssh-agent": return "记住登录方式";
+      default: return "";
+    }
+  };
   const secret = signal("");
   const show = signal(false);
   const key = signal("");
   const file = signal("");
   const path = signal("");
   const pass = signal("");
-  const vault = signal("");
   function clear() {
     secret.set(""); show.set(false); key.set(""); file.set(""); path.set("");
-    keyId.set(""); pass.set(""); vault.set(""); storage.set("仅本次");
+    keyId.set(""); pass.set(""); remember.set(method() === "密码");
   }
   cleanup(clear);
   function auth() {
@@ -30,8 +40,7 @@ export function loginFields(host?: HostSummary) {
       default: return { kind: "password", secret: secret() };
     }
   }
-  function ready(temporary = false) {
-    if (!temporary && storage() === "保管口令" && (!vault().trim() || Array.from(vault()).length < 8)) return false;
+  function ready() {
     switch (method()) {
       case "密钥库": return !!keyId() && !!pass();
       case "私钥路径": return !!path().trim();
@@ -41,10 +50,9 @@ export function loginFields(host?: HostSummary) {
     }
   }
   function fields() {
-    return { auth: auth(), system_keychain: storage() === "系统密钥库",
-      vault_passphrase: storage() === "保管口令" ? vault() : undefined };
+    return { auth: auth(), save_credential: saveLabel() ? remember() : undefined };
   }
-  return { method, keyId, storage, secret, show, file, path, pass, vault, clear, auth, ready, fields,
+  return { method, keyId, remember, saveLabel, secret, show, file, path, pass, clear, auth, ready, fields,
     choose: () => run(async () => {
       const picked = await pickPrivateKey();
       if (!picked) return;
@@ -57,12 +65,11 @@ export function loginFields(host?: HostSummary) {
 export function LoginFields(p: { login: ReturnType<typeof loginFields>; temporary?: boolean; bound?: string }) {
   const l = p.login;
   const methods = ["密码", ...(canManageKeys() ? ["密钥库"] : []), "ssh-agent", "私钥", "私钥路径", "2FA / 交互"];
-  const persist = () => !p.temporary && l.method() !== "密钥库" && l.method() !== "2FA / 交互";
   return <View class="gap-2.5">
     <If when={!p.bound}>
       <View class="flex-row flex-wrap gap-1.5"><Each of={methods}>{item =>
         <Action small label={item()} disabled={busy()} selected={l.method() === item()} onPress={() => {
-          if (l.method() !== item()) { l.clear(); l.method.set(item()); }
+          if (l.method() !== item()) { l.method.set(item()); l.clear(); }
         }} />}
       </Each></View>
     </If>
@@ -93,14 +100,15 @@ export function LoginFields(p: { login: ReturnType<typeof loginFields>; temporar
     <If when={l.method() === "私钥" || l.method() === "私钥路径"}>
       <Field secret value={l.pass()} set={l.pass.set} label="私钥口令，可选" readonly={busy()} />
     </If>
-    <If when={persist()}>
-      <View class="flex-row flex-wrap gap-1.5"><Each of={["仅本次", "保管口令", "系统密钥库"]}>{item =>
-        <Action small label={item()} disabled={busy()} selected={l.storage() === item()}
-          onPress={() => { l.vault.set(""); l.storage.set(item()); }} />}
-      </Each></View>
-      <If when={l.storage() === "保管口令"}><Field secret value={l.vault()} set={l.vault.set} label="凭据保管口令" /></If>
-      <Note text={l.storage() === "系统密钥库" ? "系统密钥库允许后台重启后自动解锁。" :
-        l.storage() === "保管口令" ? "口令至少 8 个字符，重启后台后需要再次输入。" : "凭据仅保留到手动锁定或后台退出。"} />
+    <If when={!p.temporary && !!l.saveLabel()}>
+      <Checkbox class="h-7 flex-row items-center self-start gap-2" checked={l.remember()} disabled={busy()}
+        accessibilityLabel={l.saveLabel()} onChange={event => l.remember.set(event.checked)}
+        indicatorClass="h-4 w-4 items-center justify-center rounded-[4px] border"
+        indicatorStyle={{ backgroundColor: l.remember() ? theme().accent : theme().bgInput,
+          borderColor: l.remember() ? theme().accent : theme().borderStrong }}
+        indicator={<If when={l.remember()}><Icon name="check" size={13} stroke={3} color={theme().accentText} /></If>}>
+        <Text class="text-sm" style={{ color: theme().textSecondary }}>{l.saveLabel()}</Text>
+      </Checkbox>
     </If>
   </View>;
 }

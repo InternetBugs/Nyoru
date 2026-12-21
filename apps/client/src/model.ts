@@ -23,6 +23,7 @@ export type HostSummary = {
   unlocked?: boolean;
   fingerprint?: string;
   keychain?: boolean;
+  saved_login?: boolean;
   jump?: string[];
   group?: string;
   protected?: boolean;
