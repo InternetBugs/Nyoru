@@ -28,6 +28,8 @@ Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主�
 
 `pnpm build:desktop` 默认在 `release` 下生成便携目录、同名 ZIP 和校验文件。已存在的构建保留，后续构建使用数字后缀。默认双击进入 `%LOCALAPPDATA%\Nyoru\personal`，显式 `NYORU_HOME` 优先。开发目录和旧预览目录不会自动合并。关闭桌面不会结束 SSH。见[使用说明](../apps/client/PORTABLE.md)。
 
+个人设备圈用夹具解释器运行 `-I -B tests/integration/circle.py --bin-dir <服务程序目录>`。需要临时凭据库验收时运行同参数的 `tests/integration/keychain.py`。历史双端实验需要 `--features nyoru-worker/mesh-fixture` 单独构建，`pnpm check b10` 使用独立目录。
+
 按需用夹具解释器执行 `-I -B tests/desktop/native_connect.py --bin-dir <便携目录>`。相同参数也适用于 `native_ssh.py`、`native_transfer.py`、`native_peer.py`、`native_admin.py` 和 `native_recovery.py`。这些测试编译当前 NSH 源码，使用指定目录中的后台程序。打包脚本另行运行[双窗口验收](../tests/desktop/native-package.ps1)，直接启动成品 EXE。以上测试均使用临时数据目录和回环端口。
 
 NSH 0.10 会把同一入口的测试步骤写到固定文件。上述 Python 测试通过文件锁依次运行原生窗口，退出时移除本次生成的步骤，避免并行测试相互覆盖。各组 SSH 夹具和后台仍独立运行。

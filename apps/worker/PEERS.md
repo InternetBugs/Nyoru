@@ -1,4 +1,6 @@
-# Worker 手动配对与受限 RPC
+# 历史双端实验与受限 RPC
+
+以下步骤适用于单独启用 `mesh-fixture` 的实验构建。日常版本请使用[个人设备圈](../../docs/network.md)或[命令行配对](../cli/README.md)。
 
 仅限本机 owner。沿用 Worker 的 JSON 请求信封和去重机制。除 `peer_info` 外，每个外层请求都带新的 `request_id`。每端只维护一组配对，固定一个测试主机 ID。Worker 重启后恢复配对身份和对端锚点，监听地址与独占状态重置。
 
