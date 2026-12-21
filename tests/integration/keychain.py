@@ -12,13 +12,14 @@ from uuid import uuid4
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import e2e
+import peers
 sys.path.pop(0)
 
 check = e2e.check
 
 
 async def rpc(send, op, *, deny=None, **args):
-    if op in {"add_host", "unlock", "lock", "forget_host", "shutdown"}:
+    if op in {"add_host", "unlock", "lock", "forget_host", "shutdown", "circle_unlock"}:
         args.setdefault("request_id", str(uuid4()))
     async with asyncio.timeout(e2e.WAIT):
         reply = await send({"op": op, **args})
@@ -96,6 +97,25 @@ async def run_test(options):
                   "Worker restart did not restore the system credential")
             await rpc(run.owner, "forget_host", host_id=hid)
             check(not await rpc(run.owner, "hosts"), "forgotten keychain host remained in the catalog")
+
+            temporary = await rpc(
+                run.owner, "add_host", name="circle-vault", host=e2e.LOOPBACK,
+                port=fixture["port"], username=fixture["username"], fingerprint=fixture["host_fingerprint"],
+                auth={"kind": "key", "pem": fixture["client_private_key"]},
+            )
+            check(not (await rpc(run.owner, "circle_info"))["auto_unlock"], "auto unlock default")
+            try:
+                await rpc(run.owner, "circle_unlock", enabled=True)
+                await peers.restart_worker_only(run)
+                check((await rpc(run.owner, "hosts"))[0]["unlocked"], "per-device automatic unlock failed")
+                stored = b"".join(path.read_bytes() for path in run.home.glob("workspace.sqlite3*"))
+                check(fixture["client_private_key"].encode() not in stored, "plain credential in database")
+            finally:
+                await rpc(run.owner, "circle_unlock", enabled=False)
+            await peers.restart_worker_only(run)
+            check(not (await rpc(run.owner, "hosts"))[0]["unlocked"], "auto unlock persisted after disable")
+            await rpc(run.owner, "forget_host", host_id=temporary["id"])
+            print("PASS  Per-device vault restored after restart, disabling cleared the stored credential")
     print("PASS  Platform keychain entry survives lock and Worker restart, then is removed with the host")
 
 
