@@ -36,7 +36,7 @@ Nyoru 内置连接能力：打开桌面即可输入服务器地址或选择主�
 | 范围 | 状态 |
 |---|---|
 | Windows 桌面（NSH 原生客户端） | 已打包自用，主机库、终端、交接与审批 UI 可用 |
-| Linux 后台与公网中继 | 已部署（x86_64 无界面后台 + relay），systemd 单元见 [deploy/linux](deploy/linux/README.md) |
+| Linux 后台与公网中继 | 已部署 [ARM64 Docker 无头节点](deploy/docker/README.md)与 [x86_64 systemd 后台](deploy/linux/README.md)，公网验证了双向 RPC、HTTPS 和 MCP 到 SSH 的交接 |
 | 配对、跨机主机同步、指定凭据同步 | 有实测记录，含单边重启后的 RPC 序号延续 |
 | 技术原型验收 A01、B01–B10 | 隔离环境通过，证据见 [验收单](docs/acceptance.md) |
 | 真实 Muse / Codex 宿主接入（A02） | **阻塞**：本地等价检查已通过，真实平台接入待验证，见 [Agent 接口](docs/agent-api.md) |

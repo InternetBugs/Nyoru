@@ -8,6 +8,10 @@ CLI、stdio MCP 与 Agent RPC 的参数来自[同一份操作表](../crates/agen
 
 HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/README.md)。接口描述覆盖 Agent 子集，业务结果由 Worker 按实例权限裁决。HTTP 200 也需要检查 `ok`。写入后失去确认时用原身份查询 `{"op":"operation","id":"原请求编号"}`，禁止自动重发。
 
+### 无头服务器入口
+
+使用 [Docker 部署和配对说明](../deploy/docker/README.md) 开启 `nyorud --agent-only --web 127.0.0.1:39462 --trusted-origin https://ssh.example.org`。同机反代保留 Host 和 Origin。入口公开单文件 `/openapi.json`，提供 `/mcp` 无状态 JSON 请求响应和 16 个 SSH 相关工具。每个请求都以独立的 Bearer 实例身份核验。管理操作、浏览器身份和文件传输工具均被排除。通用 `POST /v1/rpc` 在此模式也使用相同的工具清单和参数校验。
+
 ### A02 只读自检
 
 1. 在隔离环境建立一条无敏感内容的 SSH 测试会话。分别授权两个实例并向它们共享该会话，记录测试会话 ID。使用专门的 Agent 身份。
