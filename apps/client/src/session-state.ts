@@ -1,7 +1,7 @@
 import { Nyoru } from "nyoru-native";
 import { Storage, batch, computed, signal } from "nsh";
 import { call, client, currentRoute, describeError, localCall, peerRpc, setRoute, RpcError, type Rpc } from "./client";
-import { hostReady, type HostSummary, type Identity, type SessionSummary, type Workspace } from "./model";
+import type { HostSummary, Identity, SessionSummary, Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
 import { loadSettings, refreshPreferences, setPreference } from "./settings";
@@ -159,16 +159,46 @@ export function dismiss() {
   if (!canQuery()) clearError();
 }
 
+type HostEndpoint = { host: string; port: number; jump: string[] };
+
+function sameEndpoint(profile: HostSummary, target: HostEndpoint) {
+  const jump = profile.jump ?? [];
+  return profile.host?.toLowerCase() === target.host.toLowerCase() && (profile.port ?? 22) === target.port &&
+    jump.length === target.jump.length && jump.every((id, i) => id === target.jump[i]);
+}
+
+export async function probeFingerprint(target: HostEndpoint) {
+  const { fingerprint } = await call<{ fingerprint: string }>("probe", target);
+  if (!fingerprint) throw new Error("无法获取主机指纹。");
+
+  function check(records: string[], source: string) {
+    if (!Array.isArray(records)) throw new Error("无法读取已保存的服务器指纹。");
+    if (!records.length || records.includes(fingerprint)) return;
+    const address = target.host.includes(":") ? "[" + target.host + "]" : target.host;
+    throw new RpcError("FINGERPRINT_CHANGED", address + ":" + target.port + " 的指纹与" + source + "不一致，已停止登录。");
+  }
+  // 同一地址和跳板链上的不同登录账号共用服务器身份。
+  const saved = workspace().hosts.filter(h => h.fingerprint && sameEndpoint(h, target));
+  check(saved.map(h => h.fingerprint!), " Nyoru 保存的记录");
+  if (!peer() && identity()?.local && !identity()?.demo) {
+    const { fingerprints } = await call<{ fingerprints: string[] }>("system_known_hosts", {
+      host: target.host, port: target.port,
+    });
+    check(fingerprints, "本机 known_hosts 记录");
+  }
+  return fingerprint;
+}
+
 export function connectSsh(raw = "") {
   if (busy() || peer() || !online() || modal() || identity()?.demo) return;
   const target = parseTarget(raw);
   if (raw.trim() && !target) {
-    report(new Error("请填写主机地址或 用户名@主机:端口。IPv6 地址请加方括号，密码请在核对指纹后填写。"));
+    report(new Error("请填写主机地址或 用户名@主机:端口。IPv6 地址请加方括号，密码请在登录时填写。"));
     return;
   }
   if (target?.username) {
-    const matches = workspace().hosts.filter(h => h.username === target.username && h.host?.toLowerCase() === target.host.toLowerCase()
-      && (h.port ?? 22) === target.port && !h.jump?.length);
+    const endpoint = { ...target, jump: [] };
+    const matches = workspace().hosts.filter(h => h.username === target.username && sameEndpoint(h, endpoint));
     if (matches.length === 1) { openHost(matches[0]); return; }
   }
   initialTarget.set(target);
@@ -215,7 +245,11 @@ export async function run(work: () => Promise<void>) {
   busy.set(true);
   if (!canQuery()) clearError();
   try { await work(); return true; }
-  catch (cause) { report(cause); return false; }
+  catch (cause) {
+    report(cause);
+    if (cause instanceof RpcError && cause.code === "FINGERPRINT_CHANGED") modal.set("fingerprint-changed");
+    return false;
+  }
   finally { busy.set(false); }
 }
 
@@ -259,7 +293,7 @@ export async function switchDevice(remote?: Rpc, device?: string, name = "", req
   if (remote && (!device || me.device !== device || !me.id.startsWith("circle@") || !me.owner || me.local)) throw new Error("无法确认执行设备身份。");
   const hosts = await rpc<HostSummary[]>("hosts");
   if (requiredHost && !hosts.find(host => host.id === requiredHost)?.unlocked) {
-    throw new Error("请先在执行设备上完成主机同步，核对指纹并解锁。");
+    throw new Error("请先在执行设备上同步主机并完成首次登录。");
   }
   const sessions = await rpc<SessionSummary[]>("sessions");
   revision++;
@@ -303,6 +337,13 @@ export async function openTerminal(op: "open" | "branch" | "quick_open" | "auth_
   }
   let res: SessionSummary | ({ auth_pending: true } & AuthChallenge);
   try {
+    if (op === "open" && host?.fingerprint === "") {
+      if (!host.host) throw new Error("主机资料已变更，请重新选择主机。");
+      const target = { host: host.host, port: host.port ?? 22, jump: host.jump ?? [] };
+      const fingerprint = await probeFingerprint(target);
+      await call("edit_host", { host_id: host.id, fingerprint, probed_target: target });
+      await refresh(true);
+    }
     res = await call(op, {
       ...args,
       ...(op === "auth_respond" ? {} : { cols: 100, rows: 30 }),
@@ -364,7 +405,7 @@ export async function useExecutor(host: HostSummary, id: string, remember: boole
   }
   if (target) {
     await switchDevice(peerRpc(id), id, target.name, host.id);
-  } else if (!hostReady(host)) {
+  } else if (!host.unlocked || host.username === "") {
     panelHost.set(host.id);
     modal.set("unlock");
     return;
@@ -386,7 +427,7 @@ export function openHost(host: HostSummary, force = false) {
     void run(() => useExecutor(host, preferred, false));
     return;
   }
-  if (!hostReady(host)) {
+  if (!host.unlocked || host.username === "") {
     if (peer()) report(new Error("请先在执行设备上解锁凭据。"));
     else showPanel("unlock", host.id);
     return;

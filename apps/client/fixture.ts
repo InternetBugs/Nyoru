@@ -30,6 +30,7 @@ export async function fixture(sessions: Frame[] = [], respond?: (op: string, r: 
         switch (r.op) {
           case "whoami": data = { id: "owner", owner: true, local: true, role: "owner", version: "test" }; break;
           case "hosts": data = []; break;
+          case "system_known_hosts": data = { fingerprints: [] }; break;
           case "sessions": data = sessions; break;
           case "open": {
             const item = sample("term" + (sessions.length + 1));

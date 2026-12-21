@@ -1,12 +1,12 @@
 import { Buffer } from "buffer";
-import { Picker, Text, View, signal } from "nsh";
+import { Picker, Text, View, effect, signal } from "nsh";
 import { call } from "./client";
 import { LoginFields, loginFields } from "./login";
 import { FormatButtons } from "./host-exchange";
 import { encodeHosts, fileFormat, profile, type HostFormat } from "./host-formats";
 import { hostReady, hostTarget, sessionLabel, type HostSummary } from "./model";
-import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, pendingChallenge, refresh, run, selectSession, showPanel, workspace } from "./session-state";
-import { Action, Copy, Field, Icon, Note, Panel, Title } from "./ui";
+import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, pendingChallenge, probeFingerprint, refresh, run, selectSession, showPanel, workspace } from "./session-state";
+import { Action, Field, Icon, Note, Panel, Title } from "./ui";
 import { theme } from "./theme";
 
 export function currentHost() { return workspace().hosts.find(h => h.id === panelHost()); }
@@ -76,8 +76,6 @@ export function Connect() {
   const group = signal("");
   const route = signal([...(host?.jump ?? [])].reverse());
   const fp = signal(host?.fingerprint ?? "");
-  const knownFps = signal<string[]>([]);
-  const verified = signal(!!host?.fingerprint);
   const login = loginFields(host);
   const stored = !!host?.keychain || !!host?.protected;
   const connect = signal(!adding);
@@ -87,30 +85,16 @@ export function Connect() {
     if (!validTarget()) throw new Error("请填写主机地址和有效端口。");
     return { host: address().trim(), port: Number(port()), jump: [...route()].reverse() };
   }
-  const probe = () => run(async () => {
-    const t = target();
-    const result = await call<{ fingerprint: string }>("probe", t);
-    if (!result.fingerprint) throw new Error("无法获取主机指纹。");
-    fp.set(result.fingerprint);
-    if (!peer() && identity()?.local && !identity()?.demo) {
-      try {
-        const known = await call<{ fingerprints: string[] }>("system_known_hosts", { host: t.host, port: t.port });
-        knownFps.set(known.fingerprints ?? []);
-      } catch { knownFps.set([]); }
-    }
+  const probe = () => run(async () => { fp.set(await probeFingerprint(target())); });
+  // 从执行设备选择页进入时，等上一个操作结束后再发起一次探测。
+  let probeOnOpen = !adding && !!targetHint && !fp();
+  effect(() => {
+    if (!probeOnOpen || busy()) return;
+    probeOnOpen = false;
+    queueMicrotask(probe);
   });
-  if (!adding && targetHint && !fp()) void probe();
-  const canSave = () => (adding ? validTarget() : verified()) && !!username().trim() && !busy() &&
+  const canSave = () => (adding ? validTarget() : !!fp()) && !!username().trim() && !busy() &&
     (stored ? (!host?.protected || !!login.vault()) : login.ready(ephemeral()));
-  const confirm = () => {
-    if (!fp() || busy()) return;
-    if (host?.unlocked && host.username) {
-      return saveProfile(() => call<HostSummary>("edit_host", {
-        host_id: host.id, fingerprint: fp(), probed_target: target(),
-      }), true);
-    }
-    verified.set(true);
-  };
   const save = () => {
     if (!canSave()) return;
     if (ephemeral()) {
@@ -132,11 +116,8 @@ export function Connect() {
       });
     }, connect());
   };
-  const title = () => {
-    if (host) return (verified() ? "解锁 · " : "核对主机指纹 · ") + host.name;
-    return adding ? "添加主机" : "新建 SSH 连接";
-  };
-  return <Panel title={title()} wide={adding}
+  const title = host ? "解锁 · " + host.name : adding ? "添加主机" : "新建 SSH 连接";
+  return <Panel title={title} wide={adding}
     footer={adding ? <View class="flex-row items-center gap-2">
       <Action label="立即连接" selected={connect()} onPress={() => connect.set(!connect())} disabled={busy()} />
       <View class="flex-1"><Action label="保存主机" accent onPress={save} disabled={!canSave()} /></View>
@@ -150,23 +131,12 @@ export function Connect() {
     </If>
     <If when={!!host}><Note text={hostTarget(host!)} /></If>
     <If when={!adding && !fp()}>
-      <Action accent label={busy() ? "正在读取指纹…" : "读取指纹"} onPress={probe} disabled={busy() || !validTarget()} />
+      <Action accent label={busy() ? "正在连接…" : host ? "重试" : "下一步"} onPress={probe} disabled={busy() || !validTarget()} />
     </If>
-    <If when={!!fp()}>
-      <If when={!verified()}><Note text="请通过可信渠道独立核对服务器指纹。" /></If>
-      <View selectable><Text class="text-sm" style={{ color: theme().mint }}>{fp()}</Text></View>
-      <If when={knownFps().includes(fp())}>
-        <Note text="与本机 ~/.ssh/known_hosts 记录一致（只读比对）。" />
-      </If>
-      <If when={knownFps().length > 0 && !knownFps().includes(fp())}>
-        <Note warning text="与本机 ~/.ssh/known_hosts 记录不一致，请谨慎核对！" />
-      </If>
-      <View class="flex-row gap-2"><Copy value={fp()} label="复制指纹" />
-        <If when={!host}><Action label="更改地址" small disabled={busy()} onPress={() => { login.clear(); fp.set(""); knownFps.set([]); verified.set(false); }} /></If>
-      </View>
-      <If when={!verified()}><Action accent label="我已核对指纹" disabled={busy()} onPress={confirm} /></If>
+    <If when={!host && !!fp()}>
+      <Action label="更改地址" small disabled={busy()} onPress={() => { login.clear(); fp.set(""); }} />
     </If>
-    <If when={adding || verified()}>
+    <If when={adding || !!fp()}>
       <If when={!host}>
         <If when={!ephemeral()}>
           <Title text="常规信息" />
@@ -188,7 +158,7 @@ export function Connect() {
         <Title text="跳板主机" />
         <Route value={route()} set={route.set} />
       </If>
-      <If when={ephemeral()}><Note text="临时连接只打开终端，主机资料和指纹仅用于本次登录。" /></If>
+      <If when={ephemeral()}><Note text="主机资料和凭据仅用于本次登录。" /></If>
       <If when={!adding}>
         <View class="flex-row flex-wrap items-center justify-end gap-2">
           <If when={!host && !route().length}>
@@ -303,7 +273,6 @@ export function ManageHost(p: { host: HostSummary }) {
     <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
       <Title text="SSH 登录" />
       <Field label="登录用户" value={user()} set={user.set} max={128} />
-      <If when={!p.host.fingerprint}><Note text="首次连接时核对主机指纹。" /></If>
       <View class="flex-row items-center gap-2">
         <View class="min-w-0 flex-1"><Note text={credential()} /></View>
         <Action small icon="key" label={replacing() ? "保留原凭据" : "更换凭据"} disabled={busy()}
@@ -419,7 +388,7 @@ export function ImportHosts() {
           <Action small quiet label={selected().length === available().length ? "取消全选" : "全选"} disabled={busy() || !available().length}
             onPress={() => selected.set(selected().length === available().length ? [] : available())} />
         </View>
-        <If when={!demo}><Note text="仅导入连接资料。首次连接时请核对主机指纹并登录。" /></If>
+        <If when={!demo}><Note text="仅导入连接资料。首次连接时请填写登录凭据。" /></If>
       </If>
       <Each of={entries()}>{h => <View class="gap-1">
         <Action small label={h().label + " (" + (h().user ? h().user + "@" : "") + h().hostname + ":" + h().port + ")" + (h().exists ? "  已存在" : "")}

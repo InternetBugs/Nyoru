@@ -161,9 +161,8 @@ test("completes an imported profile without a user and pins the server before li
     if (op === "edit_host") return { ok: true, data: host };
   });
   await app.press("id:host-dev");
-  await app.waitFor("text:我已核对指纹");
-  expect(app.count("text:密钥库")).toBe(0);
-  await app.press("我已核对指纹");
+  await app.waitFor("text:密钥库");
+  expect(app.texts().join("")).not.toContain("指纹");
   await app.type("登录用户", "dev");
   await app.press("密钥库");
   await app.press("id:key-key-1");

@@ -110,7 +110,7 @@ export function Tunnels() {
       <Field label="本地 SOCKS5 端口，留空随机" value={listen()} set={listen.set} max={5} />
     </If>
     <If when={!hostReady(currentHost())}>
-      <Note warning text={currentHost()?.fingerprint === "" ? "请先连接主机并核对指纹。" : "请先解锁主机凭据。"} />
+      <Note warning text={currentHost()?.fingerprint === "" ? "请先连接一次主机。" : "请先解锁主机凭据。"} />
     </If>
     <Action accent label={mode() === "reverse" ? "添加反向转发" : mode() === "socks5" ? "添加 SOCKS5 转发" : "添加本地转发"} disabled={busy() || !hostReady(currentHost()) || !valid()} onPress={add} />
   </Panel>;

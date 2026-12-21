@@ -1222,6 +1222,13 @@ export function WorkspaceShell() {
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock" || modal() === "retry-quick"}><Connect /></If>
+    <If when={modal() === "fingerprint-changed"}>
+      <Panel title="警告 · 主机指纹已变化">
+        <If when={connection()}>{attempt => <Note text={hostTarget(attempt().host)} />}</If>
+        <Note text="可能有人在冒充服务器。请通过可信渠道核实主机指纹后再连接。" />
+        <Action label="知道了" onPress={dismiss} />
+      </Panel>
+    </If>
     <If when={modal() === "host-sessions"}><HostSessions /></If>
     <If when={modal() === "executor" && currentHost()}><Executor /></If>
     <If when={modal() === "import" && canExchangeHosts()}><ImportHosts /></If>

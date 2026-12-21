@@ -66,10 +66,10 @@ test("uses the SSH home to probe before asking for authentication", async () => 
   for (const name of ["PowerShell", "WSL", "默认 Shell"]) expect(app.count("text:" + name)).toBe(0);
   await app.type("id:quick-ssh", "dev@example.test:2022");
   await app.keyboard.press("enter");
-  await app.waitFor("text:我已核对指纹");
+  await app.waitFor("text:登录密码");
   expect(requests.find(r => r.op === "probe")).toMatchObject({ host: "example.test", port: 2022 });
   expect(requests.some(r => r.op === "open" || r.op === "add_host")).toBe(false);
-  await app.press("我已核对指纹");
+  expect(app.texts().join("")).not.toContain("指纹");
   await app.type("登录密码", "fixture-only");
   await app.press("保存主机");
   expect(requests.find(r => r.op === "add_host")).toMatchObject({ username: "dev", host: "example.test", port: 2022 });

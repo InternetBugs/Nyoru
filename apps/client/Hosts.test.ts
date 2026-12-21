@@ -4,17 +4,17 @@ import { fixture } from "./fixture";
 const host = { id: "example", name: "开发机", host: "example.test", username: "tester", port: 22, unlocked: false };
 const fingerprint = "SHA256:" + "a".repeat(43);
 
-test("requires fingerprint confirmation before entering credentials in a new SSH connection", async () => {
+test("pins a first-use key without a confirmation step in a new SSH connection", async () => {
   const { app, requests } = await fixture([], op => {
     if (op === "probe") return { ok: true, data: { fingerprint } };
     if (op === "add_host") return { ok: true, data: { ...host, unlocked: true } };
   });
   await app.press("id:new-ssh");
   await app.type("主机地址", "example.test");
-  await app.press("读取指纹");
-  expect(app.count("text:保存主机")).toBe(0);
+  await app.press("下一步");
+  await app.waitFor("text:登录密码");
+  expect(app.texts().join("")).not.toContain("指纹");
   expect(requests.find(r => r.op === "probe")).toMatchObject({ host: host.host, port: 22 });
-  await app.press("我已核对指纹");
   await app.type("登录用户", "tester");
   await app.type("登录密码", "synthetic-only");
   await app.press("保存主机");
@@ -23,17 +23,46 @@ test("requires fingerprint confirmation before entering credentials in a new SSH
   expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
 });
 
-test("an imported host still requires fingerprint pinning", async () => {
+test("stops before asking for credentials when an imported host conflicts with known_hosts", async () => {
   const { app, requests } = await fixture([], op => {
     if (op === "hosts") return { ok: true, data: [host] };
     if (op === "probe") return { ok: true, data: { fingerprint } };
+    if (op === "system_known_hosts") return { ok: true, data: { fingerprints: ["SHA256:" + "b".repeat(43)] } };
   });
   await app.press("id:host-example");
-  await app.waitFor("text:我已核对指纹");
-  expect(requests.some(r => r.op === "open" || r.op === "unlock")).toBe(false);
+  await app.waitFor("text:警告 · 主机指纹已变化");
+  expect(app.texts().join("")).toContain("known_hosts");
+  expect(app.count("text:登录密码")).toBe(0);
+  await app.press("知道了");
+  expect(requests.some(r => ["edit_host", "unlock", "open"].includes(r.op))).toBe(false);
 });
 
-test("saves the full host form offline and reuses the login only after confirmation", async () => {
+test("checks the saved server key even when quick connecting as another user", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ ...host, fingerprint }] };
+    if (op === "probe") return { ok: true, data: { fingerprint: "SHA256:" + "b".repeat(43) } };
+  });
+  await app.type("id:quick-ssh", "other@EXAMPLE.test");
+  await app.press("连接");
+  await app.waitFor("text:警告 · 主机指纹已变化");
+  expect(app.texts().join("")).toContain("Nyoru 保存的记录");
+  expect(requests.some(r => ["add_host", "quick_open", "unlock", "open"].includes(r.op))).toBe(false);
+});
+
+test("warns on a changed pinned key without overwriting it or retrying login", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ ...host, fingerprint, unlocked: true }] };
+    if (op === "open") return { ok: false, code: "FINGERPRINT_CHANGED", message: "主机指纹不一致，已停止登录。" };
+  });
+  await app.press("id:host-example");
+  await app.waitFor("text:警告 · 主机指纹已变化");
+  expect(app.count("text:重新连接")).toBe(0);
+  await app.press("知道了");
+  expect(requests.filter(r => r.op === "open").length).toBe(1);
+  expect(requests.some(r => ["probe", "edit_host", "unlock"].includes(r.op))).toBe(false);
+});
+
+test("saves offline, then silently pins a matching known_hosts key and opens through the selected jump", async () => {
   const jump = { ...host, id: "gateway", name: "Gateway", fingerprint, unlocked: true };
   const saved = { ...host, fingerprint: "", unlocked: true, jump: [jump.id] };
   let added = false;
@@ -44,7 +73,7 @@ test("saves the full host form offline and reuses the login only after confirmat
       return { ok: true, data: saved };
     }
     if (op === "probe") return { ok: true, data: { fingerprint } };
-    if (op === "system_known_hosts") return { ok: true, data: { fingerprints: [fingerprint] } };
+    if (op === "system_known_hosts") return { ok: true, data: { fingerprints: ["SHA256:" + "b".repeat(43), fingerprint] } };
     if (op === "edit_host") {
       saved.fingerprint = String(args.fingerprint);
       return { ok: true, data: saved };
@@ -71,20 +100,16 @@ test("saves the full host form offline and reuses the login only after confirmat
   expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
 
   await app.press("id:host-example");
-  await app.waitFor("text:我已核对指纹");
-  expect(requests.find(r => r.op === "probe")).toMatchObject(target);
-  expect(app.texts().join("")).toContain("记录一致");
-  expect(app.count("text:登录密码")).toBe(0);
-  expect(requests.some(r => ["edit_host", "unlock", "open"].includes(r.op))).toBe(false);
-  await app.press("我已核对指纹");
   await app.waitFor("id:tty-term1");
+  expect(requests.find(r => r.op === "probe")).toMatchObject(target);
+  expect(requests.find(r => r.op === "system_known_hosts")).toMatchObject({ host: host.host, port: 22 });
   const pin = requests.find(r => r.op === "edit_host");
   expect(pin).toMatchObject({ host_id: host.id, fingerprint, probed_target: target });
   expect(pin?.auth).toBe(undefined);
   expect(requests.filter(r => r.op === "open").map(r => r.host_id)).toEqual([host.id]);
 });
 
-test("connecting on save allows retry and cancellation without saving twice or trusting a key", async () => {
+test("only retries a failed probe on request and never saves a conflicting key", async () => {
   const saved = { ...host, fingerprint: "", unlocked: true };
   let added = false;
   let attempts = 0;
@@ -96,6 +121,7 @@ test("connecting on save allows retry and cancellation without saving twice or t
     }
     if (op === "probe" && ++attempts === 1) return { ok: false, code: "SSH_TIMEOUT", message: "读取超时" };
     if (op === "probe") return { ok: true, data: { fingerprint } };
+    if (op === "system_known_hosts") return { ok: true, data: { fingerprints: ["SHA256:" + "b".repeat(43)] } };
   });
   await app.press("id:add-host");
   await app.type("主机地址", host.host);
@@ -104,25 +130,26 @@ test("connecting on save allows retry and cancellation without saving twice or t
   await app.press("立即连接");
   await app.press("保存主机");
   await app.waitFor("text:读取超时");
-  await app.press("读取指纹");
-  await app.waitFor("text:我已核对指纹");
+  expect(attempts).toBe(1);
+  await app.press("重新连接");
+  await app.waitFor("text:警告 · 主机指纹已变化");
   await app.keyboard.press("escape");
   await app.waitFor("id:host-example");
   expect(requests.filter(r => ["add_host", "probe", "edit_host", "unlock", "open"].includes(r.op))
     .map(r => r.op)).toEqual(["add_host", "probe", "probe"]);
 });
 
-test("unlocks a protected host after confirming its first fingerprint", async () => {
+test("unlocks and pins a protected host using only the vault passphrase", async () => {
   const saved = { ...host, protected: true, fingerprint: "" };
   const { app, requests } = await fixture([], op => {
     if (op === "hosts") return { ok: true, data: [saved] };
     if (op === "probe") return { ok: true, data: { fingerprint } };
-    if (op === "unlock") return { ok: true, data: { ...saved, fingerprint, unlocked: true } };
+    if (op === "unlock") return { ok: true, data: Object.assign(saved, { fingerprint, unlocked: true }) };
   });
   await app.press("id:manage-example");
   await app.press("id:host-connect");
-  await app.waitFor("text:我已核对指纹");
-  await app.press("我已核对指纹");
+  await app.waitFor("text:凭据保管口令");
+  expect(app.texts().join("")).not.toContain("指纹");
   await app.type("凭据保管口令", "fixture-only");
   await app.press("解锁");
   await app.waitFor("id:tty-term1");
