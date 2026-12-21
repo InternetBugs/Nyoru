@@ -63,13 +63,19 @@ pub(super) fn configure(w: &mut Workspace, enabled: bool) -> Result<Value> {
         for (id, auth) in &w.catalog.keys {
             seal(&tx, &wrapping, id, auth)?;
         }
-        tx.execute("INSERT OR REPLACE INTO circle VALUES(1,?1)", [serde_json::to_string(&next)?])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO circle VALUES(1,?1)",
+            [serde_json::to_string(&next)?],
+        )?;
         tx.commit()?;
         c.settings = next;
     } else {
         let tx = c.db.unchecked_transaction()?;
         tx.execute("DELETE FROM circle_vault", [])?;
-        tx.execute("INSERT OR REPLACE INTO circle VALUES(1,?1)", [serde_json::to_string(&next)?])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO circle VALUES(1,?1)",
+            [serde_json::to_string(&next)?],
+        )?;
         tx.commit()?;
         c.settings = next;
         nyoru_vault::platform_remove(&account(c))?;

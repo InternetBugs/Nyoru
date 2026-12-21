@@ -209,10 +209,20 @@ impl Circle {
     }
 
     fn save(&mut self, next: Settings) -> Result<()> {
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        if !self.settings.roster.id.is_empty() && next.roster.id != self.settings.roster.id {
+            // Retained data becomes local. Never advertise another circle's grants,
+            // dormant forwards, deletion history or prior device clocks to a new group.
+            tx.execute_batch(
+                "DELETE FROM circle_grants; DELETE FROM circle_forwards;
+                DELETE FROM circle_versions; DELETE FROM circle_bin;",
+            )?;
+        }
+        tx.execute(
             "INSERT OR REPLACE INTO circle VALUES(1,?1)",
             [serde_json::to_string(&next)?],
         )?;
+        tx.commit()?;
         if self.settings.roster.head() != next.roster.head() {
             self.approvals.clear();
             self.invitation = None;
@@ -398,7 +408,10 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         "circle_leave" => network::leave(state).await,
         "circle_rpc" => network::request(state, req).await,
         "circle_rules" => sync::rules(&state.lock().await.circle),
-        "circle_bin" => sync::bin(&state.lock().await.circle.db),
+        "circle_bin" => {
+            let w = state.lock().await;
+            sync::bin(&w)
+        }
         "circle_preferences_get" => sync::preferences(&state.lock().await.circle.db, &Value::Null),
         "circle_restore" => sync::restore(&mut *state.lock().await, req),
         "circle_preferences" => sync::preferences(&state.lock().await.circle.db, req),

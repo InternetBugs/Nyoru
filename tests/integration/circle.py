@@ -63,6 +63,9 @@ async def exercise(a, b, c):
     host = await call(a, "add_host", **address, username=fixture["username"], name="isolated",
                       fingerprint=fixture["host_fingerprint"], auth={"kind": "key", "pem": fixture["client_private_key"]})
     target = host["id"]
+    duplicate = await call(b, "add_host", **address, username=fixture["username"], name="isolated",
+                           fingerprint=fixture["host_fingerprint"], auth={"kind": "key", "pem": fixture["client_private_key"]})
+    check(duplicate["id"] == target, "same verified login has different IDs")
     snippet = await call(b, "snippet_save", name="circle-test", body="pwd")
     cancelled = await call(a, "circle_invite")
     await call(b, "circle_join", link=cancelled["link"])
@@ -85,6 +88,7 @@ async def exercise(a, b, c):
     summary = await call(b, "device_status")
     check("pending" not in summary and all("addresses" not in d for d in summary["devices"]), "web status")
     print("PASS  one link, bilateral verification, roles and two-way replication", flush=True)
+    check(len(await call(b, "hosts")) == 1 and not await call(b, "circle_bin"), "duplicate login after sync")
     await call(b, "circle_settings", mode="paused")
     await call(b, "lock", host_id=target)
     await call(a, "snippet_save", id=snippet["id"], name="circle-test", body="pwd -L")
@@ -181,7 +185,10 @@ async def exercise(a, b, c):
     await until(a, "circle_info", lambda s: len(s["devices"]) == 1, "confirmed departure")
     check(any(h["id"] == target for h in await call(b, "hosts")), "leaving erased local data")
     check(not (await call(a, "circle_leave"))["joined"], "sole member could not leave")
-    print("PASS  confirmed departure, retained data and closure by final device", flush=True)
+    await pair(c, b, b, 2)
+    await until(c, "hosts", lambda hs: any(h["id"] == target for h in hs), "new circle")
+    check(not (await call(b, "circle_rules"))["agents"], "previous circle grants were retained")
+    print("PASS  confirmed departure, retained data and new circle membership", flush=True)
 
 
 async def main():

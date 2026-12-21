@@ -104,6 +104,10 @@ pub(super) async fn save_login(
     let mut w = state.lock().await;
     let db = &w.catalog.store;
     recheck(db, reauth, req)?;
+    if previous.is_none() && matches!(cred, Credentials::Key { .. } | Credentials::Password { .. })
+    {
+        db.assign_login_id(&mut host)?;
+    }
     validate_jump(db, &host.id, &host.jump)?;
     if let Some((old, old_key)) = &previous {
         ensure!(

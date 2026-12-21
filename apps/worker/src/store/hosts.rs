@@ -153,6 +153,26 @@ impl Store {
         self.conn.execute("DELETE FROM peer_pairing WHERE id=1", [])?;
         Ok(())
     }
+    /// Independent imports of the same verified login can share a stable record.
+    /// An explicit second local entry or a re-add after deletion gets a fresh ID.
+    pub fn assign_login_id(&self, host: &mut Host) -> Result<()> {
+        if host.keychain || host.fingerprint.is_empty() {
+            return Ok(());
+        }
+        let identity = serde_json::to_vec(&(
+            host.host.to_ascii_lowercase(), host.port, &host.username,
+            &host.fingerprint, &host.name, &host.jump,
+        ))?;
+        let id = format!("{:x}", Sha256::digest(identity))[..32].to_owned();
+        let seen: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE id=?1 UNION ALL SELECT 1 FROM forgotten WHERE id=?1)",
+            [&id], |r|r.get(0))?;
+        if !seen {
+            host.id = id;
+        }
+        Ok(())
+    }
+
     pub fn insert(&self, host: &Host, sealed: Option<Vec<u8>>) -> Result<()> {
         // A subsequent snapshot, even a newer one, cannot restore a deleted identity.
         let forgotten: bool = self.conn.query_row(

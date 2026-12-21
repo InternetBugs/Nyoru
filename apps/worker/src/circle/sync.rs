@@ -415,6 +415,7 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
     let mut known = capture(w)?;
     let mut changed_hosts = vec![];
     let mut reset_keys = vec![];
+    let mut incoming_versions = BTreeMap::new();
     let tx = w.circle.db.unchecked_transaction()?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
     for (item, mut record) in updates {
@@ -426,6 +427,12 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                     .all(|v| *v > 0 && *v < i64::MAX as u64),
             "INVALID_ARGUMENT"
         );
+        if let Some(id) = item.strip_prefix("host/") {
+            incoming_versions.insert(
+                id.to_owned(),
+                (record.version.clone(), record.value["credential"].clone()),
+            );
+        }
         let prior = known.get(&item);
         if prior.is_some_and(|old| dominates(&old.version, &record.version)) {
             continue;
@@ -442,8 +449,22 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
         if let Some(old) = prior {
             if !dominates(&record.version, &old.version) {
                 if old.value != record.value {
-                    archive(&tx, &item, &record.value, "conflict")?;
-                    archive(&tx, &item, &old.value, "conflict")?;
+                    // A matching login may have independently generated version tokens.
+                    // Compare credentials in memory only and never persist the comparison.
+                    let identical_login = item.strip_prefix("host/").is_some_and(|id| {
+                        old.value["profile"] == record.value["profile"]
+                            && old.value["key"] == record.value["key"]
+                            && old.value["sealed"].is_null()
+                            && record.value["sealed"].is_null()
+                            && w.catalog.keys.get(id).is_some_and(|cred| {
+                                credential_digest(cred, &record.version)
+                                    .is_ok_and(|digest| body["credentials"][id]["digest"] == digest)
+                            })
+                    });
+                    if !identical_login && !item.starts_with("preference/recent.") {
+                        archive(&tx, &item, &record.value, "conflict")?;
+                        archive(&tx, &item, &old.value, "conflict")?;
+                    }
                     let keep_old = if item.starts_with("preference/recent.") {
                         old.value.as_u64() > record.value.as_u64()
                     } else {
@@ -544,7 +565,18 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
             let Some(host) = known.get(&format!("host/{id}")) else {
                 continue;
             };
-            if host.value.is_null() || entry["version"] != json!(host.version) {
+            let version = if entry["version"] == json!(host.version) {
+                &host.version
+            } else if let Some((clock, credential)) = incoming_versions.get(id)
+                && entry["version"] == json!(clock)
+                && *credential == host.value["credential"]
+                && !credential.is_null()
+            {
+                clock
+            } else {
+                continue;
+            };
+            if host.value.is_null() {
                 continue;
             }
             let auth = catalog::credential(entry)?;
@@ -552,7 +584,7 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                 matches!(auth, Credentials::Key { .. } | Credentials::Password { .. }),
                 "FORBIDDEN"
             );
-            let digest = credential_digest(&auth, &host.version)?;
+            let digest = credential_digest(&auth, version)?;
             ensure!(entry["digest"] == digest, "INVALID_ARGUMENT");
             let private_source: bool = w.circle.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM circle_auth WHERE id=?1 AND portable=0)",
@@ -623,7 +655,9 @@ pub(super) fn rules(circle: &Circle) -> Result<Value> {
     Ok(result)
 }
 
-pub(super) fn bin(db: &Connection) -> Result<Value> {
+pub(super) fn bin(w: &Workspace) -> Result<Value> {
+    capture(w)?;
+    let db = &w.circle.db;
     let mut q=db.prepare("SELECT item,digest,reason,created,
         COALESCE(json_extract(value,'$.profile.name'),json_extract(value,'$.name'),json_extract(value,'$.label'),item),
         substr(COALESCE(json_extract(value,'$.profile.fingerprint'), json_extract(value,'$.body'), json_extract(value,'$.fingerprint'), ''),1,180)
