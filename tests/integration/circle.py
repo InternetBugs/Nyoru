@@ -35,8 +35,9 @@ async def until(node, op, predicate, message, **kwargs):
         raise Failure(f"timed out waiting for {message}") from None
 
 
-async def pair(issuer, client, admin, count):
-    process = await issuer.spawn("nyoru", "pair", stdout=PIPE)
+async def pair(issuer, client, admin, count, *, address=None):
+    options = ["--address", address] if address else []
+    process = await issuer.spawn("nyoru", "pair", *options, stdout=PIPE)
     raw, _ = await process.communicate()
     check(process.returncode == 0 and raw.startswith(b"nyoru://pair/"), "CLI invite failed")
     link = raw.decode().strip()
@@ -185,7 +186,10 @@ async def exercise(a, b, c):
     await until(a, "circle_info", lambda s: len(s["devices"]) == 1, "confirmed departure")
     check(any(h["id"] == target for h in await call(b, "hosts")), "leaving erased local data")
     check(not (await call(a, "circle_leave"))["joined"], "sole member could not leave")
-    await pair(c, b, b, 2)
+    temporary = (await call(c, "circle_settings", automatic=False))["candidates"][0]
+    await pair(c, b, b, 2, address=temporary)
+    member = next(d for d in (await call(b, "circle_info"))["devices"] if d["id"] == cid)
+    check(not member["addresses"], "one-time invite address leaked into the membership list")
     await until(c, "hosts", lambda hs: any(h["id"] == target for h in hs), "new circle")
     check(not (await call(b, "circle_rules"))["agents"], "previous circle grants were retained")
     print("PASS  confirmed departure, retained data and new circle membership", flush=True)

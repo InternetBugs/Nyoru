@@ -305,6 +305,13 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         let mut next = state.lock().await.circle.settings.clone();
         let mut log = next.roster.clone();
         if founder {
+            // The invitation may advertise a temporary route. Only the device's
+            // regular signed card belongs in the permanent membership log.
+            let member: Card = receive(&mut reader, 16384).await?;
+            ensure!(
+                member.id == peer.id && member.cert == peer.cert,
+                "FORBIDDEN"
+            );
             let device = state.lock().await.device.clone();
             if first {
                 log.append(
@@ -318,7 +325,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             log.append(
                 &device,
                 Decision::Admit {
-                    member: peer.clone(),
+                    member,
                     admin: decision.admin,
                     invitation: ticket.signature.clone(),
                 },
@@ -329,6 +336,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
                 "FORBIDDEN"
             );
         } else {
+            send(&mut writer, &next.local).await?;
             let entries: Vec<roster::Entry> = receive(&mut reader, 4 * 1024 * 1024).await?;
             log.extend(&entries)?;
             let entry = entries.last().context("FORBIDDEN")?;
@@ -339,7 +347,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
                         .get(&peer.id)
                         .is_some_and(|c| c.cert == peer.cert)
                     && matches!(&entry.decision,Decision::Admit{member,invitation,admin}
-                if member.id == local_id && member.cert == next.local.cert &&
+                if member == &next.local &&
                     invitation == &ticket.signature && *admin == decision.admin),
                 "FORBIDDEN"
             );
@@ -354,6 +362,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             "CIRCLE_EXPIRED"
         );
         next = c.settings.clone();
+        log.update_card(&next.local)?;
         next.roster = log;
         next.cleared.remove(&peer.id);
         next.receipts.remove(&peer.id);
