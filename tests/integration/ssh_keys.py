@@ -52,7 +52,8 @@ async def exercise(run):
     check(not await rpc(owner, "hosts"), "bad passphrase created a host")
     first = await write("add_host", name="one", **endpoint, auth=auth)
     second = await write("add_host", name="two", **endpoint, auth={"kind": "agent"})
-    await write("edit_host", host_id=second["id"], auth=auth)
+    updated = await write("edit_host", host_id=second["id"], auth=auth, group="开发环境")
+    check(updated["group"] == "开发环境", "group name did not round-trip")
     await write("ssh_key_delete", key_id=key["id"], denied={"SSH_KEY_IN_USE"})
     check((await rpc(owner, "ssh_key_list"))[0]["host_count"] == 2, "wrong usage count")
     grant = await write("grant", id="viewer", label="viewer", mode="operate",

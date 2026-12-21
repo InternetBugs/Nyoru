@@ -277,7 +277,7 @@ pub(super) fn backup_entry(e: &Value) -> Result<(Host, crate::Credentials)> {
     let group = match e.get("group") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
-        Some(v) => Some(as_id(v).map_err(|_| bad())?.to_owned()),
+        Some(v) => Some(catalog::group_name(v).map_err(|_| bad())?.to_owned()),
     };
     let jump: Vec<String> = match e.get("jump") {
         None | Some(Value::Null) => vec![],

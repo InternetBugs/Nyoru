@@ -529,7 +529,7 @@ impl Workspace {
                 let id = as_id(&req["host_id"])?;
                 let group = match req.get("group") {
                     None | Some(Value::Null) => None,
-                    Some(v) => Some(as_id(v)?),
+                    Some(v) => Some(catalog::group_name(v)?),
                 };
                 db.set_group(id, group)
             }

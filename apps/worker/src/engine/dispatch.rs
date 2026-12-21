@@ -346,10 +346,8 @@ pub(super) async fn outside(
             let group = match req.get("group") {
                 None => existing.group.clone(),
                 Some(Value::Null) => None,
-                Some(v) => {
-                    let s = v.as_str().unwrap_or_default().trim();
-                    if s.is_empty() { None } else { Some(as_id(&json!(s))?.to_owned()) }
-                }
+                Some(v) if v.as_str().is_some_and(|name| name.trim().is_empty()) => None,
+                Some(v) => Some(catalog::group_name(v)?.to_owned()),
             };
             let jump = if req.get("jump").is_some() {
                 jump_ids(req)?

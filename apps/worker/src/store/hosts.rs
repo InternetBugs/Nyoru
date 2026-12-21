@@ -230,7 +230,7 @@ impl Store {
             "INVALID_ARGUMENT"
         );
         let scope = match layer {
-            "group" => Some(as_id(&req["group"])?),
+            "group" => Some(crate::catalog::group_name(&req["group"])?),
             "service" => Some(as_id(&req["service"])?),
             _ => {
                 ensure!(req["group"].is_null() && req["service"].is_null(), "INVALID_ARGUMENT");

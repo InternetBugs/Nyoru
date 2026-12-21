@@ -47,6 +47,15 @@ pub fn validate_endpoint_host(host: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn group_name(value: &Value) -> Result<&str> {
+    let name = value.as_str().ok_or_else(invalid)?.trim();
+    ensure!(
+        !name.is_empty() && name.chars().count() <= 96 && !name.contains(char::is_control),
+        "INVALID_ARGUMENT"
+    );
+    Ok(name)
+}
+
 pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
     let host = text_field(req, "host", 253)?;
     validate_endpoint_host(host)?;
@@ -71,7 +80,7 @@ impl Host {
         ensure!(tags.len() <= 500, "INVALID_ARGUMENT");
         let group = match req.get("group") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(as_id(v)?.to_owned()),
+            Some(v) => Some(group_name(v)?.to_owned()),
         };
         let jump = match req.get("jump") {
             None | Some(Value::Null) => vec![],
