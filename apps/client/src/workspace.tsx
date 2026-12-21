@@ -4,6 +4,7 @@ import { dueSoon, waiting } from "./alerts";
 import { Input, ContextMenu, Popover } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
+import { KeyLibrary, canManageKeys } from "./ssh-keys";
 import { canExchangeHosts, ExportHosts, HostExchangeActions } from "./host-exchange";
 import { Pairing } from "./pairing";
 import { Recordings } from "./recordings";
@@ -36,7 +37,7 @@ const libraryView = signal<LibraryView>("list");
 const viewingHome = signal(false);
 const collabExpanded = signal(false);
 
-const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery"]);
+const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys"]);
 const drawerModals = new Set(["files", "memory", "resources", "collab"]);
 const isSnippetDrawer = () => modal() === "snippets" && !!selected() && !viewingHome();
 const currentPanelMode = (): PanelMode => {
@@ -488,6 +489,9 @@ function Sidebar() {
         <View class="gap-3 pb-2">
           <View class="gap-0.5">
             <SidebarSection label="主机库" />
+            <If when={canManageKeys()}>
+              <SidebarToolItem icon="key" id="nav-keys" label="SSH 密钥" selected={modal() === "ssh-keys"} onPress={() => openTool("ssh-keys")} />
+            </If>
             <Each of={hostFilters()} key={item => item.id}>{item =>
               <SidebarToolItem
                 id={"nav-" + item().id}
@@ -1030,6 +1034,7 @@ function HostLibrary() {
 
 function GlobalViews() {
   return <>
+    <If when={modal() === "ssh-keys" && canManageKeys()}><KeyLibrary width={contentWidth()} /></If>
     <If when={modal() === "devices"}><Pairing /></If>
     <If when={modal() === "preferences"}><Preferences /></If>
     <If when={modal() === "backups"}><Backups /></If>
@@ -1091,6 +1096,7 @@ function CommandPalette() {
   const actions = () => [
     { id: "new-ssh", label: "新建 SSH 连接", run: () => connectSsh() },
     { id: "add-host", label: "添加主机", run: () => addHost() },
+    { id: "ssh-keys", label: "SSH 密钥", run: () => showPanel("ssh-keys"), visible: canManageKeys() },
     { id: "import", label: "导入主机 · OpenSSH / CSV / JSON", run: () => showPanel("import"), visible: canExchangeHosts() },
     { id: "export", label: "导出主机 · OpenSSH / CSV / JSON", run: () => showPanel("export"), visible: canExchangeHosts() && !!workspace().hosts.length },
     { id: "snippets", label: "命令片段", run: () => showPanel("snippets") },

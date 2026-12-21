@@ -9,10 +9,11 @@ export type IconName =
   | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
   | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
   | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock"
-  | "split" | "grid" | "list" | "upload" | "download" | "shield" | "cpu" | "memory" | "sparkle";
+  | "split" | "grid" | "list" | "upload" | "download" | "shield" | "cpu" | "memory" | "sparkle" | "key";
 
 // Lucide-inspired 24x24 single-weight stroke icons.
 const iconPathData: Record<IconName, string> = {
+  key: "M14 13a5.5 5.5 0 1 0-3-3L3 18v3h4v-3h3v-2z M16.5 7.5h.01",
   home: "M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v6H4.5A1.5 1.5 0 0 1 3 20z",
   hosts: "M4 5.5A1.5 1.5 0 0 1 5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5z M13 5.5A1.5 1.5 0 0 1 14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5z M4 14.5A1.5 1.5 0 0 1 5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5z M13 14.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5z",
   host: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 9.5z M3 14.5A1.5 1.5 0 0 1 4.5 13h15a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z M7 7.5h.01 M7 16.5h.01 M11 7.5h6 M11 16.5h6",

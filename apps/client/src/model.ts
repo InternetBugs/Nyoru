@@ -25,6 +25,8 @@ export type HostSummary = {
   jump?: string[];
   group?: string;
   protected?: boolean;
+  ssh_key_id?: string;
+  ssh_key_name?: string;
 };
 
 export type SessionSummary = {
