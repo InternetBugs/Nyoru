@@ -3,6 +3,7 @@ mod network;
 mod pairing;
 mod roster;
 mod sync;
+mod vault;
 use crate::engine::circle_request as remote;
 use sync::{clear_synced, sync_in, sync_out};
 
@@ -38,6 +39,9 @@ struct Settings {
     manual: Vec<String>,
     automatic: bool,
     cleared: BTreeMap<String, String>,
+    receipts: BTreeMap<String, String>,
+    #[serde(default)]
+    auto_unlock: bool,
 }
 
 pub struct Circle {
@@ -55,6 +59,7 @@ pub struct Circle {
     status: HashMap<String, network::Status>,
     pub(crate) locked: std::collections::HashSet<String>,
     sent: HashMap<(String, String), String>,
+    credential_versions: HashMap<String, String>,
     approvals: BTreeMap<String, BTreeMap<String, String>>,
     error: Option<String>,
 }
@@ -178,6 +183,8 @@ impl Circle {
                 manual: vec![],
                 automatic: true,
                 cleared: BTreeMap::new(),
+                receipts: BTreeMap::new(),
+                auto_unlock: false,
             }
         };
         Ok(Self {
@@ -197,6 +204,7 @@ impl Circle {
             error: None,
             locked: Default::default(),
             sent: HashMap::new(),
+            credential_versions: HashMap::new(),
         })
     }
 
@@ -210,12 +218,21 @@ impl Circle {
             self.invitation = None;
             self.pending = None;
         }
+        if !next.local.relay && self.settings.local.relay {
+            self.tunnels.clear();
+        }
         if next.mode == "offline" || next.roster.id.is_empty() {
             self.links.clear();
+            self.calls.clear();
+            self.tunnels.clear();
+            self.sent.clear();
         }
         if next.mode == "offline" {
             self.invitation = None;
             self.pending = None;
+        }
+        if next.roster.id != self.settings.roster.id {
+            self.status.clear();
         }
         self.settings = next;
         Ok(())
@@ -278,7 +295,7 @@ impl Circle {
             "mode":s.mode, "port":s.port, "manual":s.manual, "automatic":s.automatic,
             "candidates":interfaces(s.port), "pending":self.pending.as_ref().filter(|p| p.expires > unix()),
             "invite":self.invitation.as_ref().filter(|i| i.expires > unix()).map(|i| i.preview()),
-            "error":self.error, "removed":s.cleared,
+            "error":self.error, "removed":s.cleared, "auto_unlock":s.auto_unlock,
             "recovery":r.recovery, "required":r.required, "approvals":self.approvals.iter()
                 .map(|(id,proofs)| (id,proofs.keys().collect::<Vec<_>>())).collect::<BTreeMap<_,_>>()})
     }
@@ -370,6 +387,7 @@ impl Circle {
             self.broadcast_exit(&next.roster)?;
             next.roster = Roster::default();
             next.cleared.clear();
+            next.receipts.clear();
         }
         self.save(next)?;
         Ok(self.info())
@@ -387,6 +405,14 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         "circle_confirm" | "circle_cancel" => state.lock().await.circle.confirm(req, op),
         "circle_public_ip" => public_ip().await,
         "circle_rpc" => network::request(state, req).await,
+        "circle_bin" => sync::bin(&state.lock().await.circle.db),
+        "circle_preferences_get" => sync::preferences(&state.lock().await.circle.db, &Value::Null),
+        "circle_restore" => sync::restore(&mut *state.lock().await, req),
+        "circle_preferences" => sync::preferences(&state.lock().await.circle.db, req),
+        "circle_unlock" => vault::configure(
+            &mut *state.lock().await,
+            req["enabled"].as_bool().ok_or_else(invalid)?,
+        ),
         _ => state.lock().await.circle.change(req, op),
     }
 }

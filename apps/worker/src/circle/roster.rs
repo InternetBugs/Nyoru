@@ -188,6 +188,11 @@ impl Roster {
                 member.verify()?;
                 ensure!(
                     !self.members.contains_key(&member.id)
+                        && self
+                            .members
+                            .values()
+                            .chain(self.removed.values())
+                            .all(|device| device.cert != member.cert || device.id == member.id)
                         && !invitation.is_empty()
                         && !self.log.iter().any(|event| matches!(&event.decision,
                     Decision::Admit { invitation: used, .. } if used == invitation)),
@@ -257,6 +262,19 @@ impl Roster {
         );
         self.admins.remove(id);
         Ok(())
+    }
+
+    pub fn removal(&self, id: &str) -> Option<&str> {
+        self.log
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.decision {
+                Decision::Remove {
+                    id: target,
+                    clear: true,
+                } if target == id => Some(entry.signature.as_str()),
+                _ => None,
+            })
     }
 
     pub fn update_card(&mut self, card: &Card) -> Result<bool> {

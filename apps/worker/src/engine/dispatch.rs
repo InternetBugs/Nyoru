@@ -311,8 +311,8 @@ pub(super) async fn outside(
             if host.fingerprint != original.fingerprint {
                 db.set_fingerprint(id, &host.fingerprint)?;
             }
+            w.circle.credential_changed(id, &cred)?;
             w.catalog.keys.insert(id.to_string(), cred);
-            w.circle.locked.remove(id);
             w.sftp_pool.invalidate();
             Ok(host.public(actor, true))
         }
@@ -1184,11 +1184,12 @@ pub(super) async fn outside(
                 let mut w = state.lock().await;
                 for (mut host, blob, cred) in restored {
                     host.protected = blob.is_some();
-                    if w.catalog.store.insert(&host, blob).is_err() {
+                    if w.catalog.store.save_login(&host, None, None, blob, &cred).is_err() {
                         // id 预检只放过新 id，这里只剩 forgotten 冲突。
                         rejected.push(json!({"id":host.id,"error":"PEER_CONFLICT"}));
                         continue;
                     }
+                    w.circle.credential_changed(&host.id, &cred)?;
                     w.catalog.keys.insert(host.id.clone(), cred);
                     if !host.jump.is_empty() {
                         jumps.push(host.id.clone());

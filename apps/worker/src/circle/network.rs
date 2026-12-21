@@ -50,6 +50,7 @@ enum Frame {
         size: usize,
         cards: Vec<Card>,
         approvals: BTreeMap<String, BTreeMap<String, String>>,
+        receipts: BTreeMap<String, String>,
     },
     Pong(u64),
     Log {
@@ -72,7 +73,55 @@ enum Frame {
     Sync(Value),
 }
 
+impl Settings {
+    fn acknowledge(&mut self, peer: &str, proof: &str) -> bool {
+        let Some(card) = self.roster.removed.get(peer) else {
+            return false;
+        };
+        let Some(event) = self.roster.removal(peer) else {
+            return false;
+        };
+        if self.receipts.get(peer).is_some_and(|saved| saved == proof)
+            || !crate::engine::verify_proof(
+                peer,
+                &card.key,
+                proof,
+                &format!("nyoru/cleared/1|{event}"),
+            )
+        {
+            return false;
+        }
+        self.receipts.insert(peer.to_owned(), proof.to_owned());
+        self.cleared.insert(peer.to_owned(), "cleared".into());
+        true
+    }
+}
+
 impl Circle {
+    fn pulse(&self, ready: bool) -> Frame {
+        let roster = &self.settings.roster;
+        Frame::Pulse {
+            time: self.clock.elapsed().as_millis() as u64,
+            head: roster.head(),
+            size: roster.log.len(),
+            cards: if ready {
+                roster.members.values().cloned().collect()
+            } else {
+                vec![]
+            },
+            approvals: if ready {
+                self.approvals.clone()
+            } else {
+                BTreeMap::new()
+            },
+            receipts: if ready {
+                self.settings.receipts.clone()
+            } else {
+                BTreeMap::new()
+            },
+        }
+    }
+
     pub(super) fn broadcast_exit(&self, roster: &Roster) -> Result<()> {
         let mut sent = false;
         for link in self.links.values().filter(|l| l.ready) {
@@ -93,7 +142,12 @@ impl Circle {
             return false;
         }
         if self.active(&from.id) {
-            return true;
+            return self
+                .settings
+                .roster
+                .members
+                .get(&from.id)
+                .is_some_and(|card| card.cert == from.cert);
         }
         let Some(card) = self.settings.roster.members.get(target) else {
             return false;
@@ -153,7 +207,15 @@ pub(super) async fn listen(state: &Shared) -> Result<()> {
             let Ok(permit) = limit.clone().acquire_owned().await else {
                 break;
             };
-            let Ok((tcp, _)) = listener.accept().await else {
+            let accepted = tokio::select! {
+                item = listener.accept() => item,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                    let w = shared.lock().await;
+                    if w.circle.settings.mode=="offline" { break; }
+                    continue;
+                }
+            };
+            let Ok((tcp, _)) = accepted else {
                 break;
             };
             let _ = tcp.set_nodelay(true);
@@ -195,6 +257,7 @@ async fn tunnel(state: &Shared, peer: &str, id: String, open: bool) -> Result<Du
             c.tunnels.len() < 32 && !c.tunnels.contains_key(&key),
             "LIMIT_REACHED"
         );
+        ensure!(!open || c.settings.local.relay, "FORBIDDEN");
         let link = c
             .links
             .get(peer)
@@ -409,6 +472,9 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
         if next.roster.update_card(&peer)? {
             c.save(next)?;
         }
+        c.sent.retain(|(device, _), _| device != &peer.id);
+        // Queue our membership head before any request can use this stream.
+        tx.try_send(c.pulse(false))?;
         c.links.insert(
             peer.id.clone(),
             Link {
@@ -480,6 +546,7 @@ async fn process(state: &Shared, peer: &str, id: Uuid, frame: Frame) -> Result<(
             size,
             cards,
             approvals,
+            receipts,
         } => {
             ensure!(size > 0, "FORBIDDEN");
             link.tx.try_send(Frame::Pong(time))?;
@@ -514,6 +581,9 @@ async fn process(state: &Shared, peer: &str, id: Uuid, frame: Frame) -> Result<(
                 if card.id != c.device.id {
                     changed |= next.roster.update_card(&card)?;
                 }
+            }
+            for (target, proof) in receipts {
+                changed |= next.acknowledge(&target, &proof);
             }
             for (target, votes) in approvals {
                 if !r.members.contains_key(&target) {
@@ -554,29 +624,35 @@ async fn process(state: &Shared, peer: &str, id: Uuid, frame: Frame) -> Result<(
                 let clear = entries.iter().any(
                     |e| matches!(&e.decision, Decision::Remove{id,clear:true} if id==&c.device.id),
                 );
-                let receipt = next.roster.head();
+                let receipt = next
+                    .roster
+                    .removal(&c.device.id)
+                    .map(|event| c.device.sign(&format!("nyoru/cleared/1|{event}")));
                 if clear {
                     super::clear_synced(&mut w)?;
                 }
                 next.roster = Roster::default();
                 next.cleared.clear();
+                next.receipts.clear();
                 w.circle.save(next)?;
-                link.tx.try_send(Frame::Removed(receipt))?;
+                if let Some(proof) = receipt.filter(|_| clear) {
+                    link.tx.try_send(Frame::Removed(proof))?;
+                }
             } else {
                 c.save(next)?;
             }
         }
         Frame::Removed(receipt) => {
-            ensure!(
-                !active
-                    && r.log.iter().any(|e| e.signature == receipt
-                        && matches!(&e.decision,Decision::Remove{id,clear:true} if id==peer)),
-                "FORBIDDEN"
-            );
             let mut next = c.settings.clone();
-            next.cleared.insert(peer.to_owned(), "cleared".into());
+            ensure!(!active && next.acknowledge(peer, &receipt), "FORBIDDEN");
             c.save(next)?;
             c.links.remove(peer);
+        }
+        Frame::Request { id, .. } if !active || !link.ready || link.head != r.head() => {
+            link.tx.try_send(Frame::Reply {
+                id,
+                body: crate::safe_error(anyhow::anyhow!("PEER_UNREACHABLE")),
+            })?;
         }
         _ if !active || !link.ready || link.head != r.head() => {}
         Frame::Tunnel { id, data } => {
@@ -613,7 +689,14 @@ async fn process(state: &Shared, peer: &str, id: Uuid, frame: Frame) -> Result<(
         }
         Frame::Sync(body) => {
             if c.settings.mode == "online" {
-                super::sync_in(&mut w, peer, body)?;
+                if let Err(error) = super::sync_in(&mut w, peer, body) {
+                    w.circle.status.entry(peer.to_string()).or_default().error = Some(
+                        crate::safe_error(error)["code"]
+                            .as_str()
+                            .unwrap_or("SYNC_FAILED")
+                            .into(),
+                    );
+                }
             }
         }
     }
@@ -683,21 +766,7 @@ pub async fn run(state: Shared, clock: Instant) {
         let mut sync = vec![];
         for (id, link) in &c.links {
             let ready = link.ready && link.head == r.head() && c.active(id);
-            let _ = link.tx.try_send(Frame::Pulse {
-                time: c.clock.elapsed().as_millis() as u64,
-                head: r.head(),
-                size: r.log.len(),
-                cards: if ready {
-                    r.members.values().cloned().collect()
-                } else {
-                    vec![]
-                },
-                approvals: if ready {
-                    c.approvals.clone()
-                } else {
-                    BTreeMap::new()
-                },
-            });
+            let _ = link.tx.try_send(c.pulse(ready));
             if ready && c.settings.mode == "online" {
                 sync.push(id.clone());
             }

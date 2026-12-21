@@ -1028,6 +1028,7 @@ fn effect(op: &str) -> bool {
             | "operation"
             | "peer_info"
             | "circle_info" | "circle_prepare" | "circle_public_ip"
+            | "circle_bin" | "circle_preferences_get"
             | "file_list"
             | "file_read"
             | "file_download"

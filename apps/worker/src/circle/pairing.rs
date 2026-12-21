@@ -26,6 +26,7 @@ impl Invitation {
             self.expires,
             &self.nonce,
             &self.helpers,
+            &self.permits,
         ))?)
     }
     pub fn preview(&self) -> Value {
@@ -73,6 +74,8 @@ pub(super) struct Pending {
     confirmed: bool,
     #[serde(skip)]
     consent: Option<oneshot::Sender<Consent>>,
+    #[serde(skip)]
+    _lifetime: oneshot::Sender<()>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -248,6 +251,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     );
     let attempt = Uuid::new_v4().to_string();
     let (consent, rx) = oneshot::channel();
+    let (lifetime, cancelled) = oneshot::channel();
     {
         let mut w = state.lock().await;
         let c = &mut w.circle;
@@ -276,6 +280,7 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             first,
             confirmed: false,
             consent: Some(consent),
+            _lifetime: lifetime,
         });
     }
     if let Some((_, tx)) = outgoing {
@@ -351,15 +356,15 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         next = c.settings.clone();
         next.roster = log;
         next.cleared.remove(&peer.id);
+        next.receipts.remove(&peer.id);
         c.save(next)?;
         c.error = None;
         Ok(())
     };
-    let result = timeout(
-        Duration::from_secs(ticket.expires.saturating_sub(unix())),
-        exchange,
-    )
-    .await;
+    let result = tokio::select! {
+        result = timeout(Duration::from_secs(ticket.expires.saturating_sub(unix())), exchange) => result,
+        _ = cancelled => bail!("CIRCLE_CANCELLED")
+    };
     let mut w = state.lock().await;
     if w.circle
         .pending

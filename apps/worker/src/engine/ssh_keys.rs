@@ -1,5 +1,6 @@
 use super::*;
 use nyoru_ssh::keys::LoginKey;
+use sha2::{Digest, Sha256};
 
 pub(super) fn key_name(req: &Value) -> Result<&str> {
     let name = text_field(req, "name", 128)?.trim();
@@ -31,7 +32,7 @@ pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Valu
     })
     .await??;
     let summary = json!({
-        "id": Uuid::new_v4().simple().to_string(), "name": name, "algorithm": key.algorithm,
+        "id": format!("{:x}", Sha256::digest(key.fingerprint.as_bytes())), "name": name, "algorithm": key.algorithm,
         "fingerprint": key.fingerprint, "public_key": key.public, "host_count": 0,
     });
     let credential = Credentials::Key {
@@ -116,6 +117,7 @@ pub(super) async fn save_login(
     } else {
         db.update_host(&host)?;
     }
+    w.circle.credential_changed(&host.id, &cred)?;
     w.catalog.keys.insert(host.id.clone(), cred);
     w.sftp_pool.invalidate();
     let mut result = host.public(actor, true);

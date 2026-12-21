@@ -127,6 +127,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "INVALID_ARGUMENT" => "请检查输入和必填字段",
         "DUPLICATE_ID" => "标识已存在，请换一个新名称",
         "READ_ONLY" => "仅当前控制者可输入",
+        "INPUT_BUSY" => "另一台设备正在输入。请核对画面，确认接管后再输入。",
         "STALE_CONTROL" => "控制权已变化，请刷新终端",
         "ALREADY_CLAIMED" => "任务已被其他实例领取",
         "SNAPSHOT_REQUIRED" => "请读取当前终端并核对最新画面",
@@ -193,7 +194,7 @@ fn safe_error(e: anyhow::Error) -> Value {
         "IP_LOOKUP_FAILED" => "公网地址检测失败，可手动输入地址。",
         "PEER_CONFLICT" => "对端已有不同的数据，请核对后手动处理",
         "NOT_CLAIMED" => "请先领取任务",
-        "PEER_UNREACHABLE" => "无法联系协调节点，已暂停新的领取和严格独占操作",
+        "PEER_UNREACHABLE" => "暂时无法联系对方设备，请检查设备状态和连接地址。",
         "EXCLUSIVE_HELD" => "此主机的严格独占已由另一台设备持有",
         "RECOVERY_NOT_CONFIGURED" => "尚未配置联合恢复设备，请先完成恢复配置",
         "RECOVERY_NOT_DESIGNATED" => "该设备不在联合恢复指定名单中，确认不计入",
@@ -228,10 +229,11 @@ async fn main() -> Result<()> {
         home.clone(),
     )?;
     initial.catalog.restore_platform_credentials()?;
+    initial.circle.restore_credentials(&mut initial.catalog)?;
     let workspace = Arc::new(Mutex::new(initial));
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
-    tokio::spawn(circle::run(workspace.clone(),start));
+    tokio::spawn(circle::run(workspace.clone(), start));
     let stop = Arc::new(tokio::sync::Notify::new());
     eprintln!("Nyoru Worker ready. Local IPC.");
     loop {
