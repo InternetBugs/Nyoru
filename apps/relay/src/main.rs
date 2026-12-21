@@ -16,7 +16,7 @@ struct Args {
         long,
         env = "NYORU_RELAY_TOKEN",
         hide_env_values = true,
-        conflicts_with = "token-file"
+        conflicts_with = "token_file"
     )]
     token: Option<String>,
 
