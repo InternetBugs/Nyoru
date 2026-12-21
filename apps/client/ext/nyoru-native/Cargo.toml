@@ -8,8 +8,9 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+getrandom = "0.4"
 nsh-core = "0.10.1"
 nyoru-protocol = { path = "../../../../crates/protocol" }
 serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["net", "rt", "time"] }

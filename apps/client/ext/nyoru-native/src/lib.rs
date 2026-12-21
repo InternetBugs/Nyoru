@@ -1,6 +1,7 @@
 //! Rust capabilities owned by the NSH client.
 
 mod downloads;
+mod stun;
 
 use std::{
     env,
@@ -34,6 +35,11 @@ pub struct Nyoru;
 
 #[module]
 impl Nyoru {
+    /// Probe a fixed group of STUN servers for this machine's outgoing IP.
+    pub async fn stun_ip(region: String, ipv6: bool) -> Result<String, String> {
+        stun::discover(&region, ipv6).await
+    }
+
     /// Only return a complete invitation argument. Opening the app never accepts an invitation.
     pub async fn invitation() -> Result<String, String> {
         Ok(env::args_os()
