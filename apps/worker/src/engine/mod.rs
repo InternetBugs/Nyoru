@@ -448,6 +448,7 @@ impl Workspace {
         json!({
             "id": actor.id,
             "instance_id": actor.id,
+            "device": self.device.id,
             "owner": actor.owner,
             "role": if actor.owner { "owner" } else if actor.approve { "approve" } else if actor.write { "operate" } else { "observe" },
             "local": actor.local,

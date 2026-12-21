@@ -11,7 +11,7 @@ const readOperations = new Set([
   "observe",
   "heartbeat",
   "operation",
-  "probe", "memory", "events", "agents", "tasks", "peer_info", "web_status",
+  "probe", "memory", "events", "agents", "tasks", "circle_info", "circle_prepare", "circle_public_ip", "circle_bin", "web_status",
   "file_list", "file_read", "file_download", "file_transfer_status", "import_scan",
   "snippet_list", "resources", "approval_list", "recovery_list", "forward_list",
   "reverse_list", "reminder_list", "extension_list", "recording_list", "recording_read",
@@ -99,20 +99,17 @@ export let client = new NyoruClient();
 export function useTransport(transport: Pick<typeof Nyoru, "start" | "rpc">) {
   client = new NyoruClient(transport);
 }
-export type Transport = { addr: string } | { relay_addr: string; relay_route: string; relay_token: string };
-const peerOperations = new Set(["whoami", "status", "hosts", "sessions", "tasks", "operation", "open", "session",
-  "memory", "remember", "observe", "input", "resize", "heartbeat", "close", "claim", "accept", "handoff"]);
-export function peerRpc(target: Transport): Rpc {
+const peerOperations = new Set(["whoami", "status", "hosts", "sessions", "operation", "open", "session",
+  "observe", "input", "resize", "heartbeat", "close", "claim", "accept", "takeover"]);
+export function peerRpc(device: string): Rpc {
   return async <T>(op: string, args: RpcArgs = {}) => {
-    // The local viewer is not an identity on the peer. The receiving Worker
-    // uses the credential explicitly bound to its listener instead.
     if (!peerOperations.has(op) || ["viewer", "token", "agent_token", "worker_token", "web", "auth"].some(k => k in args)) {
       throw new RpcError("FORBIDDEN", "对端不支持此操作");
     }
     const requestId = readOperations.has(op) ? undefined : crypto.randomUUID();
     const request = { ...args, op, request_id: requestId };
     try {
-      const reply = await client.call<Reply<T>>("peer_rpc", { ...target, request });
+      const reply = await client.call<Reply<T>>("circle_rpc", { id: device, request });
       if (!reply || typeof reply.ok !== "boolean" || (reply.ok ? !("data" in reply) : !reply.code)) throw new Error("对端响应无效");
       if (!reply.ok) throw new RpcError(reply.code, reply.message, requestId);
       return reply.data;

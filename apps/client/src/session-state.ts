@@ -1,5 +1,5 @@
 import { Storage, batch, computed, signal } from "nsh";
-import { call, client, currentRoute, describeError, localCall, setRoute, RpcError, type Rpc } from "./client";
+import { call, client, currentRoute, describeError, localCall, peerRpc, setRoute, RpcError, type Rpc } from "./client";
 import { hostReady, type HostSummary, type Identity, type SessionSummary, type Workspace } from "./model";
 import { SessionStream, type Control } from "./session-stream";
 import { pollInbox, setupAlerts } from "./alerts";
@@ -19,6 +19,8 @@ export const busy = signal(false);
 export const error = signal("");
 export const online = signal(false);
 export const peer = signal(false);
+export const peerName = signal("");
+export const preferredExecutors = signal<Record<string, string>>({});
 export const modal = signal("");
 export const panelHost = signal("");
 export const initialTarget = signal<SshTarget | undefined>(undefined);
@@ -221,6 +223,10 @@ export async function bootstrap() {
     await refresh();
     if (peer() || storageKey) return;
     storageKey = "layout.v1." + home;
+    const preferred = await Storage.getItem("executors." + storageKey);
+    if (preferred) {
+      try { preferredExecutors.set(JSON.parse(preferred)); } catch { preferredExecutors.set({}); }
+    }
     if (identity()?.local) await loadSettings(home);
     await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);
@@ -233,11 +239,11 @@ export async function bootstrap() {
   });
 }
 
-export async function switchDevice(remote?: Rpc, device?: string) {
+export async function switchDevice(remote?: Rpc, device?: string, name = "") {
   if (!!remote === peer()) return;
   const rpc = remote ?? localCall;
   const me = await rpc<Identity>("whoami");
-  if (remote && (!device || !me.id || me.owner !== false || me.local !== false)) throw new Error("无法确认对端受限身份。");
+  if (remote && (!device || me.device !== device || !me.id.startsWith("circle@") || !me.owner || me.local)) throw new Error("无法确认执行设备身份。");
   const hosts = await rpc<HostSummary[]>("hosts");
   const sessions = await rpc<SessionSummary[]>("sessions");
   revision++;
@@ -249,6 +255,7 @@ export async function switchDevice(remote?: Rpc, device?: string) {
   deviceScope = remote ? device + "/" + me.id : "local";
   batch(() => {
     peer.set(!!remote);
+    peerName.set(name);
     identity.set(me);
     workspace.set({ hosts, sessions: sessions.filter(sshOnly) });
     online.set(true);
@@ -325,6 +332,31 @@ export function hostSessions(hostId: string) {
     .sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 }
 
+export async function useExecutor(host: HostSummary, id: string, remember: boolean) {
+  const info = await localCall<{ devices: {id: string; name: string; online: boolean}[] }>("circle_info");
+  const target = info.devices.find(d => d.id === id);
+  if (id && !target?.online) {
+    panelHost.set(host.id);
+    modal.set("executor");
+    throw new Error("首选执行设备离线，请选择其他设备。");
+  }
+  if (remember) {
+    const next = { ...preferredExecutors(), [host.id]: id };
+    await Storage.setItem("executors." + storageKey, JSON.stringify(next));
+    preferredExecutors.set(next);
+  }
+  if (target) {
+    await switchDevice(peerRpc(id), id, target.name);
+    const available = workspace().hosts.find(h => h.id === host.id);
+    if (!available?.unlocked) throw new Error("请先在执行设备上解锁主机。");
+  } else if (!hostReady(host)) {
+    panelHost.set(host.id);
+    modal.set("unlock");
+    return;
+  }
+  await openTerminal("open", { host_id: host.id });
+}
+
 export function openHost(host: HostSummary, force = false) {
   if (busy()) return;
   if (!force) {
@@ -334,6 +366,11 @@ export function openHost(host: HostSummary, force = false) {
     if (live.length) { showPanel("host-sessions", host.id); return; }
   }
   if (peer() && identity()?.role === "observe") { report(new Error("此身份仅允许旁观。")); return; }
+  const preferred = preferredExecutors()[host.id];
+  if (!peer() && preferred) {
+    void run(() => useExecutor(host, preferred, false));
+    return;
+  }
   if (!hostReady(host)) {
     if (peer()) report(new Error("请先在执行设备上解锁凭据。"));
     else showPanel("unlock", host.id);

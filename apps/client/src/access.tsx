@@ -136,7 +136,7 @@ export function Inbox() {
     <Title text="操作审批" />
     <If when={!items().length}><Note text="没有等待审批的操作。" /></If>
     <Each of={items()}>{i => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
-      <Title text={i().agent + " · " + i().op + " · " + (i().host_id ? hostName(i().host_id!) : i().session_id ?? "工作区")} />
+      <Title text={i().agent + " · " + i().op + " · " + (i().host_id ? hostName(i().host_id!) : i().session_id ?? "本机")} />
       <Note text={"到期时间  " + time(i().expires)} />
       <Scroll class="max-h-44"><View selectable><Text class="text-sm" style={{ color: theme().textPrimary }}>{JSON.stringify(i().request, null, 2)}</Text></View></Scroll>
       <View class="flex-row gap-2">

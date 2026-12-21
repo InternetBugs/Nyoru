@@ -4,6 +4,7 @@ export type Reply<T = unknown> =
 
 export type Identity = {
   id: string;
+  device?: string;
   owner: boolean;
   local: boolean;
   role: "owner" | "operate" | "observe" | "approve";
@@ -84,6 +85,7 @@ export function sessionLabel(session: SessionSummary, identity?: Identity) {
 export function controllerLabel(session: SessionSummary, identity?: Identity) {
   if (!session.controller) return "无人控制";
   if (identity && session.controller === identity.id) return "你";
+  if (session.controller.startsWith("circle@")) return "其他设备";
   if (session.controller === "owner" || session.controller.startsWith("owner@")) return "本人";
   if (session.controller === "codex" || session.controller === "muse") {
     return session.controller[0].toUpperCase() + session.controller.slice(1);

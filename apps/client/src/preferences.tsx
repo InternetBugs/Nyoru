@@ -5,6 +5,7 @@ import { autoReconnect, collabMode, defaultFont, fontFamily, fontSize, saveAutoR
 import { busy, dismiss, modal, peer, report, run, showPanel } from "./session-state";
 import { theme, themeChoice, themeOptions, type ThemeChoice } from "./theme";
 import { Action, Field, Note, Panel, Title } from "./ui";
+import { localCall } from "./client";
 
 export function setupTray() {
   const focus = () => Window.get("main")?.focus();
@@ -16,6 +17,9 @@ export function setupTray() {
     try {
       Tray.set({ icon, tooltip: "Nyoru", onClick: focus, menu: [
         { label: "打开 Nyoru", onSelect: focus },
+        { label: "设备圈上线", onSelect: () => { void localCall("circle_settings", { mode: "online" }).catch(report); } },
+        { label: "暂停资料同步", onSelect: () => { void localCall("circle_settings", { mode: "paused" }).catch(report); } },
+        { label: "设备圈离线", onSelect: () => { void localCall("circle_settings", { mode: "offline" }).catch(report); } },
         { label: "查看收件箱", onSelect: () => { focus(); if (!peer() && !modal()) showPanel("inbox"); } },
         { type: "separator" },
         { label: "退出窗口，保留后台会话", onSelect: () => {

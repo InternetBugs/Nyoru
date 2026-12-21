@@ -7,7 +7,8 @@ import { Files } from "./files";
 import { ConnectionView } from "./connection";
 import { KeyLibrary, canManageKeys } from "./ssh-keys";
 import { canExchangeHosts, ExportHosts, HostExchangeActions } from "./host-exchange";
-import { Pairing } from "./pairing";
+import { Pairing, Executor } from "./pairing";
+import { peerName } from "./session-state";
 import { Recordings } from "./recordings";
 import { Backups } from "./backup";
 import { Extensions } from "./extensions";
@@ -228,7 +229,7 @@ function TitleBar() {
           class="rounded-[5px] border px-1.5 py-0.5"
           style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}
         >
-          <Text class="text-[11px] font-medium" style={{ color: theme().amber }}>{"远端 · " + identity()?.id}</Text>
+          <Text class="text-[11px] font-medium" style={{ color: theme().amber }}>{"远端 · " + peerName()}</Text>
         </View>
       </If>
     </View>
@@ -539,13 +540,13 @@ function Sidebar() {
           <SidebarSection label="工具" />
           <View class="mt-1 gap-0.5">
             <SidebarToolItem icon="snippets" label="片段" selected={modal() === "snippets"} onPress={() => openTool("snippets")} />
-            <If when={collabMode() || !!unread() || collabExpanded() || ["inbox", "access", "log", "devices", "backups", "recovery", "extensions"].includes(modal())}>
+            <If when={!identity()?.demo}>
+              <SidebarToolItem icon="devices" id="devices" label="设备" selected={modal() === "devices"} onPress={() => openTool("devices")} />
+            </If>
+            <If when={collabMode() || !!unread() || collabExpanded() || ["inbox", "access", "log", "backups", "recovery", "extensions"].includes(modal())}>
               <SidebarToolItem icon="inbox" id="inbox" label="收件箱" badge={unread() || undefined} selected={modal() === "inbox"} onPress={() => openTool("inbox")} />
               <SidebarToolItem icon="access" label="授权" selected={modal() === "access" || ["backups", "recovery", "extensions"].includes(modal())} onPress={() => openTool("access")} />
               <SidebarToolItem icon="activity" label="活动" selected={modal() === "log"} onPress={() => openTool("log")} />
-              <If when={!identity()?.demo}>
-                <SidebarToolItem icon="devices" id="devices" label="设备" selected={modal() === "devices"} onPress={() => openTool("devices")} />
-              </If>
             </If>
             <If when={!collabMode() && !unread()}>
               <SidebarToolItem
@@ -703,7 +704,7 @@ function Toolbar() {
     <If when={live() && !activeStream()?.writable() && identity()?.owner}>
       <Action label="接管终端" small accent disabled={busy()} onPress={() => act("takeover")} />
     </If>
-    <If when={live() && activeStream()?.writable() && !activeFrame()?.private && showCollabBar()}>
+    <If when={!peer() && live() && activeStream()?.writable() && !activeFrame()?.private && showCollabBar()}>
       <Action label="交接" id="handoff" small accent disabled={busy()} onPress={() => showPanel("handoff")} />
     </If>
 
@@ -804,6 +805,7 @@ function HostContextMenu(p: { host: HostSummary; children: any }) {
       <Action small quiet label="新建独立连接" onPress={() => runItem(() => { viewingHome.set(false); openHost(p.host, true); })} />
       <If when={!peer()}>
         <Action small quiet label="编辑 / 管理主机" onPress={() => runItem(() => showPanel("host", p.host.id))} />
+        <If when={!identity()?.demo}><Action small quiet label="选择执行设备" onPress={() => runItem(() => showPanel("executor", p.host.id))} /></If>
         <If when={hostReady(p.host)}>
           <Action small quiet label="文件 SFTP" onPress={() => runItem(() => showPanel("files", p.host.id))} />
         </If>
@@ -1212,6 +1214,7 @@ export function WorkspaceShell() {
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
     <If when={modal() === "new-host" || modal() === "unlock" || modal() === "retry-quick"}><Connect /></If>
     <If when={modal() === "host-sessions"}><HostSessions /></If>
+    <If when={modal() === "executor" && currentHost()}><Executor /></If>
     <If when={modal() === "import" && canExchangeHosts()}><ImportHosts /></If>
     <If when={modal() === "export" && canExchangeHosts()}><ExportHosts /></If>
     <If when={modal() === "auth-prompt" && !!pendingChallenge()}><AuthPromptDialog /></If>

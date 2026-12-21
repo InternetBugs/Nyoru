@@ -379,6 +379,10 @@ impl Circle {
 pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
     match op {
         "circle_info" => Ok(state.lock().await.circle.info()),
+        "circle_addresses" => {
+            network::listen(state).await?;
+            Ok(state.lock().await.circle.info())
+        }
         "circle_invite" | "circle_join" | "circle_prepare" => pairing::start(state, req, op).await,
         "circle_confirm" | "circle_cancel" => state.lock().await.circle.confirm(req, op),
         "circle_public_ip" => public_ip().await,
