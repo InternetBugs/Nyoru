@@ -10,6 +10,7 @@ use nyoru_agent::{MAX_INPUT, mcp, operations, unknown_result};
 use operations::{Kind, OPERATIONS, REQUEST_ID, operation};
 use serde_json::{Value, json};
 use uuid::Uuid;
+mod pair;
 
 fn cli() -> Command {
     let mut cli = Command::new("nyoru")
@@ -98,7 +99,7 @@ fn cli() -> Command {
         .group(ArgGroup::new("helper_mode").args(["once", "interval"]).required(true));
     let schema = Command::new("agent-schema")
         .about("Print the public Agent RPC request schema offline");
-    cli.subcommand(rpc)
+    cli.subcommand(pair::command()).subcommand(rpc)
         .subcommand(mcp)
         .subcommand(helper)
         .subcommand(schema)
@@ -215,6 +216,10 @@ async fn run(args: &ArgMatches) -> Result<ExitCode> {
         );
         Ok(reply)
     };
+    if name == "pair" {
+        pair::run(sub, &home, &token).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if is_mcp {
         mcp::serve(io::stdin().lock(), io::stdout().lock(), async |body| {
             mcp::agent_call(&call, body).await

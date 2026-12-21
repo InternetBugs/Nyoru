@@ -1,0 +1,144 @@
+"""Three real Workers, one disposable SSH server and loopback-only networking."""
+import argparse
+import asyncio
+from contextlib import AsyncExitStack
+import os
+from pathlib import Path
+import sys
+import tempfile
+from uuid import uuid4
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from peers import start, restart_worker_only, Runtime, ROOT, check, Failure, observe, dialogue
+from e2e import PIPE, rpc
+
+
+async def call(node, op, denied=(), **fields):
+    result = await node.owner(dict(op=op, request_id=uuid4().hex, **fields))
+    if denied:
+        check(result.get("code") in denied, f"{op} expected rejection")
+        return
+    check(result.get("ok"), f"{op} failed ({result.get('code')})")
+    return result["data"]
+
+
+async def until(node, op, predicate, message, **kwargs):
+    try:
+        async with asyncio.timeout(32):
+            while True:
+                value = await call(node, op, **kwargs)
+                if predicate(value):
+                    return value
+                await asyncio.sleep(.24)
+    except TimeoutError:
+        raise Failure(f"timed out waiting for {message}") from None
+
+
+async def pair(issuer, client, admin, count):
+    process = await issuer.spawn("nyoru", "pair", stdout=PIPE)
+    raw, _ = await process.communicate()
+    check(process.returncode == 0 and raw.startswith(b"nyoru://pair/"), "CLI invite failed")
+    link = raw.decode().strip()
+    await call(client, "circle_prepare", link=link)
+    join = await call(client, "circle_join", link=link)
+    other = await until(issuer, "circle_info", lambda s: s["pending"], "issuer pending")
+    applicant, receiver = join["pending"], other["pending"]
+    check(applicant["code"] == receiver["code"], "confirmation mismatch")
+    await call(issuer, "circle_confirm", code="invalid", attempt=receiver["attempt"], denied={"CIRCLE_EXPIRED"})
+    for node, request in ((client, applicant), (issuer, receiver)):
+        await call(node, "circle_confirm", code=request["code"], attempt=request["attempt"],
+                   manage_here=node is admin, admin=False)
+    for node in (issuer, client):
+        await until(node, "circle_info", lambda s: len(s["devices"]) == count, "membership")
+    check((await call(admin, "circle_info"))["admin"], "incorrect initial role")
+    await call(client, "circle_join", link=link, denied={"CIRCLE_USED", "FORBIDDEN"})
+
+
+async def exercise(a, b, c):
+    fixture = await a.fixture()
+    for node in (a, b, c):
+        await start(node)
+    address = {"host": "127.0.0.1", "port": fixture["port"]}
+    host = await call(a, "add_host", **address, username=fixture["username"], name="isolated",
+                      fingerprint=fixture["host_fingerprint"], auth={"kind": "key", "pem": fixture["client_private_key"]})
+    target = host["id"]
+    await call(b, "snippet_save", name="circle-test", body="pwd")
+    await call(b, "circle_settings", automatic=False)
+    await pair(a, b, a, 2)
+    aid, bid, cid = [(await call(n, "circle_info"))["id"] for n in (a, b, c)]
+    await call(b, "circle_invite", denied={"FORBIDDEN"})
+    await call(a, "circle_role", id=aid, admin=False, denied={"LAST_ADMIN"})
+    await until(b, "hosts", lambda hosts: any(h["id"] == target and h["unlocked"] for h in hosts), "sync")
+    await until(a, "snippet_list", lambda data: len(data["snippets"]) == 1, "snippets")
+    print("PASS  one link, bilateral verification, roles and two-way replication", flush=True)
+    await call(c, "circle_settings", automatic=False)
+    await pair(a, c, a, 3)
+    await until(b, "circle_info", lambda info: len(info["devices"]) == 3 and
+                all(d["online"] for d in info["devices"]), "third device")
+    await until(c, "hosts", lambda hosts: any(h["id"] == target and h["unlocked"] for h in hosts), "credential")
+    await until(c, "circle_info", lambda s: any(d["id"] == bid and d["via"] == aid for d in s["devices"]), "relay")
+    await call(b, "circle_settings", automatic=True)
+    await call(c, "circle_settings", automatic=True)
+    await until(c, "circle_info", lambda s: any(d["id"] == bid and d["online"] and not d["via"]
+                for d in s["devices"]), "direct connection after relay")
+    print("PASS  forwarded TLS between two unreachable members and return to direct", flush=True)
+    await call(a, "circle_settings", mode="offline")
+    await until(b, "circle_info", lambda s: not next(d for d in s["devices"] if d["id"] == aid)["online"], "offline")
+    await until(c, "circle_info", lambda s: any(d["id"] == bid and d["online"] and not d["via"]
+                for d in s["devices"]), "peer readiness")
+    print("PASS  third member joins once and learns both devices", flush=True)
+
+    async def remote(body):
+        return await call(c, "circle_rpc", id=bid, request=body)
+    await rpc(remote, "circle_info", denied={"FORBIDDEN"})
+    opened = await rpc(remote, "open", host_id=target)
+    sid = opened["session_id"]
+    prompt = await observe(remote, sid, "PROMPT 1")
+    identity = dialogue(prompt, 1)
+    dialogue(await observe(b.owner, sid, "PROMPT 1"), 1, identity)
+    args = dict(session_id=sid, epoch=opened["epoch"], data="first\r", request_id=uuid4().hex)
+    receipt = await rpc(remote, "input", **args)
+    check(receipt == await rpc(remote, "input", **args), "duplicate input")
+    dialogue(await observe(remote, sid, "PROMPT 2"), 2, identity)
+    await call(b, "private", session_id=sid, epoch=opened["epoch"])
+    await rpc(remote, "observe", session_id=sid, denied={"FORBIDDEN"})
+    await rpc(remote, "takeover", session_id=sid, epoch=opened["epoch"], denied={"FORBIDDEN"})
+    print("PASS  independent SSH after admin disconnect, one input, private session isolated", flush=True)
+    await call(a, "circle_settings", mode="online")
+    await restart_worker_only(c)
+    await until(c, "circle_info", lambda s: all(d["online"] for d in s["devices"]), "restart")
+    await call(a, "circle_role", id=bid, admin=True)
+    await until(b, "circle_info", lambda s: s["admin"], "role")
+    await call(a, "circle_remove", id=cid, clear=True)
+    await until(c, "circle_info", lambda s: not s["joined"], "revocation")
+    check(not await call(c, "hosts"), "imported host survived clear")
+    await until(a, "circle_info", lambda s: s["removed"].get(cid) == "cleared", "receipt")
+    await until(b, "circle_info", lambda s: len(s["devices"]) == 2, "propagation")
+    print("PASS  restart, admin change, revocation and confirmed cleanup", flush=True)
+
+
+async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/integration-build/debug")
+    base = parser.parse_args().bin_dir.resolve()
+    binaries = {name: base / (name + (".exe" if os.name == "nt" else ""))
+                for name in ("nyoru", "nyoru-worker", "nyorud")}
+    with tempfile.TemporaryDirectory(prefix="nyoru-circle-") as temp:
+        async with AsyncExitStack() as stack:
+            nodes = []
+            for letter in "abc":
+                path = Path(temp) / letter
+                path.mkdir(mode=0o700)
+                node = Runtime(path, binaries, stack)
+                node.env["NYORU_CIRCLE_LOOPBACK"] = "1"
+                node.env["COMPUTERNAME"] = letter
+                nodes.append(node)
+            await exercise(*nodes)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Failure as error:
+        sys.exit(f"FAIL  {error}")
