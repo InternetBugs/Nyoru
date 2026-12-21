@@ -15,7 +15,13 @@
 | Windows 临时系统凭据与 SSH 夹具 | [系统凭据库](../tests/integration/keychain.py)验证设备自动解锁默认关闭、开启后重启恢复、关闭后重启锁定及清理。[SSH 密钥库](../tests/integration/ssh_keys.py)验证导入、去重、关联、解锁、登录和删除。 |
 | 界面和静态检查 | NSH 交互夹具验证系统链接参数进入预览、点击前保持待确认、快速输入和本机布局恢复。Web 类型检查和生产构建通过。Docker 管理脚本验证模拟调用参数，Compose 通过 YAML 解析。 |
 
-尚待实测的条件包括打包版 Windows 注册链接与登录自启、真实多机和 Linux systemd、Docker 运行、公网及 NAT 网络、大目录长期运行和管理员同时离线修改名单后的处理。现有验收使用临时数据与合成凭据。
+### Windows 单文件试用版与 ARM64 Docker 公网验收（6daf999）
+
+- Windows x64 单独复制 EXE 到空目录，同时启动两个窗口。验证首次解包、临时身份生成和取消邀请、关闭两个窗口后保留 SSH，以及再次启动沿用相同设备 ID。
+- Windows x64 和 Linux ARM64 Docker 各使用一个临时身份，通过公网 TCP 直连。双方核对安全码并确认，Windows 向 Linux 同步测试主机和合成凭据，Linux 向 Windows 同步命令片段。Linux 操作 Windows 持有的回环 SSH，两端核对同一会话的后续输出。离圈确认完成后清理测试环境。
+- 正式升级前检查活跃会话并备份，SQLite 副本通过 `quick_check`。升级后核对设备密钥、主机和授权数量。HTTPS 接口描述返回 200，匿名身份查询返回 401。用 Windows 包验证正式服务的一次性邀请后取消，未将测试设备加入正式节点。
+
+尚待实测的条件包括打包版 Windows 注册链接与登录自启、Linux systemd、双方均无可达公网端口的 NAT 环境、大目录长期运行和管理员同时离线修改名单后的处理。
 
 ## 准备
 
