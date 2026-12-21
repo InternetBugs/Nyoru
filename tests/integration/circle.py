@@ -111,6 +111,7 @@ async def exercise(a, b, c):
     local_only = next(h for h in locked if h["id"] == private["id"])
     check(not local_only["protected"] and not local_only["unlocked"], "agent authentication migrated")
     print("PASS  cancel, pause, lock, local authentication, concurrent edits and restoration", flush=True)
+    own = await call(c, "add_host", name="local", host="own.invalid", username="owner", auth={"kind": "agent"})
     await call(c, "circle_settings", automatic=False)
     await pair(a, c, a, 3)
     await until(b, "circle_info", lambda info: len(info["devices"]) == 3 and
@@ -151,6 +152,7 @@ async def exercise(a, b, c):
     print("PASS  independent SSH after admin disconnect, one input, private session isolated", flush=True)
     await call(a, "circle_settings", mode="online")
     await restart_worker_only(c)
+    await call(c, "unlock", host_id=own["id"], auth={"kind": "agent"})
     await until(c, "circle_info", lambda s: all(d["online"] for d in s["devices"]), "restart")
     await call(a, "circle_recovery", devices=[bid, cid], required=2)
     for node in (b, c):
@@ -167,12 +169,19 @@ async def exercise(a, b, c):
     await call(a, "circle_settings", mode="offline")
     await call(c, "circle_settings", mode="online")
     await until(c, "circle_info", lambda s: not s["joined"], "revocation")
-    check(not await call(c, "hosts"), "imported host survived clear")
+    remaining = await call(c, "hosts")
+    check(len(remaining) == 1 and remaining[0]["id"] == own["id"] and remaining[0]["unlocked"],
+          "cleanup must only discard imported records")
     await until(b, "circle_info", lambda s: s["removed"].get(cid) == "cleared", "receipt")
     await call(a, "circle_settings", mode="online")
     await until(a, "circle_info", lambda s: s["removed"].get(cid) == "cleared", "forwarded receipt")
     await until(b, "circle_info", lambda s: len(s["devices"]) == 2, "propagation")
     print("PASS  restart, admin change, revocation and confirmed cleanup", flush=True)
+    await call(b, "circle_leave")
+    await until(a, "circle_info", lambda s: len(s["devices"]) == 1, "confirmed departure")
+    check(any(h["id"] == target for h in await call(b, "hosts")), "leaving erased local data")
+    check(not (await call(a, "circle_leave"))["joined"], "sole member could not leave")
+    print("PASS  confirmed departure, retained data and closure by final device", flush=True)
 
 
 async def main():

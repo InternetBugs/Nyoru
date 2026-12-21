@@ -233,6 +233,7 @@ impl Circle {
         }
         if next.roster.id != self.settings.roster.id {
             self.status.clear();
+            self.sent.clear();
         }
         self.settings = next;
         Ok(())
@@ -351,13 +352,6 @@ impl Circle {
                 );
                 Decision::Remove { id: target, clear }
             }
-            "circle_leave" => {
-                ensure!(self.joined(), "FORBIDDEN");
-                Decision::Remove {
-                    id: self.device.id.clone(),
-                    clear: false,
-                }
-            }
             "circle_recovery" => Decision::Recovery {
                 devices: serde_json::from_value(req["devices"].clone()).map_err(|_| invalid())?,
                 required: req["required"].as_u64().ok_or_else(invalid)? as usize,
@@ -386,18 +380,6 @@ impl Circle {
             _ => bail!("UNKNOWN_OPERATION"),
         };
         next.roster.append(&self.device, decision)?;
-        if op == "circle_leave" {
-            ensure!(
-                self.links
-                    .keys()
-                    .any(|peer| next.roster.members.contains_key(peer)),
-                "PEER_UNREACHABLE"
-            );
-            self.broadcast_exit(&next.roster)?;
-            next.roster = Roster::default();
-            next.cleared.clear();
-            next.receipts.clear();
-        }
         self.save(next)?;
         Ok(self.info())
     }
@@ -413,6 +395,7 @@ pub async fn handle(state: &Shared, req: &Value, op: &str) -> Result<Value> {
         "circle_invite" | "circle_join" | "circle_prepare" => pairing::start(state, req, op).await,
         "circle_confirm" | "circle_cancel" => state.lock().await.circle.confirm(req, op),
         "circle_public_ip" => public_ip().await,
+        "circle_leave" => network::leave(state).await,
         "circle_rpc" => network::request(state, req).await,
         "circle_rules" => sync::rules(&state.lock().await.circle),
         "circle_bin" => sync::bin(&state.lock().await.circle.db),

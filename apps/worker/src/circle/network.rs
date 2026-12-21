@@ -122,21 +122,6 @@ impl Circle {
         }
     }
 
-    pub(super) fn broadcast_exit(&self, roster: &Roster) -> Result<()> {
-        let mut sent = false;
-        for link in self.links.values().filter(|l| l.ready) {
-            sent |= link
-                .tx
-                .try_send(Frame::Log {
-                    base: self.settings.roster.head(),
-                    entries: roster.log[self.settings.roster.log.len()..].to_vec(),
-                })
-                .is_ok();
-        }
-        ensure!(sent, "PEER_UNREACHABLE");
-        Ok(())
-    }
-
     fn route_allowed(&self, from: &Card, target: &str, permit: Option<&str>) -> bool {
         if !self.settings.local.relay || self.settings.mode == "offline" || !self.active(target) {
             return false;
@@ -168,6 +153,54 @@ impl Circle {
     }
 }
 
+// A departure is final after a remaining member durably accepts our signed event.
+// If its reply is lost, the next authenticated membership exchange completes it.
+pub(super) async fn leave(state: &Shared) -> Result<Value> {
+    let mut w = state.lock().await;
+    let c = &mut w.circle;
+    ensure!(c.joined(), "FORBIDDEN");
+    if c.settings.roster.members.len() == 1 {
+        let mut next = c.settings.clone();
+        next.roster = Roster::default();
+        next.cleared.clear();
+        next.receipts.clear();
+        c.save(next)?;
+        return Ok(c.info());
+    }
+    let mut roster = c.settings.roster.clone();
+    let base = roster.head();
+    roster.append(
+        &c.device,
+        Decision::Remove {
+            id: c.device.id.clone(),
+            clear: false,
+        },
+    )?;
+    let mut sent = false;
+    for link in c.links.values().filter(|l| l.ready && l.head == base) {
+        sent |= link
+            .tx
+            .try_send(Frame::Log {
+                base: base.clone(),
+                entries: roster.log[c.settings.roster.log.len()..].to_vec(),
+            })
+            .is_ok();
+    }
+    ensure!(sent, "PEER_UNREACHABLE");
+    drop(w);
+    timeout(HANDSHAKE, async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let w = state.lock().await;
+            if w.circle.settings.roster.id != roster.id {
+                return w.circle.info();
+            }
+        }
+    })
+    .await
+    .context("RESULT_UNKNOWN")
+}
+
 fn bind(port: u16) -> Result<TcpListener> {
     let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
     socket.set_only_v6(false)?;
@@ -184,7 +217,10 @@ pub(super) async fn listen(state: &Shared) -> Result<()> {
     if c.listening {
         return Ok(());
     }
-    let port = c.settings.port;
+    let port = match std::env::var("NYORU_CIRCLE_PORT") {
+        Ok(value) => value.parse::<u16>().context("INVALID_ARGUMENT")?,
+        Err(_) => c.settings.port,
+    };
     let listener = if std::env::var_os("NYORU_CIRCLE_LOOPBACK").is_some() {
         TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?
     } else {
@@ -368,7 +404,14 @@ async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         return Ok(());
     }
     if header.pairing {
-        pairing::handshake(state, &mut socket, &header.card, None).await?;
+        let card: Card = timeout(HANDSHAKE, receive(&mut socket, 16384)).await??;
+        card.verify()?;
+        ensure!(
+            card.id == header.card.id && card.cert == header.card.cert,
+            "FORBIDDEN"
+        );
+        pairing::handshake(state, &mut socket, &card, None).await?;
+        return session(state, card, socket, via, false).await;
     }
     session(state, header.card, socket, via, false).await
 }
@@ -384,7 +427,16 @@ async fn connect(
 ) -> Result<Box<dyn Pipe>> {
     let (card, tls) = {
         let w = state.lock().await;
-        (w.circle.settings.local.clone(), w.circle.tls.clone())
+        // Routing happens before TLS. Do not expose hostnames or interface addresses
+        // until the peer has proved it controls the expected certificate.
+        let c = &w.circle;
+        let mut header = c.settings.local.clone();
+        header.name = "Nyoru".into();
+        header.system.clear();
+        header.addresses.clear();
+        header.serial = 0;
+        header.sign(&c.device)?;
+        (header, c.tls.clone())
     };
     let mut stream: Box<dyn Pipe> = if let Some(relay) = helper {
         let mut tcp = dial(&relay.addresses).await?;
@@ -440,6 +492,8 @@ pub(super) async fn join(
             continue;
         };
         let via = relay.map(|c| c.id.clone());
+        let card = state.lock().await.circle.settings.local.clone();
+        timeout(HANDSHAKE, send(&mut socket, &card)).await??;
         pairing::handshake(state, &mut socket, &peer, Some((ticket.clone(), tx))).await?;
         let _ = session(state, peer, socket, via, true).await;
         return Ok(());
@@ -639,7 +693,11 @@ async fn process(state: &Shared, peer: &str, id: Uuid, frame: Frame) -> Result<(
                     link.tx.try_send(Frame::Removed(proof))?;
                 }
             } else {
+                let departed = !next.roster.members.contains_key(peer);
                 c.save(next)?;
+                if departed {
+                    link.tx.try_send(Frame::Log { base, entries })?;
+                }
             }
         }
         Frame::Removed(receipt) => {

@@ -444,10 +444,14 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                 if old.value != record.value {
                     archive(&tx, &item, &record.value, "conflict")?;
                     archive(&tx, &item, &old.value, "conflict")?;
-                    if old.value.is_null()
-                        || (!record.value.is_null()
-                            && old.value.to_string() < record.value.to_string())
-                    {
+                    let keep_old = if item.starts_with("preference/recent.") {
+                        old.value.as_u64() > record.value.as_u64()
+                    } else {
+                        old.value.is_null()
+                            || (!record.value.is_null()
+                                && old.value.to_string() < record.value.to_string())
+                    };
+                    if keep_old {
                         record.value = old.value.clone();
                     }
                 }
@@ -478,6 +482,8 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                     || old.value["profile"]["fingerprint"] != record.value["profile"]["fingerprint"]
                     || old.value["profile"]["username"] != record.value["profile"]["username"]
                     || old.value["profile"]["host"] != record.value["profile"]["host"]
+                    || old.value["profile"]["port"] != record.value["profile"]["port"]
+                    || old.value["key"] != record.value["key"]
             }) {
                 reset_keys.push(id.to_owned());
                 tx.execute("DELETE FROM circle_vault WHERE id=?1", [id])?;
@@ -523,6 +529,11 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
         w.catalog.keys.remove(id);
         w.circle.credential_versions.remove(id);
         w.circle.sent.retain(|(_, host), _| host != id);
+    }
+    for id in &changed_hosts {
+        if known[&format!("host/{id}")].value.is_null() {
+            w.detach_host(id);
+        }
     }
     if !changed_hosts.is_empty() {
         w.sftp_pool.invalidate();
@@ -575,14 +586,15 @@ pub(super) fn clear_synced(w: &mut Workspace) -> Result<()> {
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    for item in items {
-        apply(&tx, &item, &Value::Null)?;
+    for item in &items {
+        apply(&tx, item, &Value::Null)?;
     }
-    tx.execute_batch(
-        "DELETE FROM circle_versions; DELETE FROM circle_bin; DELETE FROM circle_vault",
-    )?;
+    tx.execute_batch("DELETE FROM circle_versions; DELETE FROM circle_bin")?;
     tx.commit()?;
-    w.catalog.keys.clear();
+    for id in items.iter().filter_map(|item| item.strip_prefix("host/")) {
+        w.detach_host(id);
+        w.circle.credential_versions.remove(id);
+    }
     w.sftp_pool.invalidate();
     Ok(())
 }

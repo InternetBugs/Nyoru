@@ -447,6 +447,19 @@ impl Workspace {
                 .collect(),
         )
     }
+    pub(crate) fn detach_host(&mut self, id: &str) {
+        stop_forwards(&mut self.forwards, id);
+        stop_forwards(&mut self.reverse_forwards, id);
+        stop_forwards(&mut self.dynamic_forwards, id);
+        self.catalog.keys.remove(id);
+        self.circle.locked.remove(id);
+        self.sftp_pool.invalidate();
+        self.transfers.retain(|_, transfer| transfer.host_id != id);
+        self.pending_auth.retain(|_, (_, host, _, _)| host.id != id);
+        // An already running shell stays under the original Worker's control.
+        self.sessions.retain(|s| s.host != id || !s.ended());
+    }
+
     fn identity(&self, actor: &Actor) -> Value {
         json!({
             "id": actor.id,
@@ -572,17 +585,11 @@ impl Workspace {
                     !self.sessions.iter().any(|s| s.host == id && !s.ended()),
                     "HOST_BUSY"
                 );
-                stop_forwards(&mut self.forwards, id);
-                stop_forwards(&mut self.reverse_forwards, id);
-                stop_forwards(&mut self.dynamic_forwards, id);
                 if db.host(id)?.keychain {
                     nyoru_vault::platform_remove(id)?;
                 }
                 db.delete(id)?;
-                self.catalog.keys.remove(id);
-                self.sftp_pool.invalidate();
-                self.transfers.retain(|_, transfer| transfer.host_id != id);
-                self.sessions.retain(|s| s.host != id);
+                self.detach_host(id);
                 Ok(json!({"forgotten":true}))
             }
             "import_scan" if actor.owner => {
