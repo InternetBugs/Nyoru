@@ -530,13 +530,14 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
         host.protected = false;
         host.keychain = false;
         let key = if credential {
-            Some(
-                w.catalog
-                    .keys
-                    .get(id)
-                    .cloned()
-                    .ok_or_else(|| anyhow!("CREDENTIAL_REQUIRED"))?,
-            )
+            let key = w.catalog.keys.get(id).ok_or_else(|| anyhow!("CREDENTIAL_REQUIRED"))?;
+            // Check before sealing too. The recipient cannot inspect encrypted
+            // agent references, filesystem paths or interactive answers.
+            ensure!(
+                matches!(key, Credentials::Password { .. } | Credentials::Key { .. }),
+                "FORBIDDEN"
+            );
+            Some(key.clone())
         } else {
             None
         };

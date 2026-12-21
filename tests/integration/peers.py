@@ -106,6 +106,14 @@ async def pair(w, l, host_id):
 
 async def sync(w, l, host_id, selected):
     listener = await local(l, "peer_listen", kind="sync", bind=BIND)
+    if not selected:
+        for auth in ({"kind": "agent"}, {"kind": "keyfile", "path": "fixture-only"},
+                     {"kind": "keyboardinteractive", "answers": ["fixture-only"]}):
+            await local(w, "unlock", host_id=host_id, auth=auth)
+            for fields in ({}, {"vault_passphrase": uuid4().hex}):
+                await local(w, "peer_send", addr=listener["addr"], host_id=host_id,
+                            version=1, credential=True, denied=FORBIDDEN, **fields)
+        print("PASS  Local-only authentication cannot cross the pairing, even sealed")
     # In the control case both devices allow a credential but the sender omits it.
     options = {"credential": True} if selected else {}
     sent = await local(w, "peer_send", addr=listener["addr"], host_id=host_id,
