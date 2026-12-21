@@ -252,12 +252,15 @@ export async function bootstrap() {
   });
 }
 
-export async function switchDevice(remote?: Rpc, device?: string, name = "") {
+export async function switchDevice(remote?: Rpc, device?: string, name = "", requiredHost?: string) {
   if (!!remote === peer()) return;
   const rpc = remote ?? localCall;
   const me = await rpc<Identity>("whoami");
   if (remote && (!device || me.device !== device || !me.id.startsWith("circle@") || !me.owner || me.local)) throw new Error("无法确认执行设备身份。");
   const hosts = await rpc<HostSummary[]>("hosts");
+  if (requiredHost && !hosts.find(host => host.id === requiredHost)?.unlocked) {
+    throw new Error("请先在执行设备上完成主机同步，核对指纹并解锁。");
+  }
   const sessions = await rpc<SessionSummary[]>("sessions");
   revision++;
   if (remote) savedLayout = { tabs: tabs(), panes: panes(), selected: selected(), key: storageKey };
@@ -360,9 +363,7 @@ export async function useExecutor(host: HostSummary, id: string, remember: boole
     preferredExecutors.set(next);
   }
   if (target) {
-    await switchDevice(peerRpc(id), id, target.name);
-    const available = workspace().hosts.find(h => h.id === host.id);
-    if (!available?.unlocked) throw new Error("请先在执行设备上解锁主机。");
+    await switchDevice(peerRpc(id), id, target.name, host.id);
   } else if (!hostReady(host)) {
     panelHost.set(host.id);
     modal.set("unlock");

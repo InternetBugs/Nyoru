@@ -38,7 +38,8 @@ function RouteLine(p: { online: boolean }) {
 }
 
 export function Executor() {
-  const host = workspace().hosts.find(h => h.id === panelHost())!;
+  const host = workspace().hosts.find(h => h.id === panelHost());
+  if (!host) return <Panel title="选择执行设备"><Note warning text="此主机已移除。" /></Panel>;
   const devices = signal<Device[]>([]);
   const choice = signal(preferredExecutors()[host.id] || "");
   const remember = signal(false);
@@ -332,7 +333,8 @@ export function Pairing() {
                     onPress={() => approve("leave", "circle_leave", {})} /></If>
                 </If>
                 <If when={s().admin}>
-                  <Action small label={d().admin ? "取消管理权限" : "授予管理权限"} onPress={() => perform("circle_role", { id: d().id, admin: !d().admin })} />
+                  <Action small disabled={d().admin && s().devices.filter(v => v.admin).length === 1}
+                    label={d().admin ? "取消管理权限" : "授予管理权限"} onPress={() => perform("circle_role", { id: d().id, admin: !d().admin })} />
                   <If when={!d().local}>
                     <Action small danger label={confirm() === "remove" ? "确认移除" : "移除设备"} onPress={() => approve("remove", "circle_remove", { id: d().id })} />
                     <Action small danger label={confirm() === "clear" ? "确认移除并清空同步数据" : "移除并清空"} onPress={() => approve("clear", "circle_remove", { id: d().id, clear: true })} />
