@@ -1,4 +1,4 @@
-import { open } from "nsh/test";
+import { open, type Platform } from "nsh/test";
 import type { Frame, RpcArgs } from "./src/model";
 
 export function sample(id = "demo", owner = true): Frame {
@@ -9,12 +9,14 @@ export function sample(id = "demo", owner = true): Frame {
 
 export async function fixture(sessions: Frame[] = [], respond?: (op: string, r: RpcArgs) => unknown,
   options: { invitation?: string; clipboard?: string; storage?: Record<string, string>; width?: number;
-    stunIp?: (region: string, ipv6: boolean) => Promise<string> } = {}) {
+    stunIp?: (region: string, ipv6: boolean) => Promise<string>;
+    platform?: Platform; readPrivateKey?: (path: string) => Promise<string> } = {}) {
   const requests: (RpcArgs & { op: string })[] = [];
   const app = await open("./App.tsx", {
     width: 1200, height: 800, ...options,
     modules: { "nyoru-native": {
       "Nyoru.invitation": async () => options.invitation ?? "",
+      "Nyoru.readPrivateKey": options.readPrivateKey ?? (async () => { throw new Error("未提供测试私钥"); }),
       "Nyoru.stunIp": options.stunIp ?? (async () => ""),
       "Nyoru.desktopSettings": async () => "{}",
       "Nyoru.start": async () => "test-home",

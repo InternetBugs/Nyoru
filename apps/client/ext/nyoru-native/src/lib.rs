@@ -6,6 +6,7 @@ mod stun;
 use std::{
     env,
     fs::{File, TryLockError},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -68,6 +69,24 @@ impl Nyoru {
             let _ = action;
             Ok("{}".into())
         }
+    }
+
+    /// Desktop file drops carry paths. Only return a bounded private key to the form.
+    pub async fn read_private_key(path: String) -> Result<String, String> {
+        const LIMIT: u64 = 128 * 1024;
+        let path = Path::new(&path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err("请拖入本机的私钥文件。".into());
+        }
+        let file = File::open(path).map_err(|_| "无法打开私钥文件，请检查读取权限。")?;
+        let mut pem = String::new();
+        file.take(LIMIT + 1)
+            .read_to_string(&mut pem)
+            .map_err(|_| "无法读取私钥，请检查文件格式。")?;
+        if pem.len() > LIMIT as usize || !pem.contains("PRIVATE KEY-----") {
+            return Err("请选择 128 KiB 以内的 SSH 私钥文件。".into());
+        }
+        Ok(pem)
     }
 
     /// Stage one download beside its chosen destination. Existing files stay untouched.

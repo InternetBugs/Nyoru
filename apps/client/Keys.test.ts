@@ -61,6 +61,65 @@ test("imports a selected file without rendering or caching the private text", as
   expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
 });
 
+test("pastes multiline key material and sends it only after confirming the vault passphrase", async () => {
+  const pem = ["-----BEGIN OPENSSH PRIVATE KEY-----", "synthetic-only", "-----END OPENSSH PRIVATE KEY-----", ""].join("\n");
+  const { app, requests } = await fixture([], op => {
+    if (op === "ssh_key_list") return { ok: true, data: [] };
+    if (op === "ssh_key_import") return { ok: true, data: key };
+  });
+  await app.press("id:nav-keys");
+  await app.press("导入私钥");
+  await app.paste("私钥", { text: key.public_key });
+  expect(app.count("text:确认导入")).toBe(0);
+  await app.clear("私钥");
+  await app.paste("私钥", { text: pem });
+  await app.paste("公钥", { text: key.public_key });
+  await app.paste("证书", { text: "fixture-certificate\n" });
+  await app.type("原私钥口令，未加密可留空", "original");
+  await app.type("密钥保管口令，至少 8 个字符", phrase);
+  await app.type("再次输入密钥保管口令", phrase);
+  expect(requests.some(r => r.op === "ssh_key_import")).toBe(false);
+  await app.press("确认导入");
+  const request = requests.find(r => r.op === "ssh_key_import");
+  expect(request).toMatchObject({ pem, public_key: key.public_key, certificate: "fixture-certificate",
+    passphrase: "original", key_passphrase: phrase });
+  expect(request?.name).toBe(undefined);
+  expect(JSON.stringify(app.storage())).not.toContain("synthetic-only");
+});
+
+test("accepts a single dropped file from the host drawer and keeps a custom name", async () => {
+  const paths: string[] = [];
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [host] };
+    if (op === "ssh_key_list") return { ok: true, data: [] };
+    if (op === "ssh_key_import") return { ok: true, data: key };
+  }, { width: 840, platform: "windows", readPrivateKey: async path => {
+    paths.push(path);
+    return "fixture PRIVATE KEY----- synthetic-only";
+  } });
+  await app.press("id:manage-dev");
+  await app.press("更换凭据");
+  await app.press("密钥库");
+  await app.press("导入私钥到密钥库");
+  const uri = "file:///C:/fixture/dev%20key";
+  await app.dropFiles("id:key-file-drop", [uri, uri]);
+  expect(paths.length).toBe(0);
+  await app.type("密钥名称", "custom");
+  await app.dropFiles("id:key-file-drop", [uri]);
+  await app.waitFor("text:移除");
+  expect(paths.length).toBe(1);
+  expect(paths[0].endsWith("dev key")).toBe(true);
+  expect(app.texts().join("")).not.toContain("synthetic-only");
+  await app.press("移除");
+  expect(app.count("text:确认导入")).toBe(0);
+  await app.dropFiles("id:key-file-drop", [uri]);
+  await app.type("密钥保管口令，至少 8 个字符", phrase);
+  await app.type("再次输入密钥保管口令", phrase);
+  await app.press("确认导入");
+  await app.waitFor("id:key-key-1");
+  expect(requests.find(r => r.op === "ssh_key_import")).toMatchObject({ name: "custom", pem: "fixture PRIVATE KEY----- synthetic-only" });
+});
+
 test("switches credentials in the host drawer and opens the saved profile", async () => {
   const { app, requests } = await fixture([], op => {
     if (op === "hosts") return { ok: true, data: [host] };

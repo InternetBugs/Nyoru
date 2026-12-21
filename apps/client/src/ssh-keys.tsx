@@ -1,6 +1,9 @@
 import { Buffer } from "buffer";
-import { Clipboard, Picker, Text, View, cleanup, signal } from "nsh";
+import { Canvas, Picker, Text, View, cleanup, computed, signal } from "nsh";
 import { Input } from "nsh/base";
+import { Nyoru } from "nyoru-native";
+import { basename } from "path";
+import { fileURLToPath } from "url";
 import { localCall } from "./client";
 import { busy, clearError, identity, peer, refresh, run, showPanel, workspace } from "./session-state";
 import { theme } from "./theme";
@@ -32,55 +35,171 @@ export async function pickPrivateKey() {
   return { name: item.name, pem: await item.file.text() };
 }
 
+function KeyFileDrop(p: { load: (pem: string, name: string) => void }) {
+  const dragging = signal(false);
+  const pick = () => run(async () => {
+    const picked = await pickPrivateKey();
+    if (picked) p.load(picked.pem, picked.name);
+  });
+  return <View class="gap-4 rounded-[10px] p-3.5" style={{ backgroundColor: theme().bgSurface }}>
+    <View testID="key-file-drop" role="button" accessibilityLabel="拖放私钥文件" disabled={busy()}
+      onPress={pick}
+      onFileDragEnter={() => dragging.set(!busy())} onFileDragLeave={() => dragging.set(false)}
+      onFileDrop={e => {
+        dragging.set(false);
+        void run(async () => {
+          if (e.uris.length !== 1 || e.links.length || !e.uris[0].startsWith("file:///")) {
+            throw new Error("请一次拖入一个本机私钥文件。");
+          }
+          const path = fileURLToPath(e.uris[0]);
+          p.load(await Nyoru.readPrivateKey(path), basename(path));
+        });
+      }}
+      class="h-28 items-center justify-center gap-2.5 rounded-[8px] border"
+      style={{ borderStyle: "dashed", borderColor: dragging() ? theme().accent : theme().borderStrong,
+        backgroundColor: dragging() ? theme().accentSoft : theme().bgSurface }}>
+      <Canvas style={{ width: 40, height: 50, pointerEvents: "none" }} draw={cx => {
+        cx.strokeStyle = theme().textMuted;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+        cx.setLineDash([1.5, 2.5]);
+        cx.beginPath();
+        cx.roundRect(15, 1, 21, 25, 3);
+        cx.stroke();
+        cx.setLineDash([]);
+        cx.lineWidth = 1.8;
+        cx.beginPath();
+        cx.moveTo(21.5, 13);
+        cx.lineTo(29.5, 13);
+        cx.moveTo(25.5, 9);
+        cx.lineTo(25.5, 17);
+        cx.stroke();
+        cx.beginPath();
+        cx.roundRect(3, 23, 21, 26, 3);
+        cx.fillStyle = dragging() ? theme().accentSoft : theme().bgSurface;
+        cx.fill();
+        cx.stroke();
+        cx.strokeStyle = theme().importAccent?.normal ?? theme().accent;
+        cx.beginPath();
+        cx.moveTo(27, 35);
+        cx.lineTo(18, 35);
+        cx.lineTo(18, 44);
+        cx.moveTo(18, 35);
+        cx.lineTo(28, 45);
+        cx.stroke();
+      }} />
+      <Text class="text-sm" style={{ color: dragging() ? theme().accentLabel : theme().textSecondary }}>
+        {dragging() ? "松开以载入私钥" : "将私钥文件拖放到这里"}
+      </Text>
+    </View>
+    <Action accent={theme().importAccent ?? true} label="从密钥文件导入" hint="选择私钥文件" disabled={busy()} onPress={pick} />
+  </View>;
+}
+
+function privateKeyError(text: string) {
+  if (Buffer.byteLength(text, "utf8") > limit) return "私钥不能超过 128 KiB。";
+  if (!text.includes("PRIVATE KEY-----")) return "请填写完整的 SSH 私钥，公钥请填在下方。";
+  return "";
+}
+
 function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey) => void }) {
   const name = signal("");
-  const source = signal("");
+  const file = signal("");
+  const pem = signal("");
+  const publicKey = signal("");
+  const certificate = signal("");
   const original = signal("");
   const pass = signal("");
   const repeat = signal("");
-  let pem = "";
-  cleanup(() => { pem = ""; original.set(""); pass.set(""); repeat.set(""); });
-  function load(text: string, file?: string) {
-    if (Buffer.byteLength(text, "utf8") > limit || !text.includes("PRIVATE KEY-----")) {
-      throw new Error("请选择 128 KiB 以内的 SSH 私钥。公钥文件不能用于登录。");
-    }
-    pem = text;
-    source.set(file || "已粘贴私钥");
-    if (file && !name()) name.set(file.slice(0, 64));
+  const problem = computed(() => pem() ? privateKeyError(pem()) : "");
+  const ready = () => !!pem() && !problem();
+  function clearPassphrases() {
     original.set("");
+    pass.set("");
+    repeat.set("");
   }
-  const valid = () => !!name().trim() && (!p.importing || !!source()) &&
+  function fileLabel(filename: string) {
+    const label = Array.from(filename).slice(0, 64).join("");
+    return Buffer.byteLength(label, "utf8") <= 128 ? label : "";
+  }
+  function changeKey(text: string, filename = "") {
+    if (filename || file()) {
+      if (!name().trim() || name() === fileLabel(file())) name.set(fileLabel(filename));
+    }
+    file.set(filename);
+    pem.set(text);
+    clearPassphrases();
+  }
+  cleanup(() => { pem.set(""); clearPassphrases(); });
+  const valid = () => (p.importing ? ready() : !!name().trim()) &&
     !!pass().trim() && Array.from(pass()).length >= 8 && pass() === repeat();
   const save = () => run(async () => {
     if (!valid()) return;
+    if (Buffer.byteLength(name().trim(), "utf8") > 128) throw new Error("密钥名称过长，请缩短后重试。");
+    if (Buffer.byteLength(publicKey(), "utf8") > limit || Buffer.byteLength(certificate(), "utf8") > limit) {
+      throw new Error("公钥和证书各自不能超过 128 KiB。");
+    }
     const key = await localCall<SshKey>(p.importing ? "ssh_key_import" : "ssh_key_generate", {
-      name: name().trim(), key_passphrase: pass(),
-      ...(p.importing ? { pem, passphrase: original() || undefined } : {}),
+      name: name().trim() || undefined, key_passphrase: pass(),
+      ...(p.importing ? {
+        pem: pem(), passphrase: original() || undefined,
+        public_key: publicKey().trim() || undefined, certificate: certificate().trim() || undefined,
+      } : {}),
     });
     p.added(key);
   });
-  return <View class="gap-3 rounded-[10px] border p-4" style={{ maxWidth: 520, borderColor: theme().border, backgroundColor: theme().bgSurface }}>
-    <Title text={p.importing ? "导入 SSH 私钥" : "生成 Ed25519 密钥"} />
-    <Field autoFocus label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
-    <If when={p.importing}>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Action small icon="upload" label="选择私钥文件" disabled={busy()} onPress={() => void run(async () => {
-          const picked = await pickPrivateKey();
-          if (picked) load(picked.pem, picked.name);
-        })} />
-        <Action small label="粘贴私钥" disabled={busy()} onPress={() => void run(async () => load(await Clipboard.readText() ?? ""))} />
-        <Text class="min-w-0 flex-1 text-xs" style={{ color: theme().mint, numberOfLines: 1 }}>{source()}</Text>
-      </View>
-      <Field secret label="原私钥口令，未加密可留空" value={original()} set={original.set} readonly={busy()} />
+  return <View class={p.importing ? "w-full self-center gap-3.5" : "gap-3 rounded-[10px] border p-4"}
+    style={p.importing ? { maxWidth: 336 } : { maxWidth: 520, borderColor: theme().border, backgroundColor: theme().bgSurface }}>
+    <If when={!p.importing}>
+      <Title text="生成 Ed25519 密钥" />
+      <Field autoFocus label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
     </If>
-    <Field secret label="密钥保管口令，至少 8 个字符" value={pass()} set={pass.set} readonly={busy()} />
-    <Field secret label="再次输入密钥保管口令" value={repeat()} set={repeat.set} readonly={busy()} submit={save} />
-    <If when={!!repeat() && repeat() !== pass()}><Note warning text="两次输入的口令不同。" /></If>
-    <Note text="私钥在本机加密保存。锁定主机或重启后台后，需用保管口令解锁。" />
-    <View class="flex-row justify-end gap-2">
-      <Action label="取消" disabled={busy()} onPress={p.close} />
-      <Action accent label={p.importing ? "确认导入" : "生成密钥"} disabled={busy() || !valid()} onPress={save} />
-    </View>
+    <If when={p.importing}>
+      <View class="h-[52px] flex-row items-center gap-2.5 rounded-[10px] px-4" style={{ backgroundColor: theme().bgSurface }}>
+        <Icon name="lock" size={18} />
+        <Text class="flex-1 text-sm font-medium" style={{ color: theme().textSecondary }}>个人密钥库</Text>
+        <Action small quiet label="" hint="取消导入" icon="close" disabled={busy()} onPress={p.close} />
+      </View>
+      <View class="gap-2.5 rounded-[10px] p-3.5" style={{ backgroundColor: theme().bgSurface }}>
+        <Field compact label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
+        <If when={!file()}>
+          <Field compact secret multiline label="私钥" placeholder="私钥 *" value={pem()} set={changeKey} max={limit + 1} readonly={busy()} />
+          <If when={!!problem()}><Note warning text={problem()} /></If>
+        </If>
+        <If when={!!file()}>
+          <View class="flex-row items-center gap-2 rounded-[8px] border p-2.5" style={{ borderColor: theme().border }}>
+            <Icon name="key" color={theme().mint} />
+            <Text class="min-w-0 flex-1 text-sm" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{file()}</Text>
+            <Action small quiet label="移除" disabled={busy()} onPress={() => changeKey("")} />
+          </View>
+        </If>
+        <Field compact multiline label="公钥" value={publicKey()} set={publicKey.set} max={limit + 1} readonly={busy()} />
+        <Field compact multiline label="证书" value={certificate()} set={certificate.set} max={limit + 1} readonly={busy()} />
+      </View>
+      <If when={!ready()}>
+        <KeyFileDrop load={(text, filename) => {
+          const message = privateKeyError(text);
+          if (message) throw new Error(message);
+          changeKey(text, filename);
+        }} />
+      </If>
+    </If>
+    <If when={!p.importing || ready()}>
+      <View class={p.importing ? "gap-2.5 rounded-[10px] p-3.5" : "gap-3"} style={{ backgroundColor: theme().bgSurface }}>
+        <If when={p.importing}>
+          <Field compact secret label="原私钥口令，未加密可留空" value={original()} set={original.set} readonly={busy()} />
+        </If>
+        <Field compact={p.importing} secret label="密钥保管口令，至少 8 个字符" value={pass()} set={pass.set} readonly={busy()} />
+        <Field compact={p.importing} secret label="再次输入密钥保管口令" value={repeat()} set={repeat.set} readonly={busy()} submit={save} />
+        <If when={!!repeat() && repeat() !== pass()}><Note warning text="两次输入的口令不同。" /></If>
+        <If when={!p.importing}><Note text="私钥在本机加密保存。锁定主机或重启后台后，需用保管口令解锁。" /></If>
+        <View class="flex-row justify-end gap-2">
+          <Action label="取消" disabled={busy()} onPress={p.close} />
+          <Action accent={p.importing ? theme().importAccent ?? true : true}
+            label={p.importing ? "确认导入" : "生成密钥"} disabled={busy() || !valid()} onPress={save} />
+        </View>
+      </View>
+    </If>
   </View>;
 }
 
@@ -168,7 +287,7 @@ export function KeyLibrary(p: { width: number }) {
     [k.name, k.algorithm, k.fingerprint].join(" ").toLowerCase().includes(query().trim().toLowerCase()));
   const columns = () => !grid() || p.width < 570 ? "100%" : p.width < 860 ? "48%" : "32%";
   const cancel = () => { form.set(""); clearError(); };
-  return <Panel title="SSH 密钥" wide>
+  return <Panel title={form() === "import" ? "导入 SSH 私钥" : "SSH 密钥"} wide>
     <If when={!form()}>
       <View class="flex-row flex-wrap items-center gap-2">
         <Action icon="plus" label="新建密钥" accent disabled={busy()} onPress={() => form.set("new")} />
@@ -212,9 +331,11 @@ export function KeyPicker(p: { id: string; select: (id: string) => void }) {
       <Action small quiet icon="plus" label="导入私钥到密钥库" disabled={busy()} onPress={() => { p.select(""); adding.set(true); }} />
     </If>
     <If when={adding()}>
-      <KeyForm importing close={() => adding.set(false)} added={item => {
-        list.set([item, ...list()]); query.set(""); p.select(item.id); adding.set(false);
-      }} />
+      <View class="rounded-[10px] p-2.5" style={{ backgroundColor: theme().bgCanvas }}>
+        <KeyForm importing close={() => { clearError(); adding.set(false); }} added={item => {
+          list.set([item, ...list()]); query.set(""); p.select(item.id); adding.set(false);
+        }} />
+      </View>
     </If>
   </View>;
 }

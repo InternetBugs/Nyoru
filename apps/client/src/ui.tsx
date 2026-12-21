@@ -110,13 +110,15 @@ export function StatusDot(p: { color: string; size?: number; pulse?: "slow" | "a
 
 export function Action(p: {
   label: string; icon?: IconName; onPress: () => void; disabled?: boolean; id?: string;
-  accent?: boolean; danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string; pressEffect?: boolean;
+  accent?: boolean | { normal: string; hover: string };
+  danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string; pressEffect?: boolean;
 }) {
   const hovered = signal(false);
   const bg = () => {
     const t = theme();
     if (p.disabled && p.accent) return t.bgSurfaceActive;
     if (p.danger) return hovered() && !p.disabled ? t.dangerHover : t.dangerSoft;
+    if (typeof p.accent === "object") return hovered() ? p.accent.hover : p.accent.normal;
     if (p.accent) return hovered() && !p.disabled ? t.accentHover : t.accent;
     if (p.selected) return t.accentSoft;
     if (p.quiet) return hovered() && !p.disabled ? t.bgSurfaceHover : "transparent";
@@ -180,13 +182,17 @@ export function fieldStyle() {
 export function Field(p: {
   value: string; set: (value: string) => void; label: string; multiline?: boolean;
   secret?: boolean; submit?: () => void; readonly?: boolean; autoFocus?: boolean; id?: string; max?: number;
+  compact?: boolean; placeholder?: string;
 }) {
+  const focused = signal(false);
   return <View class="gap-1.5">
-    <Text class="text-xs font-medium" style={{ color: theme().textSecondary }}>{p.label}</Text>
+    <If when={!p.compact}>
+      <Text class="text-xs font-medium" style={{ color: theme().textSecondary }}>{p.label}</Text>
+    </If>
     <Input
       testID={p.id}
       value={p.value}
-      placeholder={p.label}
+      placeholder={p.placeholder ?? p.label}
       accessibilityLabel={p.label}
       onChange={e => p.set(e.value)}
       autoCapitalize="none"
@@ -199,8 +205,13 @@ export function Field(p: {
       autoFocus={p.autoFocus}
       maxLength={p.max}
       onSubmit={() => p.submit?.()}
-      style={fieldStyle()}
-      class={fieldClass + (p.multiline ? " h-28" : "")}
+      onFocus={() => focused.set(true)}
+      onBlur={() => focused.set(false)}
+      style={p.compact ? {
+        ...fieldStyle(), height: p.multiline ? 90 : 36, backgroundColor: theme().bgSurface,
+        borderColor: focused() ? theme().accent : theme().border,
+      } : fieldStyle()}
+      class={fieldClass + (p.multiline && !p.compact ? " h-28" : "")}
     />
   </View>;
 }

@@ -27,6 +27,7 @@ export interface ThemePalette {
   accentBorder: string;
   accentText: string;
   accentLabel: string;
+  importAccent?: { normal: string; hover: string };
   mint: string;
   mintSoft: string;
   mintBorder: string;
@@ -159,6 +160,7 @@ const light: ThemePalette = {
   accentBorder: "#C8BDF7",
   accentText: "#FFFFFF",
   accentLabel: "#4E3BB8",
+  importAccent: { normal: "#1E8FF5", hover: "#137CDB" },
   mint: "#0E8F6B",
   mintSoft: "#E1F5EE",
   mintBorder: "#A5DEC9",
