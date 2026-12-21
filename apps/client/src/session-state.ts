@@ -33,6 +33,14 @@ export type AuthChallenge = {
   prompts: { prompt: string; echo: boolean }[];
 };
 export const pendingChallenge = signal<AuthChallenge | null>(null);
+export type ConnectionAttempt = {
+  id: string;
+  host: HostSummary;
+  answering: boolean;
+  started: number;
+  failure?: { code: string; message: string; elapsed: number };
+};
+export const connection = signal<ConnectionAttempt | null>(null);
 export const activeSession = computed(() => session(selected()));
 export const activeStream = computed(() => streams().find(s => s.id === selected()));
 export const activeFrame = computed(() => activeStream()?.frame());
@@ -139,7 +147,13 @@ export function showPanel(name: string, host = activeSession()?.host_id ?? "") {
   modal.set(name);
 }
 
-export function dismiss() { modal.set(""); initialTarget.set(undefined); if (!canQuery()) clearError(); }
+export function dismiss() {
+  modal.set("");
+  connection.set(null);
+  pendingChallenge.set(null);
+  initialTarget.set(undefined);
+  if (!canQuery()) clearError();
+}
 
 export function connectSsh(raw = "") {
   if (busy() || peer() || !online() || modal() || identity()?.demo) return;
@@ -245,11 +259,39 @@ export async function switchDevice(remote?: Rpc, device?: string) {
   }
 }
 
+function connectionHost(op: string, args: Record<string, unknown>) {
+  if (peer() || !identity()?.local || identity()?.demo) return;
+  if (op === "auth_respond") return connection()?.host;
+  if (op === "open") return workspace().hosts.find(h => h.id === args.host_id);
+  if (op === "quick_open") {
+    const host = String(args.host);
+    return { id: "", name: host, host, username: String(args.username), port: Number(args.port) };
+  }
+}
+
 export async function openTerminal(op: "open" | "branch" | "quick_open" | "auth_respond", args: Record<string, unknown>) {
-  const res = await call<SessionSummary | ({ auth_pending: true } & AuthChallenge)>(
-    op,
-    op === "auth_respond" ? args : { ...args, cols: 100, rows: 30 },
-  );
+  const host = connectionHost(op, args);
+  const attempt = host && { id: crypto.randomUUID(), host, answering: op === "auth_respond", started: Date.now() };
+  if (attempt) {
+    connection.set(attempt);
+    modal.set("connecting");
+  }
+  let res: SessionSummary | ({ auth_pending: true } & AuthChallenge);
+  try {
+    res = await call(op, {
+      ...args,
+      ...(op === "auth_respond" ? {} : { cols: 100, rows: 30 }),
+      ...(attempt ? { connection_id: attempt.id } : {}),
+    });
+    if (!("auth_pending" in res) && !sshOnly(res)) throw new Error("后台没有返回 SSH 会话，请检查服务版本。");
+  } catch (cause) {
+    if (attempt) {
+      pendingChallenge.set(null);
+      const code = cause instanceof RpcError ? cause.code : "INVALID_REPLY";
+      connection.set({ ...attempt, failure: { code, message: describeError(cause), elapsed: Date.now() - attempt.started } });
+    }
+    throw cause;
+  }
   if ("auth_pending" in res && res.auth_pending) {
     pendingChallenge.set({
       challenge_id: res.challenge_id,
@@ -261,8 +303,6 @@ export async function openTerminal(op: "open" | "branch" | "quick_open" | "auth_
     return;
   }
   const next = res as SessionSummary;
-  if (!sshOnly(next)) throw new Error("后台没有返回 SSH 会话，请检查服务版本。");
-  pendingChallenge.set(null);
   revision++;
   updateSession(next);
   dismiss();

@@ -68,7 +68,7 @@ export function Connect() {
   const login = loginFields(host);
   const stored = !!host?.keychain || !!host?.protected;
   const connect = signal(!adding);
-  const ephemeral = signal(false);
+  const ephemeral = signal(modal() === "retry-quick");
   function target() {
     if (!address().trim() || !/^\d+$/.test(port()) || Number(port()) < 1 || Number(port()) > 65535) throw new Error("请填写主机地址和有效端口。");
     return { host: address().trim(), port: Number(port()), jump: [...route()].reverse() };
@@ -95,11 +95,13 @@ export function Connect() {
       await openTerminal("quick_open", { host: t.host, port: t.port, username: username().trim(), fingerprint: fp(), auth: login.auth() });
       return;
     }
-    const record = host ? { host_id: host.id } : { ...target(), username: username().trim(),
+    const record = host ? { host_id: host.id, username: username().trim() } : { ...target(), username: username().trim(),
       name: name().trim() || address().trim(), tags: tags().trim(), group: group().trim() || null };
     const credentials = stored ? { vault_passphrase: login.vault() || undefined } : login.fields();
-    const bind = host && !stored && !host.ssh_key_id && (login.method() === "密钥库" || login.storage() !== "仅本次");
-    const next = await call<HostSummary>(host ? bind ? "edit_host" : "unlock" : "add_host",
+    const bind = host && !stored && !host.ssh_key_id &&
+      (!host.username || login.method() === "密钥库" || login.storage() !== "仅本次");
+    const operation = !host ? "add_host" : bind ? "edit_host" : "unlock";
+    const next = await call<HostSummary>(operation,
       { ...record, fingerprint: fp(), ...credentials });
     dismiss();
     await refresh();
@@ -145,6 +147,8 @@ export function Connect() {
             <View class="flex-1"><Field value={tags()} set={tags.set} label="标签，可用逗号分隔" max={500} /></View>
           </View>
         </If>
+      </If>
+      <If when={!host?.username}>
         <Title text="SSH 登录" />
         <Field value={username()} set={username.set} label="登录用户" max={128} />
       </If>

@@ -15,7 +15,7 @@ const readOperations = new Set([
   "file_list", "file_read", "file_download", "file_transfer_status", "import_scan",
   "snippet_list", "resources", "approval_list", "recovery_list", "forward_list",
   "reverse_list", "reminder_list", "extension_list", "recording_list", "recording_read",
-  "backup_config_get", "ssh_key_list", "system_known_hosts", "system_ssh_scan",
+  "backup_config_get", "ssh_key_list", "system_known_hosts", "system_ssh_scan", "connection_log",
 ]);
 
 export class RpcError extends Error {

@@ -4,6 +4,7 @@ import { dueSoon, waiting } from "./alerts";
 import { Input, ContextMenu, Popover } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
+import { ConnectionView } from "./connection";
 import { KeyLibrary, canManageKeys } from "./ssh-keys";
 import { canExchangeHosts, ExportHosts, HostExchangeActions } from "./host-exchange";
 import { Pairing } from "./pairing";
@@ -24,7 +25,7 @@ import { nextThemeChoice, theme, themeChoice, themeLabel } from "./theme";
 import { animateLayout, springEnter, springTransition, springs } from "./motion";
 import { Action, Field, Icon, Note, Panel, Reveal, StatusDot, Title, fieldClass, fieldStyle, registerPanelModeResolver, type IconName, type PanelMode } from "./ui";
 import {
-  activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, control,
+  activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, connection, control,
   dismiss, error, focused, identity, inspector, modal, online, openHost, addHost, connectSsh, paletteOpen, paneMaximized, panes, pendingChallenge, queryResult,
   panelHost, peer, refresh, report, run, selectSession, selected, session, sessionTitles, showPanel, sidebar, split, streams, switchDevice, tabs, viewingHome, workspace,
 } from "./session-state";
@@ -36,7 +37,7 @@ const libraryGroup = signal("");
 const libraryView = signal<LibraryView>("list");
 const collabExpanded = signal(false);
 
-const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys"]);
+const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys", "connecting"]);
 const drawerModals = new Set(["files", "memory", "resources", "collab", "host", "add-host"]);
 const isSnippetDrawer = () => modal() === "snippets" && !!selected() && !viewingHome();
 const currentPanelMode = (): PanelMode => {
@@ -251,6 +252,12 @@ function TitleBar() {
     <Scroll horizontal class="min-w-0 flex-1">
       <View class="flex-row items-center gap-1 pr-2">
         <Each of={tabs()}>{id => <TabItem id={id()} />}</Each>
+        <If when={modal() === "connecting" && !!connection()}>
+          <View class="h-[30px] max-w-[200px] flex-row items-center gap-2 rounded-[6px] px-3" style={{ backgroundColor: theme().bgSurfaceActive }}>
+            <StatusDot color={connection()?.failure ? theme().danger : theme().accent} pulse={connection()?.failure ? undefined : "slow"} />
+            <Text class="min-w-0 text-xs font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{connection()?.host.name}</Text>
+          </View>
+        </If>
         <If when={!peer() && !identity()?.demo}>
           <Action small quiet icon="plus" label="" hint="新标签" disabled={!online() || busy()} onPress={() => connectSsh()} />
         </If>
@@ -1033,6 +1040,10 @@ function HostLibrary() {
 
 function GlobalViews() {
   return <>
+    <If when={modal() === "connecting" && !!connection()}>
+      <Each of={connection() ? [connection()!] : []} key={attempt => attempt.id}>{attempt =>
+        <ConnectionView attempt={attempt()} />}</Each>
+    </If>
     <If when={modal() === "ssh-keys" && canManageKeys()}><KeyLibrary width={contentWidth()} /></If>
     <If when={modal() === "devices"}><Pairing /></If>
     <If when={modal() === "preferences"}><Preferences /></If>
@@ -1199,7 +1210,7 @@ export function WorkspaceShell() {
     <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>
     <If when={modal() === "reminders"}><Reminders /></If>
     <If when={modal() === "handoff" || modal() === "disconnect"}><SessionDialog /></If>
-    <If when={modal() === "new-host" || modal() === "unlock"}><Connect /></If>
+    <If when={modal() === "new-host" || modal() === "unlock" || modal() === "retry-quick"}><Connect /></If>
     <If when={modal() === "host-sessions"}><HostSessions /></If>
     <If when={modal() === "import" && canExchangeHosts()}><ImportHosts /></If>
     <If when={modal() === "export" && canExchangeHosts()}><ExportHosts /></If>

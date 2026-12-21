@@ -93,3 +93,26 @@ test("unlocks a bound host directly, without fetching the private key", async ()
   expect(requests.find(r => r.op === "unlock")?.auth).toEqual({ kind: "saved_key", key_id: key.id, passphrase: phrase });
   expect(requests.some(r => r.op === "ssh_key_list")).toBe(false);
 });
+
+test("completes an imported profile without a user and pins the server before linking a key", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "hosts") return { ok: true, data: [{ ...host, fingerprint: "", username: "", unlocked: false }] };
+    if (op === "probe") return { ok: true, data: { fingerprint: host.fingerprint } };
+    if (op === "ssh_key_list") return { ok: true, data: [key] };
+    if (op === "edit_host") return { ok: true, data: host };
+  });
+  await app.press("id:host-dev");
+  await app.press("读取指纹");
+  expect(app.count("text:密钥库")).toBe(0);
+  await app.press("我已核对指纹");
+  await app.type("登录用户", "dev");
+  await app.press("密钥库");
+  await app.press("id:key-key-1");
+  await app.type("密钥保管口令", phrase);
+  await app.press("解锁");
+  await app.waitFor("id:tty-term1");
+  expect(requests.find(r => r.op === "edit_host")).toMatchObject({
+    host_id: host.id, username: "dev", fingerprint: host.fingerprint,
+    auth: { kind: "saved_key", key_id: key.id, passphrase: phrase },
+  });
+});
