@@ -356,7 +356,27 @@ fn send_changes(w: &mut Workspace, peer: &str, versions: BTreeMap<String, Clock>
     let known = capture(w)?;
     let mut updates = BTreeMap::new();
     let mut credentials = BTreeMap::new();
-    for (item, record) in known {
+    let mut size = 0;
+    // Keep each frame well below the transport ceiling. Send referenced keys
+    // before hosts, dependent rows after hosts and deleted keys last.
+    let mut ordered: Vec<_> = known.into_iter().collect();
+    ordered.sort_by_key(|(item, record)| match item.split_once('/') {
+        Some(("key", _)) if record.value.is_null() => 3,
+        Some(("key", _)) => 0,
+        Some(("host", _)) => 1,
+        _ => 2,
+    });
+    for (item, record) in ordered {
+        if size >= 4 * 1024 * 1024 {
+            network::sync_send(
+                &w.circle,
+                peer,
+                json!({"updates":updates,"credentials":credentials}),
+            )?;
+            updates.clear();
+            credentials.clear();
+            size = 0;
+        }
         if !versions
             .get(&item)
             .is_some_and(|clock| dominates(clock, &record.version))
@@ -369,6 +389,7 @@ fn send_changes(w: &mut Workspace, peer: &str, versions: BTreeMap<String, Clock>
             for raw in query.query_map([&item], |r| r.get::<_, String>(0))? {
                 outgoing.conflicts.push(serde_json::from_str(&raw?)?);
             }
+            size += item.len() + serde_json::to_vec(&outgoing)?.len() + 8;
             updates.insert(item.clone(), outgoing);
         }
         if let Some(id) = item.strip_prefix("host/")
@@ -378,6 +399,10 @@ fn send_changes(w: &mut Workspace, peer: &str, versions: BTreeMap<String, Clock>
         {
             let digest = credential_digest(cred, &record.version)?;
             if w.circle.sent.get(&(peer.to_string(), id.to_string())) != Some(&digest) {
+                size += id.len()
+                    + Zeroizing::new(serde_json::to_vec(&cred)?).len()
+                    + serde_json::to_vec(&record.version)?.len()
+                    + 160;
                 credentials.insert(
                     id.to_string(),
                     json!({"auth":cred,"version":record.version,"digest":digest}),
@@ -618,11 +643,24 @@ pub(super) fn clear_synced(w: &mut Workspace) -> Result<()> {
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
+    let mut unlinked = vec![];
     for item in &items {
+        if let Some(key) = item.strip_prefix("key/") {
+            let mut query =
+                tx.prepare("DELETE FROM host_ssh_keys WHERE key_id=?1 RETURNING host_id")?;
+            for row in query.query_map([key], |r| r.get::<_, String>(0))? {
+                let id = row?;
+                tx.execute("DELETE FROM circle_vault WHERE id=?1", [&id])?;
+                unlinked.push(id);
+            }
+        }
         apply(&tx, item, &Value::Null)?;
     }
     tx.execute_batch("DELETE FROM circle_versions; DELETE FROM circle_bin")?;
     tx.commit()?;
+    for id in unlinked {
+        w.catalog.keys.remove(&id);
+    }
     for id in items.iter().filter_map(|item| item.strip_prefix("host/")) {
         w.detach_host(id);
         w.circle.credential_versions.remove(id);

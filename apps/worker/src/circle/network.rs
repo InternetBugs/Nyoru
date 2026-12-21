@@ -529,6 +529,11 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
         c.sent.retain(|(device, _), _| device != &peer.id);
         // Queue our membership head before any request can use this stream.
         tx.try_send(c.pulse(false))?;
+        if c.links.contains_key(&peer.id) {
+            // Any unresolved operation belonged to the old route.
+            c.calls.retain(|(device, _), _| device != &peer.id);
+            c.tunnels.retain(|(device, _), _| device != &peer.id);
+        }
         c.links.insert(
             peer.id.clone(),
             Link {
@@ -812,6 +817,11 @@ pub async fn run(state: Shared, clock: Instant) {
             drop(w);
             if listen(&state).await.is_err() {
                 state.lock().await.circle.error = Some("CIRCLE_BIND".into());
+            } else {
+                let mut w = state.lock().await;
+                if w.circle.error.as_deref() == Some("CIRCLE_BIND") {
+                    w.circle.error = None;
+                }
             }
             continue;
         }
