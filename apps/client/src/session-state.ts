@@ -1,3 +1,4 @@
+import { Nyoru } from "nyoru-native";
 import { Storage, batch, computed, signal } from "nsh";
 import { call, client, currentRoute, describeError, localCall, peerRpc, setRoute, RpcError, type Rpc } from "./client";
 import { hostReady, type HostSummary, type Identity, type SessionSummary, type Workspace } from "./model";
@@ -20,6 +21,7 @@ export const error = signal("");
 export const online = signal(false);
 export const peer = signal(false);
 export const peerName = signal("");
+export const incomingInvitation = signal("");
 export const preferredExecutors = signal<Record<string, string>>({});
 export const modal = signal("");
 export const panelHost = signal("");
@@ -230,7 +232,14 @@ export async function bootstrap() {
     }
     if (identity()?.local) {
       await loadSettings(home);
-      if (!identity()?.demo) await refreshPreferences().catch(report);
+      if (!identity()?.demo) {
+        await refreshPreferences().catch(report);
+        const link = await Nyoru.invitation();
+        if (link) {
+          incomingInvitation.set(link);
+          modal.set("devices");
+        }
+      }
     }
     await setupAlerts(home);
     const saved = await Storage.getItem(storageKey);

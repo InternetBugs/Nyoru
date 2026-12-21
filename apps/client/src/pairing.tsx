@@ -1,6 +1,6 @@
 import { Canvas, Clipboard, Text, View, cleanup, computed, signal } from "nsh";
 import { localCall, peerRpc } from "./client";
-import { busy, panelHost, preferredExecutors, report, run, showPanel, switchDevice, useExecutor, workspace } from "./session-state";
+import { busy, incomingInvitation, panelHost, preferredExecutors, report, run, showPanel, switchDevice, useExecutor, workspace } from "./session-state";
 import { Action, Copy, Field, Icon, Note, Panel, StatusDot, Title } from "./ui";
 import { syncAppearance, syncLayout, syncOptions } from "./settings";
 import { theme } from "./theme";
@@ -137,7 +137,16 @@ export function Pairing() {
     }
     info.set(fresh);
   }
-  void run(reload);
+  const incoming = incomingInvitation();
+  incomingInvitation.set("");
+  if (incoming) {
+    mode.set("join");
+    updateLink(incoming);
+    void reload().then(async () => {
+      const card = await localCall<Invitation>("circle_prepare", { link: incoming });
+      if (!disposed && link() === incoming) preview.set(card);
+    }).catch(report);
+  } else void run(reload);
   const timer = setInterval(async () => {
     now.set(Math.floor(Date.now() / 1000));
     if (busy() || polling) return;

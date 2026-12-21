@@ -1,4 +1,5 @@
 import { Text, View, cleanup, effect, signal } from "nsh";
+import { Nyoru } from "nyoru-native";
 import { Tray, Window } from "nsh/desktop";
 import icon from "../nyoru.png";
 import { autoReconnect, collabMode, defaultFont, fontFamily, fontSize, saveAutoReconnect, saveCollabMode, saveSettings, trayEnabled, trayReady } from "./settings";
@@ -22,6 +23,15 @@ export function setupTray() {
         { label: "设备圈离线", onSelect: () => { void localCall("circle_settings", { mode: "offline" }).catch(report); } },
         { label: "查看收件箱", onSelect: () => { focus(); if (!peer() && !modal()) showPanel("inbox"); } },
         { type: "separator" },
+        { label: "退出界面并停止后台", onSelect: () => {
+          if (busy()) { focus(); return; }
+          void run(async () => {
+            try { await localCall("shutdown"); }
+            catch (error) { focus(); throw error; }
+            remove();
+            Window.get("main")?.close();
+          });
+        } },
         { label: "退出窗口，保留后台会话", onSelect: () => {
           if (modal() || busy()) { focus(); return; }
           remove(); Window.get("main")?.close();
@@ -38,6 +48,11 @@ export function setupTray() {
 }
 
 export function Preferences() {
+  const desktop = signal<{ available?: boolean; autostart?: boolean; links?: boolean }>({});
+  const configure = async (action: string) => {
+    desktop.set(JSON.parse(await Nyoru.desktopSettings(action)));
+  };
+  void configure("status").catch(report);
   const font = signal(fontFamily());
   const size = signal(fontSize());
   const tray = signal(trayEnabled());
@@ -85,6 +100,15 @@ export function Preferences() {
       <Action small label="收起到系统托盘" selected={tray()} onPress={() => tray.set(true)} />
     </View>
     <Note text="两种方式都会保留后台会话。收起后，点击托盘图标可恢复窗口。" />
+    <If when={desktop().available}>
+      <Title text="Windows 启动设置" />
+      <View class="flex-row flex-wrap gap-2">
+        <Action small selected={desktop().autostart} label={desktop().autostart ? "关闭登录时启动" : "登录时启动 Nyoru"}
+          onPress={() => void run(() => configure(desktop().autostart ? "manual" : "autostart"))} />
+        <Action small selected={desktop().links} label={desktop().links ? "取消邀请链接关联" : "用 Nyoru 打开邀请链接"}
+          onPress={() => void run(() => configure(desktop().links ? "unregister" : "register"))} />
+      </View>
+    </If>
     <Title text="快捷键" />
     <Note text="Ctrl + K 命令面板　Ctrl + Shift + T 新建 SSH 连接　Ctrl + Shift + W 关闭标签　Ctrl + Tab 切换标签　Ctrl + Shift + D 分屏或合并" />
     <Note text="Ctrl + F 查找　Ctrl + Shift + C / V 复制或粘贴　Ctrl + 加号 / 减号 临时调整字号　Ctrl + 0 恢复默认字号" />

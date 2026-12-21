@@ -7,6 +7,16 @@ const remote = { id: "b", name: "VPS", system: "linux", local: false, online: tr
 const base = { id: "a", mode: "online", devices: [local], removed: {}, manual: [], automatic: true, candidates: ["127.0.0.1:44221"] };
 const link = "nyoru://pair/mockticket";
 
+test("a system invitation opens the device card and waits before making any connection", async () => {
+  const { app, requests } = await fixture([], op => {
+    if (op === "circle_info") return { ok: true, data: base };
+    if (op === "circle_prepare") return { ok: true, data: { device: remote } };
+  }, { invitation: link });
+  await app.waitFor("text:连接并核对安全码");
+  expect(requests.some(r => r.op === "circle_join" || r.op === "circle_confirm")).toBe(false);
+  expect(JSON.stringify(app.storage())).not.toContain(link);
+});
+
 test("previews a pasted device before connecting and binds confirmation to its attempt", async () => {
   let pending: object | null = null;
   const { app, requests } = await fixture([], op => {

@@ -19,17 +19,8 @@ use tokio::time::{sleep, timeout};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-// A double-click opens the same personal workspace as the previous Windows
-// launcher. Development, tests and explicitly selected homes remain isolated.
-fn desktop_home() -> PathBuf {
-    #[cfg(windows)]
-    if env::var_os("NYORU_HOME").is_none_or(|value| value.is_empty()) {
-        if let Some(base) = env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty()) {
-            return PathBuf::from(base).join("Nyoru").join("personal");
-        }
-    }
-    nyoru_protocol::default_home()
-}
+#[cfg(windows)]
+mod integration;
 
 /// Native calls exposed to the Nyoru TSX client.
 #[native_module("nyoru-native")]
@@ -43,6 +34,36 @@ pub struct Nyoru;
 
 #[module]
 impl Nyoru {
+    /// Only return a complete invitation argument. Opening the app never accepts an invitation.
+    pub async fn invitation() -> Result<String, String> {
+        Ok(env::args_os()
+            .skip(1)
+            .filter_map(|s| s.into_string().ok())
+            .find(|arg| {
+                arg.len() <= 32768
+                    && arg.strip_prefix("nyoru://pair/").is_some_and(|ticket| {
+                        !ticket.is_empty()
+                            && ticket
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+            })
+            .unwrap_or_default())
+    }
+
+    /// Configure launch and link handling for the packaged desktop application.
+    pub async fn desktop_settings(action: String) -> Result<String, String> {
+        #[cfg(windows)]
+        {
+            integration::configure(&action)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = action;
+            Ok("{}".into())
+        }
+    }
+
     /// Stage one download beside its chosen destination. Existing files stay untouched.
     pub async fn begin_download(id: String, path: String, size: u32) -> Result<(), String> {
         downloads::begin(&id, PathBuf::from(path), size)
@@ -60,7 +81,7 @@ impl Nyoru {
 
     /// Starts the local services when needed and returns the active data directory.
     pub async fn start() -> Result<String, String> {
-        let home = desktop_home();
+        let home = nyoru_protocol::default_home();
         nyoru_protocol::private_dir(&home).map_err(|error| error.to_string())?;
         let _lock = timeout(Duration::from_secs(30), startup_lock(&home))
             .await
@@ -87,7 +108,7 @@ impl Nyoru {
     /// Sends one authenticated request to the local Nyoru daemon.
     pub async fn rpc(request: String) -> Result<String, String> {
         let request = serde_json::from_str(&request).map_err(|error| error.to_string())?;
-        let home = desktop_home();
+        let home = nyoru_protocol::default_home();
         nyoru_protocol::private_dir(&home).map_err(|error| error.to_string())?;
         let token = nyoru_protocol::owner_token(&home).map_err(|error| error.to_string())?;
         let reply = nyoru_protocol::call(&home, &token, request)

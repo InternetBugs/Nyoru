@@ -20,7 +20,7 @@ pub fn default_home() -> PathBuf {
     }
     #[cfg(windows)]
     if let Some(dir) = env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(dir).join("Nyoru").join("preview");
+        return PathBuf::from(dir).join("Nyoru").join("personal");
     }
     std::env::home_dir()
         .expect("Set NYORU_HOME to a private directory")
