@@ -262,6 +262,8 @@ fn ssh_failure(e: anyhow::Error) -> anyhow::Error {
         "FINGERPRINT_UNSET"
     } else if m.contains("指纹不匹配") || m.contains("指纹不一致") {
         "FINGERPRINT_CHANGED"
+    } else if m == "SSH_CERTIFICATE_INVALID" {
+        "SSH_CERTIFICATE_INVALID"
     } else if m.contains("私钥") {
         "SSH_KEY_INVALID"
     } else if m.contains("ssh-agent") {

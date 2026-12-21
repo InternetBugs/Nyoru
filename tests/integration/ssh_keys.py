@@ -36,9 +36,18 @@ async def exercise(run):
     check(imported["algorithm"] == "ssh-rsa" and imported["fingerprint"] == rsa.get_fingerprint(),
           "RSA key type or fingerprint mismatch")
     await write("ssh_key_delete", key_id=imported["id"])
+    certified = asyncssh.generate_private_key(private.get_algorithm())
+    certificate = private.generate_user_certificate(
+        certified.convert_to_public(), "fixture", principals=[fixture["username"]]
+    ).export_certificate().decode()
+    await write("ssh_key_import", pem=fixture["client_private_key"], public_key=generated["public_key"],
+                key_passphrase=phrase, denied={"SSH_PUBLIC_KEY_INVALID"})
+    await write("ssh_key_import", pem=fixture["client_private_key"], certificate=certificate,
+                key_passphrase=phrase, denied={"SSH_CERTIFICATE_INVALID"})
     await write("ssh_key_import", name="test", pem=pem, passphrase="wrong",
                 key_passphrase=phrase, denied={"SSH_KEY_INVALID"})
     key = await write("ssh_key_import", name="test", pem=pem, passphrase=original,
+                      public_key=fixture["client_public_key"] + " local comment",
                       key_passphrase=phrase)
     check(key["fingerprint"] == fixture["client_fingerprint"], "wrong imported key")
     await write("ssh_key_import", name="duplicate", pem=fixture["client_private_key"],
@@ -91,14 +100,24 @@ async def exercise(run):
     await rpc(run.muse, "ssh_key_delete", key_id=key["id"], request_id=uuid4().hex,
               denied={"FORBIDDEN"})
     check("ssh_key_id" not in (await rpc(run.muse, "hosts"))[0], "agent saw local association")
+    # Only the CA is trusted directly, so the second key must present its certificate.
+    cert_key = await write("ssh_key_import", pem=certified.export_private_key().decode(),
+                           certificate=certificate, key_passphrase=phrase)
+    check(cert_key["name"] and cert_key["public_key"] == certified.export_public_key().decode().strip(),
+          "missing automatic key name or derived public key")
     await write("shutdown")
     await asyncio.wait_for(run.worker.wait(), e2e.WAIT)
     await e2e.stop(run.daemon)
     data = (run.home / "workspace.sqlite3").read_bytes()
-    check(all(secret.encode() not in data for secret in (phrase, original, "PRIVATE KEY")),
+    check(all(secret.encode() not in data for secret in (phrase, original, "PRIVATE KEY", certificate.split()[1])),
           "unencrypted credentials on disk")
     await run.start_worker()
     await run.start_daemon()
+    session = await write("quick_open", **endpoint, auth={**auth, "key_id": cert_key["id"]})
+    await e2e.observe(owner, session["session_id"], "PROMPT 1")
+    await write("close", session_id=session["session_id"], epoch=session["epoch"])
+    await write("ssh_key_delete", key_id=cert_key["id"])
+    print("PASS  Matched public key and SSH user certificate, then signed in with it after restart")
     hosts = await rpc(owner, "hosts")
     check(len(hosts) == 2 and all(h["ssh_key_id"] == key["id"] and not h["unlocked"]
                                   for h in hosts), "key bindings did not survive restart")

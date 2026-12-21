@@ -11,26 +11,52 @@ pub(super) fn key_name(req: &Value) -> Result<&str> {
     Ok(name)
 }
 
+fn optional_key_field(req: &Value, field: &str) -> Result<Option<String>> {
+    if req[field].is_null() {
+        return Ok(None);
+    }
+    let text = req[field].as_str().ok_or_else(invalid)?;
+    ensure!(text.len() <= 128 * 1024, "INVALID_ARGUMENT");
+    Ok((!text.trim().is_empty()).then(|| text.to_owned()))
+}
+
 pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Value> {
-    let name = key_name(req)?;
+    let name = if op == "ssh_key_import" && req["name"].is_null() {
+        None
+    } else {
+        Some(key_name(req)?)
+    };
     let pass = Zeroizing::new(text_field(req, "key_passphrase", 1024)?.to_owned());
     ensure!(
         !pass.trim().is_empty() && pass.chars().count() >= 8,
         "INVALID_ARGUMENT"
     );
-    let input = if op == "ssh_key_import" {
+    let mut key = if op == "ssh_key_import" {
         let pem = Zeroizing::new(text_field(req, "pem", 128 * 1024)?.to_owned());
         let original = req["passphrase"].as_str().filter(|s| !s.is_empty());
         ensure!(original.is_none_or(|p| p.len() <= 4096), "INVALID_ARGUMENT");
-        Some((pem, Zeroizing::new(original.map(str::to_owned))))
+        let original = Zeroizing::new(original.map(str::to_owned));
+        let public_key = optional_key_field(req, "public_key")?;
+        let certificate = optional_key_field(req, "certificate")?;
+        tokio::task::spawn_blocking(move || {
+            LoginKey::import(
+                &pem,
+                original.as_deref(),
+                public_key.as_deref(),
+                certificate.as_deref(),
+            )
+        })
+        .await??
     } else {
-        None
+        tokio::task::spawn_blocking(LoginKey::generate).await??
     };
-    let mut key = tokio::task::spawn_blocking(move || match input {
-        Some((pem, original)) => LoginKey::import(&pem, original.as_deref()),
-        None => LoginKey::generate(),
-    })
-    .await??;
+    let name = name.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "{} · {:.12}",
+            key.algorithm,
+            key.fingerprint.trim_start_matches("SHA256:")
+        )
+    });
     let summary = json!({
         "id": format!("{:x}", Sha256::digest(key.fingerprint.as_bytes())), "name": name, "algorithm": key.algorithm,
         "fingerprint": key.fingerprint, "public_key": key.public, "host_count": 0,
@@ -38,6 +64,7 @@ pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Valu
     let credential = Credentials::Key {
         pem: std::mem::take(&mut *key.private),
         passphrase: None,
+        certificate: key.certificate,
     };
     let (_, sealed) = catalog::seal(credential, pass).await?;
     state

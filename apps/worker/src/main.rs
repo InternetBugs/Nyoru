@@ -41,6 +41,8 @@ enum Credentials {
     Key {
         pem: String,
         passphrase: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate: Option<String>,
     },
     #[serde(alias = "key_file")]
     KeyFile {
@@ -157,6 +159,8 @@ fn safe_error(e: anyhow::Error) -> Value {
         "FINGERPRINT_UNSET" => "主机尚未配置指纹，已停止登录。请先独立核实，再在解锁时写入",
         "SSH_AUTH" => "SSH 身份验证未通过，请检查登录账号与凭据",
         "SSH_KEY_INVALID" => "无法读取私钥，请检查文件格式和原私钥口令",
+        "SSH_PUBLIC_KEY_INVALID" => "公钥格式有误或与私钥不匹配，请检查公钥或留空自动生成",
+        "SSH_CERTIFICATE_INVALID" => "请使用与私钥匹配、签名有效的 OpenSSH 用户证书",
         "SSH_KEY_GENERATION_FAILED" => "生成 SSH 密钥失败",
         "SSH_KEY_EXISTS" => "这把密钥已在密钥库中，请直接选择它",
         "SSH_KEY_IN_USE" => "还有主机使用这把密钥，请先更换这些主机的登录凭据",

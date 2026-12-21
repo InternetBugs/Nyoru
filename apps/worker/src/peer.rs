@@ -839,14 +839,9 @@ fn import(w: &mut Workspace, update: Update) -> Result<Value> {
         ensure!(c.id == *id, "FORBIDDEN");
         let key: Credentials = serde_json::from_slice(&c.bytes).map_err(|_| invalid())?;
         match &key {
-            Credentials::Password { secret } => ensure!(
-                !secret.is_empty() && secret.len() <= 4096,
-                "INVALID_ARGUMENT"
-            ),
-            Credentials::Key { pem, passphrase } => ensure!(
-                pem.contains("PRIVATE KEY") && passphrase.as_ref().is_none_or(|s| s.len() <= 4096),
-                "INVALID_ARGUMENT"
-            ),
+            Credentials::Password { .. } | Credentials::Key { .. } => {
+                catalog::validate_credential(&key)?;
+            }
             // Local ssh-agent references, local key file paths, and interactive
             // 2FA answers must never be accepted or synced across paired devices.
             Credentials::Agent

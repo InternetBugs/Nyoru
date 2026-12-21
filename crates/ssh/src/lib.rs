@@ -43,6 +43,7 @@ pub enum Auth {
     PrivateKey {
         pem: String,
         passphrase: Option<String>,
+        certificate: Option<String>,
     },
     KeyFile {
         path: String,
@@ -292,11 +293,18 @@ async fn authenticate_key_pem(
     user: String,
     pem: Zeroizing<String>,
     passphrase: Zeroizing<Option<String>>,
+    certificate: Option<String>,
 ) -> Result<bool> {
-    let key = tokio::task::spawn_blocking(move || decode_secret_key(&pem, passphrase.as_deref()))
-        .await
-        .map_err(|_| anyhow!("SSH 私钥解析失败"))?
-        .map_err(|_| anyhow!("SSH 私钥格式或口令无效"))?;
+    let (key, certificate) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let key = decode_secret_key(&pem, passphrase.as_deref())
+            .map_err(|_| anyhow!("SSH 私钥格式或口令无效"))?;
+        let certificate = certificate
+            .map(|text| keys::user_certificate(&text, &key))
+            .transpose()?;
+        Ok((key, certificate))
+    })
+    .await
+    .map_err(|_| anyhow!("SSH 私钥解析失败"))??;
     let hash = if key.algorithm().is_rsa() {
         let advertised = client
             .best_supported_rsa_hash()
@@ -306,10 +314,12 @@ async fn authenticate_key_pem(
     } else {
         None
     };
-    let response = client
-        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-        .await
-        .map_err(|_| anyhow!("SSH 身份验证中断"))?;
+    let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+    let response = match certificate {
+        Some(cert) => client.authenticate_openssh_cert(user, key, cert).await,
+        None => client.authenticate_publickey(user, key).await,
+    }
+    .map_err(|_| anyhow!("SSH 身份验证中断"))?;
     Ok(response.success())
 }
 
@@ -363,15 +373,19 @@ async fn authenticate(
                 }
             }
         }
-        Auth::PrivateKey { pem, passphrase } => {
+        Auth::PrivateKey {
+            pem,
+            passphrase,
+            certificate,
+        } => {
             let pem = Zeroizing::new(std::mem::take(pem));
             let passphrase = Zeroizing::new(passphrase.take());
-            authenticate_key_pem(client, user, pem, passphrase).await?
+            authenticate_key_pem(client, user, pem, passphrase, certificate.take()).await?
         }
         Auth::KeyFile { path, passphrase } => {
             let pem = read_key_file(path).await?;
             let passphrase = Zeroizing::new(passphrase.take());
-            authenticate_key_pem(client, user, pem, passphrase).await?
+            authenticate_key_pem(client, user, pem, passphrase, None).await?
         }
         Auth::Agent => authenticate_with_agent(client, &user).await?,
         Auth::KeyboardInteractive { answers } => {

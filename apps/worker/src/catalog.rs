@@ -135,9 +135,14 @@ impl Host {
             rows,
             auth: match credential {
                 Credentials::Password { secret } => Auth::Password(secret.clone()),
-                Credentials::Key { pem, passphrase } => Auth::PrivateKey {
+                Credentials::Key {
+                    pem,
+                    passphrase,
+                    certificate,
+                } => Auth::PrivateKey {
                     pem: pem.clone(),
                     passphrase: passphrase.clone(),
+                    certificate: certificate.clone(),
                 },
                 Credentials::KeyFile { path, passphrase } => Auth::KeyFile {
                     path: path.clone(),
@@ -164,9 +169,16 @@ pub fn validate_credential(c: &Credentials) -> Result<()> {
             !secret.is_empty() && secret.len() <= 4096,
             "INVALID_ARGUMENT"
         ),
-        Credentials::Key { pem, passphrase } => ensure!(
+        Credentials::Key {
+            pem,
+            passphrase,
+            certificate,
+        } => ensure!(
             pem.len() <= 128 * 1024
                 && pem.contains("PRIVATE KEY")
+                && certificate
+                    .as_ref()
+                    .is_none_or(|s| !s.is_empty() && s.len() <= 128 * 1024)
                 && passphrase.as_ref().is_none_or(|s| s.len() <= 4096),
             "INVALID_ARGUMENT"
         ),

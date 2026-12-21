@@ -243,6 +243,7 @@ async fn authentication_errors_exclude_all_credentials() {
     cfg.auth = Auth::PrivateKey {
         pem: "fixture-invalid-pem".into(),
         passphrase: Some("fixture-invalid-phrase".into()),
+        certificate: None,
     };
     let error = exec(cfg, "fixture-command").await.err().unwrap();
     assert!(!format!("{error:?}").contains("fixture-"));
@@ -378,6 +379,7 @@ async fn generated_login_key_and_connection_stages() {
     cfg.auth = Auth::PrivateKey {
         pem: key.private.to_string(),
         passphrase: None,
+        certificate: None,
     };
     let mut stages = Vec::new();
     let result = connect_with_progress(vec![cfg], |step| stages.push(step))
@@ -409,6 +411,7 @@ async fn encrypted_in_memory_key_and_missing_exit_status() {
     cfg.auth = Auth::PrivateKey {
         pem: encrypted.to_openssh(LineEnding::LF).unwrap().to_string(),
         passphrase: Some("fixture-phrase".into()),
+        certificate: None,
     };
     let result = exec(cfg, "unknown").await.unwrap();
     assert_eq!(result.stdout, "done");

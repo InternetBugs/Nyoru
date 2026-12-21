@@ -344,6 +344,9 @@ class FixtureServer(asyncssh.SSHServer):
     def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
         return username == self.username and key == self.public_key
 
+    def validate_ca_key(self, username: str, key: asyncssh.SSHKey) -> bool:
+        return self.validate_public_key(username, key)
+
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self.ssh = conn
 
