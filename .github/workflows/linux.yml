@@ -74,7 +74,7 @@ jobs:
         run: |
           rustup default stable
           pnpm install --frozen-lockfile
-          python -m venv target/ssh-fixture-venv
+          python -m venv --clear target/ssh-fixture-venv
           target/ssh-fixture-venv/bin/python -m pip install -r tests/fixtures/requirements.txt
       - name: Format, lint and unit tests
         run: |
