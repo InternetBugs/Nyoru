@@ -16,15 +16,29 @@ async def exercise(run):
     fixture = await run.fixture()
     await peers.start(run)
     target = f"{fixture['username']}@127.0.0.1:{fixture['port']}"
+    known_hosts = run.base / ".ssh" / "known_hosts"
+    known_hosts.parent.mkdir(exist_ok=True)
+    endpoint = f"[127.0.0.1]:{fixture['port']}"
+    known_hosts.write_text(f"{endpoint} {fixture['client_public_key']}\n", encoding="utf-8")
+    await native(run, r'''
+await app.waitFor("id:workspace-ready", {timeout: 10000});
+await app.type("id:quick-ssh", TARGET);
+await app.press("连接");
+await app.waitFor("text:警告 · 主机指纹已变化", {timeout: 10000});
+if (app.count("text:登录密码")) throw Error("credentials offered on mismatch");
+'''.replace("TARGET", json.dumps(target)))
+    e2e.check(not await peers.local(run, "hosts"), "saved a conflicting host")
+    e2e.check(not await peers.local(run, "sessions"), "opened despite conflicting key")
+    print("PASS  Conflicting known_hosts key stopped login before asking for credentials")
+    known_hosts.write_text(f"{endpoint} {fixture['host_public_key']}\n", encoding="utf-8")
     await native(run, r'''
 await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.type("id:quick-ssh", TARGET);
 await app.press("连接");
-await app.waitFor("text:我已核对指纹", {timeout: 10000});
-if (!app.texts().join("").includes(PIN)) throw Error("fixture fingerprint mismatch");
+await app.waitFor("text:登录密码", {timeout: 10000});
+if (app.texts().join("").includes("指纹")) throw Error("unexpected fingerprint prompt");
 console.log("STEP pin");
-await app.press("我已核对指纹");
 await app.type("登录密码", AUTH);
 await app.press("保存主机");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 1"), {timeout: 12000});
@@ -34,7 +48,7 @@ await app.type("输入命令，按 Enter 发送", "first");
 await app.press("发送");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 2"));
 console.log("STEP answer");
-'''.replace("TARGET", json.dumps(target)).replace("PIN", json.dumps(fixture["host_fingerprint"]))
+'''.replace("TARGET", json.dumps(target))
               .replace("AUTH", json.dumps(fixture["password"])))
     hosts = await peers.local(run, "hosts")
     sessions = await peers.local(run, "sessions")
@@ -42,7 +56,7 @@ console.log("STEP answer");
     e2e.check(len(sessions) == 1 and sessions[0]["kind"] == "ssh", "expected exactly one SSH session")
     sid = sessions[0]["session_id"]
     marker = e2e.dialogue(await e2e.observe(run.owner, sid, "PROMPT 2"), 2)
-    print("PASS  Empty workspace to authenticated SSH using endpoint entry and independent fingerprint check")
+    print("PASS  Matching known_hosts key pinned automatically on first SSH login")
     await native(run, r'''
 await app.waitFor("id:workspace-ready", {timeout: 10000});
 const restored = app.count("id:tab-SESSION");
@@ -58,6 +72,25 @@ await app.waitUntil(() => app.texts().join("").includes("DONE "));
 '''.replace("SESSION", sid))
     e2e.dialogue(await e2e.observe(run.owner, sid, "DONE "), 3, marker)
     print("PASS  Relaunched NSH resumed the original SSH process and both answers arrived once")
+
+    # A matching system entry must never replace a conflicting Nyoru pin.
+    pinned = await peers.local(
+        run, "add_host", name="Changed key", host=fixture["host"], port=fixture["port"],
+        username=fixture["username"], fingerprint=fixture["client_fingerprint"],
+        auth={"kind": "key", "pem": fixture["client_private_key"]},
+    )
+    await native(run, r'''
+await app.waitFor("id:workspace-ready", {timeout: 10000});
+if (!app.count("id:host-library")) await app.press("id:nav-all");
+await app.press("id:host-HOST");
+await app.waitFor("text:警告 · 主机指纹已变化", {timeout: 10000});
+if (app.count("text:重新连接")) throw Error("retry offered on mismatch");
+'''.replace("HOST", pinned["id"]))
+    hosts = await peers.local(run, "hosts")
+    saved = next(h for h in hosts if h["id"] == pinned["id"])
+    e2e.check(saved["fingerprint"] == fixture["client_fingerprint"], "changed pin overwritten")
+    e2e.check(all(s["host_id"] != pinned["id"] for s in await peers.local(run, "sessions")), "unexpected login")
+    print("PASS  Conflicting Nyoru pin stopped SSH login and kept the saved key")
 
 
 async def main():
