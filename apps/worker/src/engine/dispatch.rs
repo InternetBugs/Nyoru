@@ -155,6 +155,19 @@ pub(super) fn jump_ids(req: &Value) -> Result<Vec<String>> {
 pub(super) fn jump_connect_order(jump: &[String]) -> Vec<String> {
     jump.iter().rev().cloned().collect()
 }
+
+// 核对期间其他窗口可能修改主机，不能把旧地址的指纹写到新地址。
+fn check_probed_target(req: &Value, host: &Host) -> Result<()> {
+    if let Some(target) = req.get("probed_target") {
+        let (address, port) = catalog::endpoint(target)?;
+        ensure!(
+            address == host.host && port == host.port && jump_ids(target)? == host.jump,
+            "HOST_CHANGED"
+        );
+    }
+    Ok(())
+}
+
 /// 沿某成员自己的跳板链下钻：命中 banned（目标或链上任一成员）即环。
 pub(super) fn jump_visit(
     db: &Store,
@@ -257,8 +270,8 @@ pub(super) async fn outside(
             };
             ensure!(ssh_keys::selected(req)? == link.as_deref(), "HOST_CHANGED");
             let original = host.clone();
-            // 导入的主机初始没有指纹：owner 独立核实后可随解锁补写。已
-            // pin 的主机只接受相同值，解锁不得成为指纹改写入口。
+            check_probed_target(req, &host)?;
+            // 首次核实后可随解锁补写。已保存的指纹只接受相同值。
             if let Some(fp) = req["fingerprint"].as_str().filter(|s| !s.is_empty()) {
                 ensure!(
                     fp.starts_with("SHA256:") && fp.len() == 50,
@@ -306,6 +319,7 @@ pub(super) async fn outside(
                 let w = state.lock().await;
                 (w.catalog.store.host(id)?, w.catalog.store.host_key_id(id)?)
             };
+            check_probed_target(req, &existing)?;
             let name = match req["name"].as_str() {
                 Some(s) if !s.trim().is_empty() => {
                     ensure!(s.len() <= 96, "INVALID_ARGUMENT");
@@ -405,7 +419,7 @@ pub(super) async fn outside(
                 group: None,
                 jump: vec![],
             };
-            let cfg = eph_host.ssh(&cred, cols, rows);
+            let cfg = eph_host.ssh(&cred, cols, rows)?;
             let progress = state.lock().await.start_log(actor, req)?;
             let outcome = nyoru_ssh::connect_with_progress(vec![cfg], progress)
                 .await

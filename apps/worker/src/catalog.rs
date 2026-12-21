@@ -71,11 +71,12 @@ pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
 impl Host {
     pub fn from_request(req: &Value) -> Result<Self> {
         let (host, port) = endpoint(req)?;
-        let fingerprint = text_field(req, "fingerprint", 100)?;
-        ensure!(
-            fingerprint.starts_with("SHA256:") && fingerprint.len() == 50,
-            "INVALID_ARGUMENT"
-        );
+        // 手动添加可以省略指纹，和导入主机一样在首次连接时补写。
+        let fingerprint = match req.get("fingerprint") {
+            None => "",
+            Some(Value::String(fp)) if fp.starts_with("SHA256:") && fp.len() == 50 => fp,
+            _ => bail!("INVALID_ARGUMENT"),
+        };
         let tags = req["tags"].as_str().unwrap_or_default();
         ensure!(tags.len() <= 500, "INVALID_ARGUMENT");
         let group = match req.get("group") {
@@ -109,6 +110,8 @@ impl Host {
         })
     }
     pub fn public(&self, actor: &Actor, unlocked: bool) -> Value {
+        // 对端无法核对指纹，核对前只向本机报告凭据已解锁。
+        let unlocked = unlocked && (actor.local || !self.fingerprint.is_empty());
         let mut v = json!({"id":self.id,"name":self.name,"tags":self.tags,"unlocked":unlocked});
         if actor.local {
             v.as_object_mut().unwrap().extend(
@@ -121,8 +124,9 @@ impl Host {
         }
         v
     }
-    pub fn ssh(&self, credential: &Credentials, cols: u16, rows: u16) -> Config {
-        Config {
+    pub fn ssh(&self, credential: &Credentials, cols: u16, rows: u16) -> Result<Config> {
+        ensure!(!self.fingerprint.is_empty(), "FINGERPRINT_UNSET");
+        Ok(Config {
             host: self.host.clone(),
             port: self.port,
             user: self.username.clone(),
@@ -144,7 +148,7 @@ impl Host {
                     answers: answers.clone(),
                 },
             },
-        }
+        })
     }
 }
 
@@ -207,7 +211,8 @@ impl Catalog {
             }
             if req["op"] == "prepare" {
                 item["memory"] = self.store.notes(id, actor, None)?;
-                item["can_open"] = json!(actor.write && self.keys.contains_key(id));
+                item["can_open"] =
+                    json!(actor.write && !host.fingerprint.is_empty() && self.keys.contains_key(id));
             }
             if query.is_empty() || item.to_string().to_lowercase().contains(&query) {
                 results.push(item);
@@ -266,13 +271,13 @@ impl Catalog {
                 .keys
                 .get(jump)
                 .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-            chain.push(hop.ssh(credential, cols, rows));
+            chain.push(hop.ssh(credential, cols, rows)?);
         }
         let credential = self
             .keys
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-        chain.push(host.ssh(credential, cols, rows));
+        chain.push(host.ssh(credential, cols, rows)?);
         Ok(chain)
     }
     /// probe 沿链探测用的跳板登录配置（不含目标）。jumps 顺序为连接顺序。
@@ -289,7 +294,7 @@ impl Catalog {
                 .keys
                 .get(id)
                 .ok_or_else(|| anyhow::anyhow!("CREDENTIAL_REQUIRED"))?;
-            chain.push(hop.ssh(credential, 1, 1));
+            chain.push(hop.ssh(credential, 1, 1)?);
         }
         Ok(chain)
     }
