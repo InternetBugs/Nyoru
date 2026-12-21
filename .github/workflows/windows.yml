@@ -33,6 +33,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: windows-latest
@@ -43,6 +47,10 @@ jobs:
           persist-credentials: false
       - name: Select Rust stable
         run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-${{ runner.arch }}
+          cache-on-failure: true
       - name: Check the whole workspace compiles on Windows
         run: cargo check --workspace --all-targets --locked
       - name: Verify the shared Agent contract
