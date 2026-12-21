@@ -1,0 +1,7 @@
+ssh.example.org {
+	@agent path /openapi.json /mcp /v1/*
+	handle @agent {
+		reverse_proxy 127.0.0.1:39462
+	}
+	respond 404
+}

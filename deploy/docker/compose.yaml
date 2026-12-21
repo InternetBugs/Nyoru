@@ -1,0 +1,49 @@
+name: nyoru
+
+x-service: &service
+  image: ${NYORU_IMAGE:?Set the verified Nyoru image reference}
+  restart: unless-stopped
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  labels:
+    com.centurylinklabs.watchtower.enable: "false"
+  network_mode: host
+  logging:
+    driver: local
+    options:
+      max-size: "5m"
+      max-file: "3"
+
+services:
+  worker:
+    <<: *service
+    command: ["/bin/nyoru-worker"]
+    volumes:
+      - ./data:/var/lib/nyoru
+
+  daemon:
+    <<: *service
+    depends_on: [worker]
+    command:
+      - /bin/nyorud
+      - --agent-only
+      - --web
+      - 127.0.0.1:39462
+      - --trusted-origin
+      - ${NYORU_ORIGIN:?Set the public HTTPS origin}
+    volumes:
+      - ./data:/var/lib/nyoru
+    healthcheck:
+      test: ["CMD", "/bin/nyoru", "whoami"]
+      start_period: 10s
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  relay:
+    <<: *service
+    command: ["/bin/nyoru-relay", "--listen", "${NYORU_RELAY_LISTEN:-127.0.0.1:39463}", "--token-file", "/relay.token"]
+    volumes:
+      - ./relay.token:/relay.token:ro
