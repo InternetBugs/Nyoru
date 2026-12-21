@@ -54,7 +54,7 @@ export function RecoveryPanel() {
             <Title text={d().name + " · 已确认 " + (s().approvals[d().id]?.length ?? 0) + " / " + s().required} />
             <Note text={d().id} />
             <If when={s().recovery.includes(s().id)}>
-              <Action small label={confirm() === "circle_approve_recovery" + d().id ? "确认授权此设备" : "核对并同意恢复"}
+              <Action small id={"approve-" + d().id} label={confirm() === "circle_approve_recovery" + d().id ? "确认授权此设备" : "核对并同意恢复"}
                 disabled={busy() || s().approvals[d().id]?.includes(s().id)}
                 onPress={() => perform("circle_approve_recovery", d().id, { id: d().id })} />
             </If>

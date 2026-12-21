@@ -6,14 +6,17 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native_ssh import ROOT, native, e2e
 import peers
+import circle
 
 
 async def exercise(desk, executor):
+    for node, name in ((desk, "Desk"), (executor, "Server")):
+        node.env["NYORU_CIRCLE_LOOPBACK"] = "1"
+        node.env["COMPUTERNAME"] = name
     fixture = await executor.fixture()
     await peers.start(executor)
     await peers.start(desk)
@@ -22,37 +25,33 @@ async def exercise(desk, executor):
     host = await peers.local(executor, "add_host", name="loopback", host="127.0.0.1", port=fixture["port"],
                              fingerprint=pin, username=fixture["username"], auth={"kind": "key", "pem": fixture["client_private_key"]})
     target = host["id"]
-    peer = await peers.local(executor, "peer_init", workspace=uuid4().hex)
-    invitation = json.dumps({"invite": peer["invite"], "host_id": target}, separators=(",", ":"))
-    await native(desk, r'''
+    invitation = (await circle.call(executor, "circle_invite"))["link"]
+
+    async def approve():
+        request = (await circle.until(executor, "circle_info", lambda s: s["pending"], "confirmation"))["pending"]
+        other = (await circle.until(desk, "circle_info", lambda s: s["pending"], "request"))["pending"]
+        e2e.check(request["code"] == other["code"], "different safety codes")
+        await circle.call(executor, "circle_confirm", code=request["code"], attempt=request["attempt"])
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(approve())
+        await native(desk, r'''
 await app.waitFor("id:workspace-ready", {timeout: 10000});
 console.log("STEP workspace");
 await app.press("id:devices");
-await app.waitFor("id:invitation");
+await app.waitFor("text:添加设备");
+await app.press("添加设备");
 await app.type("id:invitation", INVITATION);
-await app.press("生成本机邀请");
-await app.waitFor("text:我已核对双方设备 ID");
+await app.press("查看邀请");
+await app.waitFor("text:Server");
 console.log("STEP invited");
-await app.press("我已核对双方设备 ID");
-await app.press("确认配对");
-await app.waitFor("text:连接终端");
+await app.press("连接并核对安全码");
+await app.waitFor("text:安全码一致，确认加入");
+await app.press("安全码一致，确认加入");
+await app.waitFor("text:查看终端", {timeout: 12000});
 console.log("STEP paired");
-'''.replace("INVITATION", json.dumps(invitation)))
-    local = await peers.local(desk, "peer_info")
-    e2e.check(local["peer_device"] == peer["invite"]["device"] and not local["credential"], "pairing exceeded scope")
-    await peers.local(executor, "peer_pair", invite=local["invite"], host_id=target, credential=False)
-    issued = await peers.local(executor, "grant", id="peer-agent", label="peer-agent", mode="operate", host_ids=[target])
-    listener = await peers.local(executor, "peer_listen", kind="rpc", bind=peers.BIND, agent_token=issued["token"])
-    print("PASS  Native invitation and device identity, no credential sharing")
-    await native(desk, r'''
-await app.waitFor("id:workspace-ready", {timeout: 10000});
-console.log("STEP workspace");
-await app.press("id:devices");
-await app.waitFor("text:连接终端");
-await app.press("连接终端");
-await app.type("对端地址和端口", "ADDRESS");
-await app.press("开始连接终端");
-await app.waitFor("text:远端 · peer-agent", {timeout: 10000});
+await app.press("查看终端");
+await app.waitFor("text:远端 · Server", {timeout: 10000});
 console.log("STEP peer");
 await app.press("id:host-TARGET");
 await app.waitUntil(() => app.texts().join("").includes("PROMPT 1"), {timeout: 12000});
@@ -65,15 +64,13 @@ console.log("STEP answer");
 await app.press("返回本机");
 await app.waitFor("id:quick-ssh");
 console.log("STEP local");
-'''.replace("ADDRESS", listener["addr"]).replace("TARGET", target))
-    e2e.check(not await peers.local(desk, "sessions") and not await peers.local(desk, "hosts"), "local workspace changed")
+'''.replace("INVITATION", json.dumps(invitation)).replace("TARGET", target))
+    e2e.check(not await peers.local(desk, "sessions"), "SSH ran on the wrong device")
     sessions = await peers.local(executor, "sessions")
-    e2e.check(len(sessions) == 1 and sessions[0]["controller"] == "peer-agent", "unexpected SSH controller")
+    device = (await circle.call(desk, "circle_info"))["id"]
+    e2e.check(len(sessions) == 1 and sessions[0]["controller"].startswith("circle@" + device + "."), "wrong input owner")
     e2e.dialogue(await e2e.observe(executor.owner, sessions[0]["session_id"], "PROMPT 2"), 2)
-    await peers.local(executor, "revoke", id="peer-agent")
-    await peers.local(executor, "peer_revoke")
-    await peers.local(desk, "peer_revoke")
-    print("PASS  Restricted peer SSH input once, return to unchanged local workspace")
+    print("PASS  NSH link preview, verification, SSH through a circle member and return to local")
 
 
 async def main():
