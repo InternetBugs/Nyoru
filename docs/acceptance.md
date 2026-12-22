@@ -117,7 +117,7 @@ Windows 原生窗口使用隔离目录和回环 SSH 服务。[连接测试](../t
 | 中途断网 | 通过 | daily.py · CLI 返回 RESULT_UNKNOWN、HTTP 连接失败均明确报错，重启后读恢复；非静默成功 |
 | 同一文件并发编辑 | 通过 | daily.py · 旧版本号写入拒 SFTP_CONFLICT 且磁盘未被覆盖，取新版本重写成功 |
 | 权限过期 | 通过 | daily.py · 过期后读写 FORBIDDEN、重复授权 DUPLICATE_ID、新授权恢复 |
-| 四层记忆 | 通过 | memory_layers.py · 全局/分组/主机/服务可见性与来源、set_host_group、迁移后旧行保持 host 层 |
+| 四层记忆 | 通过 | memory_layers.py · 全局/分组/主机/服务可见性与来源、set_host_group、set_host_tags（代理维护标签/分组）、迁移后旧行保持 host 层 |
 | 逐项审批 | 通过 | approval.py · approve 档写 op 入队、批准幂等重放、撤销 STALE、过期 EXPIRED、observe/operate 回归 |
 | 分支会话 | 通过 | branch.py · 同主机另开 SSH、PID/连接不同、列数继承、父闭子存、血缘可查 |
 | 联合恢复 | 通过 | recovery.py · 设备指纹绑定、未配置可用、单独发起不可得、双设备确认后认领、撤销不计入、旧备份不重开 |

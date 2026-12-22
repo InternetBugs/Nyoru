@@ -228,7 +228,7 @@ async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
         let name = tool["name"].as_str().unwrap();
         assert!(!matches!(
             name,
-            "takeover" | "grant" | "file_write" | "peer_rpc" | "rpc"
+            "takeover" | "grant" | "peer_rpc" | "rpc"
         ));
         assert!(spec["paths"][format!("/v1/{name}")].is_object());
     }
@@ -248,7 +248,7 @@ async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
     ] {
         request(&app, lab.request("POST", path, body), status).await;
     }
-    let denied = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"file_write"}}"#;
+    let denied = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grant"}}"#;
     assert_eq!(
         request(&app, lab.request("POST", "/mcp", denied), Status::OK).await["error"]["code"],
         -32602

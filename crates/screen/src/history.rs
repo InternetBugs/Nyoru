@@ -49,6 +49,10 @@ impl History {
         }
     }
 
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines.iter().map(|line| line.as_ref())
+    }
+
     pub fn render(&self, rows: u16, state_bytes: usize) -> String {
         let mut ansi = String::with_capacity(self.bytes + 2 * usize::from(rows) + state_bytes);
         if !self.lines.is_empty() {

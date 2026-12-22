@@ -56,6 +56,30 @@ pub fn group_name(value: &Value) -> Result<&str> {
     Ok(name)
 }
 
+/// 规范化主机标签：逗号或中文逗号分隔，去空白、去重，最多 32 个、每个最多 48 字符。
+/// 存储与线上格式保持逗号分隔字符串，兼容导入导出和旧档案。
+pub fn tags_list(value: &Value) -> Result<String> {
+    let raw = value.as_str().ok_or_else(invalid)?;
+    let mut tags: Vec<&str> = Vec::new();
+    for part in raw.split([',', '，']) {
+        let tag = part.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        ensure!(
+            tag.chars().count() <= 48 && !tag.contains(char::is_control),
+            "INVALID_ARGUMENT"
+        );
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    ensure!(tags.len() <= 32, "INVALID_ARGUMENT");
+    let joined = tags.join(",");
+    ensure!(joined.len() <= 500, "INVALID_ARGUMENT");
+    Ok(joined)
+}
+
 pub fn endpoint(req: &Value) -> Result<(&str, u16)> {
     let host = text_field(req, "host", 253)?;
     validate_endpoint_host(host)?;
@@ -77,8 +101,10 @@ impl Host {
             Some(Value::String(fp)) if fp.starts_with("SHA256:") && fp.len() == 50 => fp,
             _ => bail!("INVALID_ARGUMENT"),
         };
-        let tags = req["tags"].as_str().unwrap_or_default();
-        ensure!(tags.len() <= 500, "INVALID_ARGUMENT");
+        let tags = match req.get("tags") {
+            None | Some(Value::Null) => String::new(),
+            Some(v) => tags_list(v)?,
+        };
         let group = match req.get("group") {
             None | Some(Value::Null) => None,
             Some(v) => Some(group_name(v)?.to_owned()),
@@ -102,7 +128,7 @@ impl Host {
             port,
             username: text_field(req, "username", 128)?.to_owned(),
             fingerprint: fingerprint.to_owned(),
-            tags: tags.to_owned(),
+            tags,
             protected: false,
             keychain: req["system_keychain"].as_bool().unwrap_or(false),
             group,
@@ -112,7 +138,7 @@ impl Host {
     pub fn public(&self, actor: &Actor, unlocked: bool) -> Value {
         // 对端无法核对指纹，核对前只向本机报告凭据已解锁。
         let unlocked = unlocked && (actor.local || !self.fingerprint.is_empty());
-        let mut v = json!({"id":self.id,"name":self.name,"tags":self.tags,"unlocked":unlocked});
+        let mut v = json!({"id":self.id,"name":self.name,"tags":self.tags,"group":self.group,"unlocked":unlocked});
         if actor.local {
             v.as_object_mut().unwrap().extend(
                 serde_json::to_value(self)
@@ -209,6 +235,14 @@ impl Catalog {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
+        let service = if req["op"] == "prepare" {
+            match req.get("service") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(as_id(v)?),
+            }
+        } else {
+            None
+        };
         let mut results = vec![];
         let links = if actor.local { self.store.host_keys()? } else { HashMap::new() };
         let logins = if actor.local { self.store.login_revisions()? } else { HashMap::new() };
@@ -226,11 +260,29 @@ impl Catalog {
                 item["ssh_key_name"] = json!(name);
             }
             if req["op"] == "prepare" {
-                item["memory"] = self.store.notes(id, actor, None)?;
+                item["memory"] = self.store.notes(id, actor, service)?;
                 item["can_open"] =
                     json!(actor.write && !host.fingerprint.is_empty() && self.keys.contains_key(id));
             }
-            if query.is_empty() || item.to_string().to_lowercase().contains(&query) {
+            // Match only the fields an agent searches by, never serialized
+            // response keys or IDs that happen to contain the query text.
+            let mut haystack = format!(
+                "{} {} {} {} {}",
+                host.id,
+                host.name,
+                host.host,
+                host.username,
+                host.tags
+            );
+            if let Some(group) = &host.group {
+                haystack.push(' ');
+                haystack.push_str(group);
+            }
+            if let Some(service) = service {
+                haystack.push(' ');
+                haystack.push_str(service);
+            }
+            if query.is_empty() || haystack.to_lowercase().contains(&query) {
                 results.push(item);
             }
         }

@@ -186,11 +186,19 @@ const APPROVAL_OPS: &[&str] = &[
     "input",
     "exec",
     "remember",
+    "open",
+    "close",
+    "set_host_tags",
+    "set_host_group",
     "file_write",
     "file_mkdir",
     "file_rename",
     "file_delete",
     "file_upload",
+    "file_transfer_start",
+    "file_transfer_chunk",
+    "file_transfer_finish",
+    "file_transfer_cancel",
     "branch",
 ];
 /// 待审批项默认有效期（秒）。
@@ -203,6 +211,7 @@ const KNOWN_OPS: &[&str] = &[
     "operation", "events", "memory", "remember", "connection_log",
     // 终端与会话
     "open", "quick_open", "auth_respond", "exec", "input", "resize", "takeover", "claim", "observe",
+    "tail", "search", "wait",
     "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
     "branch", "resources",
     // 远程文件
@@ -211,7 +220,7 @@ const KNOWN_OPS: &[&str] = &[
     "file_transfer_start", "file_transfer_chunk", "file_transfer_status",
     "file_transfer_finish", "file_transfer_cancel",
     // 主机与连接
-    "probe", "add_host", "edit_host", "unlock", "lock", "set_host_group", "set_host_jump",
+    "probe", "add_host", "edit_host", "unlock", "lock", "set_host_group", "set_host_tags", "set_host_jump",
     "forget_host", "import_scan", "import_commit", "system_ssh_scan", "system_known_hosts",
     "ssh_key_list", "ssh_key_generate", "ssh_key_import", "ssh_key_rename", "ssh_key_delete",
     // 身份与授权
@@ -504,6 +513,7 @@ impl Workspace {
             "sessions" | "tasks" => Ok(self.visible(actor)),
             "prepare" => {
                 let hosts = self.catalog.list(actor, req)?;
+                let ambiguous = hosts.as_array().is_some_and(|list| list.len() > 1);
                 let mut sessions = self.visible(actor);
                 sessions.as_array_mut().unwrap().retain(|s| {
                     hosts
@@ -512,7 +522,11 @@ impl Workspace {
                         .iter()
                         .any(|h| h["id"] == s["host_id"])
                 });
-                Ok(json!({"hosts":hosts,"sessions":sessions}))
+                let mut data = json!({"hosts":hosts,"sessions":sessions,"ambiguous":ambiguous});
+                if ambiguous {
+                    data["hint"] = json!("Multiple hosts matched. Refine the query or choose a host_id before connecting");
+                }
+                Ok(data)
             }
             "operation" => db.outcome(&actor.id, as_id(&req["id"])?),
             "agents" if actor.local => db.agents(),
@@ -562,14 +576,23 @@ impl Workspace {
                 self.sftp_pool.invalidate();
                 Ok(json!({"locked":true}))
             }
-            // 分组仅影响 group 层记忆的可见性；不传或 null 清除分组。
-            "set_host_group" if actor.owner => {
+            // 标签与分组：持有写权限且已授权该主机的实例都可以维护。
+            // 分组同时决定 group 层记忆的可见性；不传或 null 清除分组。
+            "set_host_group" | "set_host_tags" => {
                 let id = as_id(&req["host_id"])?;
-                let group = match req.get("group") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => Some(catalog::group_name(v)?),
-                };
-                db.set_group(id, group)
+                ensure!(actor.can_host(id), "FORBIDDEN");
+                ensure!(actor.write, "FORBIDDEN");
+                db.host(id)?;
+                if op == "set_host_group" {
+                    let group = match req.get("group") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(catalog::group_name(v)?),
+                    };
+                    db.set_group(id, group)
+                } else {
+                    let tags = catalog::tags_list(req.get("tags").unwrap_or(&Value::Null))?;
+                    db.set_tags(id, &tags)
+                }
             }
             // 跳板链编辑：覆盖式写入，环/自指/缺失成员在校验时拒绝。
             "set_host_jump" if actor.owner => {
@@ -682,8 +705,8 @@ impl Workspace {
                 self.sessions.retain(|s| s.id != id);
                 Ok(json!({"dismissed":true}))
             }
-            "session" | "input" | "resize" | "takeover" | "claim" | "observe" | "accept"
-            | "heartbeat" | "close" | "handoff" | "share" | "unshare" | "private" => {
+            "session" | "input" | "resize" | "takeover" | "claim" | "observe" | "tail" | "search"
+            | "accept" | "heartbeat" | "close" | "handoff" | "share" | "unshare" | "private" => {
                 let id = as_id(&req["session_id"])?;
                 let s = self
                     .sessions
@@ -1032,6 +1055,9 @@ fn effect(op: &str) -> bool {
             | "hosts"
             | "probe"
             | "observe"
+            | "tail"
+            | "search"
+            | "wait"
             | "memory"
             | "events"
             | "agents"
@@ -1121,6 +1147,51 @@ impl Workspace {
                     self.sessions.iter().any(|s| s.id == sid && s.can_view(actor)),
                     "FORBIDDEN"
                 );
+            }
+            "open" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+            }
+            "close" => {
+                let sid = session.ok_or_else(crate::invalid)?;
+                ensure!(
+                    self.sessions.iter().any(|s| s.id == sid && s.can_view(actor)),
+                    "FORBIDDEN"
+                );
+                req["epoch"].as_u64().ok_or_else(crate::invalid)?;
+            }
+            "set_host_tags" | "set_host_group" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                ensure!(actor.write, "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+                if op == "set_host_group" {
+                    if let Some(value) = req.get("group")
+                        && !value.is_null()
+                    {
+                        catalog::group_name(value)?;
+                    }
+                } else {
+                    catalog::tags_list(req.get("tags").unwrap_or(&Value::Null))?;
+                }
+            }
+            "file_transfer_start" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+                text_field(req, "path", 4096)?;
+                ensure!(
+                    matches!(req["direction"].as_str(), Some("upload" | "download")),
+                    "INVALID_ARGUMENT"
+                );
+                req["size"].as_u64().ok_or_else(crate::invalid)?;
+            }
+            "file_transfer_chunk" | "file_transfer_finish" | "file_transfer_cancel" => {
+                let hid = host.ok_or_else(crate::invalid)?;
+                ensure!(actor.can_host(hid), "FORBIDDEN");
+                self.catalog.store.host(hid)?;
+                as_id(&req["transfer_id"])?;
             }
             "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
             | "file_upload" => {
@@ -1460,8 +1531,23 @@ mod tests {
         assert!(effect("backup_config_set"));
         assert!(effect("recording_start"));
         assert!(effect("recording_delete"));
+        assert!(effect("set_host_tags"));
+        assert!(effect("set_host_group"));
         assert!(!effect("backup_config_get"));
         assert!(!effect("recording_read"));
+    }
+
+    #[test]
+    fn host_tags_normalize_and_reject_invalid_input() {
+        assert_eq!(catalog::tags_list(&json!(" prod, web ,prod，web ")).unwrap(), "prod,web");
+        assert_eq!(catalog::tags_list(&json!("")).unwrap(), "");
+        assert_eq!(catalog::tags_list(&json!(" , ， ")).unwrap(), "");
+        assert!(catalog::tags_list(&json!(7)).is_err());
+        assert!(catalog::tags_list(&json!("bad\nline")).is_err());
+        let many: Vec<String> = (0..33).map(|i| format!("t{i}")).collect();
+        assert!(catalog::tags_list(&json!(many.join(","))).is_err());
+        assert!(catalog::tags_list(&json!((0..32).map(|i| format!("t{i}")).collect::<Vec<_>>().join(","))).is_ok());
+        assert!(catalog::tags_list(&json!("x".repeat(49))).is_err());
     }
 
     #[test]

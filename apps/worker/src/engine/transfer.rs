@@ -303,7 +303,6 @@ pub(super) async fn file_transfer(
     op: &str,
     reauth: &Reauth<'_>,
 ) -> Result<Value> {
-    ensure!(!actor.approve, "FORBIDDEN");
     match op {
         "file_transfer_start" => transfer_start(state, actor, req, reauth).await,
         "file_transfer_chunk" => transfer_chunk(state, actor, req, reauth).await,

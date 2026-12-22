@@ -88,6 +88,58 @@ impl Screen {
         view["ansi"] = Value::String(ansi);
         view
     }
+
+    /// Plain-text lines: scrollback followed by the visible screen, trailing
+    /// blank rows trimmed. Alternate-screen content replaces scrollback.
+    fn text_lines(&self) -> Vec<String> {
+        let screen = self.terminal.parser.screen();
+        let mut lines: Vec<String> = Vec::new();
+        if !screen.alternate_screen() {
+            lines.extend(self.terminal.history.lines().map(str::to_owned));
+        }
+        lines.extend(screen.contents().lines().map(str::to_owned));
+        while lines.last().is_some_and(|line| line.trim_end().is_empty()) {
+            lines.pop();
+        }
+        lines
+    }
+
+    /// Last `count` lines of scrollback plus screen.
+    pub fn tail(&self, count: usize) -> Value {
+        let lines = self.text_lines();
+        let total = lines.len();
+        let start = total.saturating_sub(count);
+        json!({
+            "seq": self.seq(),
+            "lines": &lines[start..],
+            "total_lines": total,
+            "truncated": self.terminal.history.truncated,
+        })
+    }
+
+    /// Case-insensitive substring matches, newest last, capped at `max`.
+    pub fn search(&self, query: &str, max: usize) -> Value {
+        let needle = query.to_lowercase();
+        let lines = self.text_lines();
+        let mut total = 0usize;
+        let mut matches: Vec<Value> = Vec::new();
+        for (index, line) in lines.iter().enumerate().rev() {
+            if line.to_lowercase().contains(&needle) {
+                total += 1;
+                if matches.len() < max {
+                    matches.push(json!({"line": index + 1, "text": line}));
+                }
+            }
+        }
+        matches.reverse();
+        json!({
+            "seq": self.seq(),
+            "query": query,
+            "matches": matches,
+            "total_matches": total,
+            "truncated": total > max,
+        })
+    }
 }
 
 struct Terminal {

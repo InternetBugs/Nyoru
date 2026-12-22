@@ -82,8 +82,9 @@ pub(super) async fn approvals(
         serde_json::from_str(&item.snapshot).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
     let result = if matches!(
         item.op.as_str(),
-        "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-            | "branch"
+        "open" | "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
+            | "file_upload" | "file_transfer_start" | "file_transfer_chunk"
+            | "file_transfer_finish" | "file_transfer_cancel" | "branch"
     ) {
         w.in_flight += 1;
         drop(w);

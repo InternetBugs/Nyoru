@@ -27,7 +27,7 @@ sys.path.pop(0)
 
 check = e2e.check
 
-EXTRA_WRITES = {"set_host_group"}
+EXTRA_WRITES = {"set_host_group", "set_host_tags"}
 
 LEGACY_TEXT = "legacy host note from before layers existed"
 
@@ -182,6 +182,27 @@ async def approval_and_replay(run, fixture, host):
     print("PASS  replaying a remember receipt is idempotent")
 
 
+async def tagging(run, host):
+    writer = await agent(run, host, "tag-writer", "operate")
+    reader = await agent(run, host, "tag-reader", "observe")
+    saved = await rpc(writer, "set_host_tags", host_id=host, tags=" prod, web ，prod ")
+    check(saved == {"id": host, "tags": "prod,web"}, "agent tags were not normalized")
+    await rpc(reader, "set_host_tags", host_id=host, tags="x", denied=("FORBIDDEN",))
+    await rpc(reader, "set_host_group", host_id=host, group="beta", denied=("FORBIDDEN",))
+    await rpc(writer, "set_host_tags", host_id="missing-host", tags="x", denied=("FORBIDDEN",))
+    await rpc(writer, "set_host_group", host_id=host, group="ops")
+    listed = next(item for item in await rpc(reader, "hosts") if item["id"] == host)
+    check(listed.get("tags") == "prod,web" and listed.get("group") == "ops",
+          "host listing did not expose tags and group")
+    cleared = await rpc(writer, "set_host_tags", host_id=host, tags="")
+    check(cleared == {"id": host, "tags": ""}, "agent could not clear tags")
+    await rpc(writer, "set_host_group", host_id=host)
+    listed = next(item for item in await rpc(reader, "hosts") if item["id"] == host)
+    check(listed.get("group") is None, "omitting group did not clear it")
+    await rpc(writer, "set_host_group", host_id=host, group="alpha")
+    print("PASS  agents with host write access set and clear tags and groups")
+
+
 async def run_test(options):
     suffix = ".exe" if os.name == "nt" else ""
     binaries = {name: options.bin_dir.resolve() / (name + suffix)
@@ -199,6 +220,7 @@ async def run_test(options):
             await layered_visibility(run, fixture)
             alpha = await rpc(run.owner, "hosts")
             host = next(item["id"] for item in alpha if item["name"] == "alpha")
+            await tagging(run, host)
             await approval_and_replay(run, fixture, host)
     print("PASS  Temporary runtimes removed")
     return 0

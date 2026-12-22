@@ -246,6 +246,9 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "branch",
         "exec",
         "observe",
+        "tail",
+        "search",
+        "wait",
         "input",
         "resize",
         "handoff",
@@ -263,6 +266,8 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         "file_transfer_status",
         "file_transfer_finish",
         "file_transfer_cancel",
+        "set_host_tags",
+        "set_host_group",
     ];
     assert_eq!(tools.len(), expected.len());
     let contract = operations::agent_schema();
@@ -297,6 +302,7 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
         }
         if [
             "exec", "input", "open", "close", "accept", "resize", "handoff", "claim", "remember",
+            "set_host_tags", "set_host_group",
         ]
         .contains(&name)
         {

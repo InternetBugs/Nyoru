@@ -196,6 +196,95 @@ async def session_boundary(run, host):
     print("PASS  Session control ran directly, queued input executed, private session refused")
 
 
+async def control_boundary(run, host):
+    steward = await agent(run, "steward", "approve", host)
+    before = len(await rpc(run.owner, "sessions"))
+    request = "req-" + uuid4().hex
+    queued = await rpc(steward, "open", host_id=host, request_id=request)
+    check(queued["pending"] is True, "queued open reply malformed")
+    check(len(await rpc(run.owner, "sessions")) == before,
+          "unapproved open created a session")
+    ref = f"steward/{request}"
+    listed = await rpc(run.owner, "approval_list")
+    item = next((i for i in listed["items"] if i["request_id"] == ref), None)
+    check(item is not None and item["op"] == "open" and item["host_id"] == host,
+          "open approval item missing or wrong host")
+    opened = await rpc(run.owner, "approval_decide", request_id=ref, decision="approve")
+    sid, epoch = opened["session_id"], opened["epoch"]
+    replay = await rpc(run.owner, "approval_decide", request_id=ref, decision="approve")
+    check(replay == opened, "repeated open approval did not replay")
+    sessions = await rpc(run.owner, "sessions")
+    check(any(s["session_id"] == sid for s in sessions),
+          "approved open did not create a session")
+
+    request = "req-" + uuid4().hex
+    queued = await rpc(steward, "set_host_tags", host_id=host,
+                       tags="prod, edge", request_id=request)
+    check(queued["pending"] is True, "queued set_host_tags reply malformed")
+    ref = f"steward/{request}"
+    item = next((i for i in (await rpc(run.owner, "approval_list"))["items"]
+                 if i["request_id"] == ref), None)
+    check(item is not None and item["op"] == "set_host_tags"
+          and item["request"]["tags"] == "prod, edge",
+          "set_host_tags approval item missing or snapshot incomplete")
+    await rpc(run.owner, "approval_decide", request_id=ref, decision="approve")
+    host_row = next(h for h in await rpc(run.owner, "hosts") if h["id"] == host)
+    check(host_row["tags"] == "prod,edge", "approved set_host_tags did not update tags")
+
+    request = "req-" + uuid4().hex
+    queued = await rpc(steward, "close", session_id=sid, epoch=epoch, request_id=request)
+    check(queued["pending"] is True, "queued close reply malformed")
+    ref = f"steward/{request}"
+    item = next((i for i in (await rpc(run.owner, "approval_list"))["items"]
+                 if i["request_id"] == ref), None)
+    check(item is not None and item["op"] == "close" and item["session_id"] == sid,
+          "close approval item missing or wrong session")
+    closed = await rpc(run.owner, "approval_decide", request_id=ref, decision="approve")
+    check(closed["session_id"] == sid and closed["status"] == "ended",
+          "approved close did not end the session")
+    print("PASS  Open, host tags and close queued for approval and applied once")
+
+
+async def output_ops(run, host, codex):
+    opened = await rpc(run.owner, "open", host_id=host)
+    sid, epoch = opened["session_id"], opened["epoch"]
+    state = await e2e.observe(run.owner, sid, "PROMPT 1")
+    tail = await rpc(run.owner, "tail", session_id=sid, lines=2)
+    check(tail["session_id"] == sid and 1 <= len(tail["lines"]) <= 2
+          and any("PROMPT 1" in line for line in tail["lines"]),
+          "tail did not return the latest screen lines")
+    found = await rpc(run.owner, "search", session_id=sid, query="prompt", max_results=1)
+    check(found["total_matches"] >= 1 and len(found["matches"]) == 1
+          and "PROMPT 1" in found["matches"][-1]["text"]
+          and found["matches"][-1]["line"] >= 1,
+          "search did not find the prompt line")
+    await rpc(run.owner, "share", session_id=sid, epoch=epoch, to="codex")
+    via_mcp = await rpc(codex, "tail", session_id=sid, lines=2)
+    check(via_mcp["session_id"] == sid, "MCP connector tail failed")
+    await rpc(codex, "search", session_id=sid, query="PROMPT")
+    await rpc(codex, "wait", session_id=sid, after=state["seq"], timeout_ms=100)
+
+    seq = state["seq"]
+    quiet = await rpc(run.owner, "wait", session_id=sid, after=seq, timeout_ms=250)
+    check(quiet["changed"] is False and quiet["timed_out"] is True and quiet["seq"] == seq,
+          "wait on a quiet session did not time out")
+    pending = asyncio.create_task(
+        rpc(run.owner, "wait", session_id=sid, after=seq, timeout_ms=5000))
+    await asyncio.sleep(0.1)
+    await rpc(run.owner, "input", session_id=sid, epoch=epoch, data="first\r")
+    woke = await pending
+    check(woke["changed"] is True and woke["timed_out"] is False
+          and "ANSWER first=1" in woke["screen"],
+          "wait did not wake on new output")
+    await rpc(run.owner, "tail", session_id=sid, lines=0, deny="INVALID_ARGUMENT")
+    await rpc(run.owner, "search", session_id=sid, query="", deny="INVALID_ARGUMENT")
+    await rpc(run.owner, "wait", session_id=sid, timeout_ms=100, deny="INVALID_ARGUMENT")
+    await rpc(run.owner, "wait", session_id=sid, after=seq, timeout_ms=60001,
+              deny="INVALID_ARGUMENT")
+    await rpc(run.owner, "close", session_id=sid, epoch=epoch)
+    print("PASS  tail, search and wait read output and woke on new output")
+
+
 async def other_modes(run, host):
     operator = await agent(run, "classic", "operate", host)
     result = await rpc(operator, "exec", host_id=host, command="pwd")
@@ -226,6 +315,8 @@ async def run_test(options):
             await queue_and_revoke(run, host)
             await queue_and_expire(run, host)
             await session_boundary(run, host)
+            await control_boundary(run, host)
+            await output_ops(run, host, codex)
             await other_modes(run, host)
     print("PASS  Temporary runtimes removed")
     return 0

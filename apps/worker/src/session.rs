@@ -357,6 +357,23 @@ impl Session {
         map.insert("events".into(), json!(self.trail));
         data
     }
+    pub fn tail(&self, req: &Value) -> Result<Value> {
+        let lines = req.get("lines").and_then(Value::as_u64).unwrap_or(50);
+        ensure!((1..=500).contains(&lines), "INVALID_ARGUMENT");
+        let mut data = self.display.screen.lock().unwrap().tail(lines as usize);
+        data["session_id"] = json!(self.id);
+        data["events"] = json!(self.trail);
+        Ok(data)
+    }
+    pub fn search(&self, req: &Value) -> Result<Value> {
+        let query = text_field(req, "query", 512)?;
+        let max = req.get("max_results").and_then(Value::as_u64).unwrap_or(50);
+        ensure!((1..=200).contains(&max), "INVALID_ARGUMENT");
+        let mut data = self.display.screen.lock().unwrap().search(query, max as usize);
+        data["session_id"] = json!(self.id);
+        data["events"] = json!(self.trail);
+        Ok(data)
+    }
     async fn write(&mut self, op: Write) -> Result<()> {
         let Some(tx) = &self.writer else {
             bail!("ENDED");
@@ -379,6 +396,12 @@ impl Session {
         ensure!(self.can_view(actor), "FORBIDDEN");
         if op == "observe" {
             return Ok(self.observe(actor, req["after"].as_u64()));
+        }
+        if op == "tail" {
+            return self.tail(req);
+        }
+        if op == "search" {
+            return self.search(req);
         }
         ensure!(actor.write, "FORBIDDEN");
         ensure!(!self.ended(), "ENDED");

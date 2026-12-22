@@ -10,7 +10,7 @@ HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/READ
 
 ### 无头服务器入口
 
-使用 [Docker 部署和配对说明](../deploy/docker/README.md) 开启 `nyorud --agent-only --web 127.0.0.1:39462 --trusted-origin https://ssh.example.org`。同机反代保留 Host 和 Origin。入口公开单文件 `/openapi.json`，提供 `/mcp` 无状态 JSON 请求响应和 16 个 SSH 相关工具。每个请求都以独立的 Bearer 实例身份核验。管理操作、浏览器身份和文件传输工具均被排除。通用 `POST /v1/rpc` 在此模式也使用相同的工具清单和参数校验。
+使用 [Docker 部署和配对说明](../deploy/docker/README.md) 开启 `nyorud --agent-only --web 127.0.0.1:39462 --trusted-origin https://ssh.example.org`。同机反代保留 Host 和 Origin。入口公开单文件 `/openapi.json`，提供 `/mcp` 无状态 JSON 请求响应和 27 个 SSH 相关工具（含主机记忆、分支、单文件读写、标签/分组和 `tail`/`search`/`wait` 输出读取）。每个请求都以独立的 Bearer 实例身份核验。管理操作、浏览器身份和分块文件传输工具均被排除。通用 `POST /v1/rpc` 在此模式也使用相同的工具清单和参数校验。
 
 ### A02 只读自检
 

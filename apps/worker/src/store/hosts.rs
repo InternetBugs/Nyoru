@@ -296,6 +296,16 @@ impl Store {
         )?;
         Ok(json!({"id":id,"group":host.group}))
     }
+    /// 覆写主机标签（已规范化的逗号分隔文本），空字符串清除标签。
+    pub fn set_tags(&self, id: &str, tags: &str) -> Result<Value> {
+        let mut host = self.host(id)?;
+        host.tags = tags.to_owned();
+        self.conn.execute(
+            "UPDATE hosts SET profile=?2 WHERE id=?1",
+            params![id, serde_json::to_string(&host)?],
+        )?;
+        Ok(json!({"id":id,"tags":host.tags}))
+    }
     /// 补写主机指纹：导入的主机初始为空，owner 独立核实后在解锁时写入。
     pub fn set_fingerprint(&self, id: &str, fingerprint: &str) -> Result<Host> {
         let mut host = self.host(id)?;

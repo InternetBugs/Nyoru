@@ -240,6 +240,23 @@ fn late_attach_recovers_saved_cursor_and_scroll_margins() {
 }
 
 #[test]
+fn tail_and_search_cover_scrollback_and_screen() {
+    let mut s = Screen::new(20, 3);
+    for i in 1..=8 {
+        s.feed(format!("line-{i} error\r\n").as_bytes());
+    }
+    let tail = s.tail(3);
+    let lines = tail["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2], "line-8 error");
+    let found = s.search("ERROR", 2);
+    assert_eq!(found["total_matches"], 8);
+    assert_eq!(found["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(found["truncated"], true);
+    assert_eq!(found["matches"][1]["text"], "line-8 error");
+}
+
+#[test]
 fn dimension_extremes_remain_bounded() {
     let mut s = Screen::new(0, 0);
     s.feed("中文测试".as_bytes());

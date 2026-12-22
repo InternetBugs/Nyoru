@@ -98,6 +98,12 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
         let value = approvals(state, &actor, req, op, clock).await;
         w = state.lock().await;
         value
+    } else if op == "wait" {
+        // 等待期间不持有工作区锁，避免阻塞其他会话与请求。
+        drop(w);
+        let value = wait_output(state, &actor, req).await;
+        w = state.lock().await;
+        value
     } else if peer
         || matches!(
         op,
@@ -142,6 +148,42 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
         w.complete(&actor, op, req, id, &reply)?;
     }
     Ok(reply)
+}
+
+/// 等待会话在 `after` 之后产生新输出、结束或超时。轮询间隔 100ms。
+async fn wait_output(state: &Shared, actor: &Actor, req: &Value) -> Result<Value> {
+    let sid = as_id(&req["session_id"])?;
+    let after = req["after"].as_u64().ok_or_else(invalid)?;
+    let timeout = req
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(10_000);
+    ensure!(timeout <= 60_000, "INVALID_ARGUMENT");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout);
+    loop {
+        let ready = {
+            let mut w = state.lock().await;
+            let s = w
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == sid && s.can_view(actor))
+                .ok_or_else(|| anyhow::anyhow!("FORBIDDEN"))?;
+            let changed = s.info(actor)["seq"].as_u64() != Some(after);
+            let ended = s.ended();
+            if changed || ended || tokio::time::Instant::now() >= deadline {
+                let mut data = s.observe(actor, Some(after));
+                data["changed"] = json!(changed);
+                data["timed_out"] = json!(!changed && !ended);
+                Some(data)
+            } else {
+                None
+            }
+        };
+        if let Some(data) = ready {
+            return Ok(data);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// 请求里的 jump 字段：有序 host_id 数组（自目标往前），至多 16 跳。
@@ -372,11 +414,7 @@ pub(super) async fn outside(
             };
             let tags = match req.get("tags") {
                 None | Some(Value::Null) => existing.tags.clone(),
-                Some(v) => {
-                    let s = v.as_str().ok_or_else(invalid)?;
-                    ensure!(s.len() <= 500, "INVALID_ARGUMENT");
-                    s.to_owned()
-                }
+                Some(v) => catalog::tags_list(v)?,
             };
             let group = match req.get("group") {
                 None => existing.group.clone(),

@@ -11,6 +11,9 @@ export type AgentRequest =
   | { op: "branch", request_id: string, session_id: string }
   | { command: string, host_id: string, op: "exec", request_id: string }
   | { after?: number, op: "observe", session_id: string }
+  | { lines?: number, op: "tail", session_id: string }
+  | { max_results?: number, op: "search", query: string, session_id: string }
+  | { after: number, op: "wait", session_id: string, timeout_ms?: number }
   | { data: string, epoch: number, op: "input", request_id: string, session_id: string }
   | { cols: number, epoch: number, op: "resize", request_id: string, rows: number, session_id: string }
   | { epoch: number, note: string, op: "handoff", request_id: string, session_id: string, to: string }
@@ -28,3 +31,5 @@ export type AgentRequest =
   | { host_id: string, op: "file_transfer_status", transfer_id: string }
   | { host_id: string, op: "file_transfer_finish", request_id: string, sha256?: string, transfer_id: string }
   | { host_id: string, op: "file_transfer_cancel", request_id: string, transfer_id: string }
+  | { host_id: string, op: "set_host_tags", request_id: string, tags: string }
+  | { group?: string, host_id: string, op: "set_host_group", request_id: string }

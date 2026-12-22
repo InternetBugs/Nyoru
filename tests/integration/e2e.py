@@ -22,6 +22,7 @@ LOOPBACK = "127.0.0.1"
 WRITES = {
     "add_host", "grant", "revoke", "approve_memory", "open", "exec", "input",
     "takeover", "handoff", "claim", "accept", "remember", "resize", "close",
+    "set_host_group", "set_host_tags",
 }
 REVOKED = {"FORBIDDEN", "UNAUTHORIZED", "UNAUTHENTICATED", "REVOKED", "INVALID_TOKEN"}
 
@@ -216,8 +217,8 @@ class Mcp:
               "MCP negotiation failed")
         await self.request("notifications/initialized", {}, notify=True)
         tools = {t["name"] for t in (await self.request("tools/list", {}))["tools"]}
-        required = {"whoami", "prepare", "hosts", "tasks", "claim", "observe", "accept", "input",
-                    "memory", "remember"}
+        required = {"whoami", "prepare", "hosts", "tasks", "claim", "observe", "tail", "search",
+                    "wait", "accept", "input", "memory", "remember"}
         forbidden = {"rpc", "takeover", "grant", "revoke", "add_host", "approve_memory"}
         check(required <= tools and not tools & forbidden, "unexpected MCP tool inventory")
 
