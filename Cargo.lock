@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "keyring",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru-control"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "nyoru-mesh"
@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "fs2",
@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru-relay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "nyoru-worker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "nyorud"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4067,7 +4067,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "nyoru-protocol",

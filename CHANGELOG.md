@@ -5,8 +5,15 @@
 
 ## [未发布]
 
+## [0.1.1] - 2026-12-22
+
+Windows x64 桌面版提供单文件 EXE、便携 ZIP 和 SHA-256 校验文件。沿用现有个人数据目录和 Agent 接口，此次更新无需手动迁移数据。
+
 ### 新增
 
+- 从「协作与管理 → 授权 → Agent 接入向导」选择本地 Agent（MCP）或云端 Agent（HTTP API）。
+- 本地接入支持预览并写入 Codex、Claude Code 的用户配置，或复制通用 MCP 配置。令牌保存在系统凭据库，支持只读自检和单独撤销。
+- 云端接入可为 Muse 等连接器生成授权命令、OpenAPI 地址和接入说明，并通过 HTTPS 核对实例、权限和主机范围。
 - 根目录 README：项目定位、当前状态、架构图、快速开始与文档索引。
 - CI 在推送 `main` 时也运行（此前只在 PR 时触发），并增加格式检查、全量 Rust 测试与 Windows 编译检查。
 - Dependabot 每周检查 Cargo、pnpm 与 GitHub Actions 依赖更新。

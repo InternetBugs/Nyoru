@@ -13,7 +13,7 @@
 <p align="center">
   <img alt="Linux checks" src="https://github.com/InternetBugs/Nyoru/actions/workflows/linux.yml/badge.svg">
   <img alt="Windows checks" src="https://github.com/InternetBugs/Nyoru/actions/workflows/windows.yml/badge.svg">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.1-blue">
   <img alt="Status" src="https://img.shields.io/badge/status-自用验证中-orange">
 </p>
 

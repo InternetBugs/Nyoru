@@ -1,6 +1,6 @@
 [package]
 name = "nyoru"
-version = "0.1.0"
+version.workspace = true
 authors = ["Nyoru contributors"]
 edition = "2024"
 publish = false
