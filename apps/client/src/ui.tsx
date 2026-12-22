@@ -5,7 +5,7 @@ import { springEnter, springTransition, springs } from "./motion";
 import { islandStyle, radii, surfaceCardStyle, theme } from "./theme";
 
 export type IconName =
-  | "star" | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
+  | "star" | "home" | "hosts" | "host" | "active" | "handoff" | "users" | "snippets" | "inbox" | "access"
   | "activity" | "devices" | "terminal" | "plus" | "more" | "chevron" | "chevronLeft" | "minimize"
   | "maximize" | "close" | "search" | "settings" | "panelLeft" | "panelRight"
   | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock" | "check"
@@ -22,6 +22,7 @@ const iconPathData: Record<IconName, string> = {
   host: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 9.5z M3 14.5A1.5 1.5 0 0 1 4.5 13h15a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z M7 7.5h.01 M7 16.5h.01 M11 7.5h6 M11 16.5h6",
   active: "M2.5 12H6l2.5-6.5L13 18.5l2.5-6.5H21.5",
   handoff: "M4 8.5h15.5 M16 5l3.5 3.5L16 12 M20 15.5H4.5 M8 12l-3.5 3.5L8 19",
+  users: "M12.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M2.5 20v-1.5a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4V20 M16 4.7a3.5 3.5 0 0 1 0 6.6 M18 14.6a4 4 0 0 1 3.5 4V20",
   snippets: "M8.5 7 3.5 12l5 5 M15.5 7l5 5-5 5 M13.5 4.5l-3 15",
   inbox: "M4 13h4.5l1.8 2.8h3.4L15.5 13H20 M4 13 6.2 5.4A2 2 0 0 1 8.1 4h7.8a2 2 0 0 1 1.9 1.4L20 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z",
   access: "M12 3 19.5 6v5.8c0 4.6-3.1 7.7-7.5 9.2-4.4-1.5-7.5-4.6-7.5-9.2V6z M9 12l2.1 2.1L15.2 10",

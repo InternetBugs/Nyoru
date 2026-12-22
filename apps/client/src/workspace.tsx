@@ -1,7 +1,7 @@
 import { Image, Notifications, PanResponder, Scroll, Text, View, cleanup, computed, createMotion, keymap, signal, windowSize } from "nsh";
 import { Access, ActivityLog, Collaboration, Inbox } from "./access";
 import { dueSoon, waiting } from "./alerts";
-import { Input, ContextMenu, Popover } from "nsh/base";
+import { Input, ContextMenu, Menu, MenuItem, Popover } from "nsh/base";
 import logo from "../nyoru.png";
 import { Files } from "./files";
 import { ConnectionView } from "./connection";
@@ -39,7 +39,6 @@ const libraryFilter = signal<LibraryFilter>("all");
 const libraryGroup = signal("");
 const libraryTag = signal("");
 const libraryView = signal<LibraryView>("grid");
-const collabExpanded = signal(false);
 
 const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys", "connecting"]);
 const drawerModals = new Set(["files", "memory", "resources", "collab", "host", "add-host"]);
@@ -330,12 +329,16 @@ function SidebarSection(p: { label: string; count?: number }) {
   </View>;
 }
 
-function SidebarToolItem(p: { id?: string; icon: IconName; label: string; count?: number; badge?: number; selected?: boolean; onPress: () => void }) {
+function SidebarToolItem(p: {
+  id?: string; icon: IconName; label: string; count?: number; badge?: number; selected?: boolean;
+} & ({ onPress: () => void; expanded?: never } | { expanded: boolean; onPress?: never })) {
   const hovered = signal(false);
   return <View
     testID={p.id}
     role="button"
     accessibilityLabel={p.label}
+    accessibilityState={{ expanded: p.expanded }}
+    focusVisibleStyle={{ borderColor: theme().accent }}
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
     onPress={p.onPress}
@@ -363,7 +366,56 @@ function SidebarToolItem(p: { id?: string; icon: IconName; label: string; count?
         </View>
       </Reveal>
     </If>
+    <If when={p.expanded !== undefined}>
+      <View class="motion-safe:transition-transform motion-safe:duration-150" style={{ rotate: p.expanded ? 90 : -90, ...springTransition() }}>
+        <Icon name="chevron" size={15} color={p.selected ? theme().accentLabel : theme().textMuted} />
+      </View>
+    </If>
   </View>;
+}
+
+const collabTools = [
+  { id: "inbox", label: "收件箱", icon: "inbox" },
+  { id: "access", label: "授权", icon: "access" },
+  { id: "log", label: "活动", icon: "activity" },
+] as const;
+const currentCollabTool = computed(() => {
+  const page = modal();
+  if (["backups", "recovery", "extensions"].includes(page)) return "access";
+  return collabTools.find(tool => tool.id === page)?.id;
+});
+
+function CollaborationMenu() {
+  const open = signal(false);
+  // Match the trigger inside the sidebar's 12px padding and 1px border.
+  const menuWidth = () => sidebarWidth() - 2 * (12 + 1);
+  return <Menu
+    open={open()}
+    onOpenChange={e => open.set(e.open)}
+    presentation="popover"
+    placement="top"
+    align="start"
+    offset={6}
+    popupStyle={{ ...popupCardStyle(menuWidth()), boxShadow: theme().shadowCardHover }}
+    popupClass="motion-safe:transition motion-safe:duration-150"
+    popupStartingClass="motion-safe:opacity-0 motion-safe:translate-y-1"
+    trigger={<SidebarToolItem icon="users" label="协作与管理" expanded={open()} selected={open() || !!currentCollabTool()} />}
+  >
+    <Each of={collabTools}>{tool =>
+      <MenuItem
+        testID={tool().id}
+        accessibilityLabel={tool().label}
+        onSelect={() => openTool(tool().id)}
+        class="h-9 flex-row items-center gap-2.5 px-2.5"
+        style={{ borderRadius: radii.control, borderCurve: "continuous" }}
+        focusStyle={{ backgroundColor: theme().bgSurfaceHover }}
+      >
+        <Icon name={tool().icon} size={15} color={theme().textSecondary} />
+        <Text class="flex-1 text-xs font-medium" style={{ color: theme().textPrimary }}>{tool().label}</Text>
+        <If when={currentCollabTool() === tool().id}><Icon name="check" size={15} color={theme().accent} /></If>
+      </MenuItem>
+    }</Each>
+  </Menu>;
 }
 
 function BackgroundSessionRow(p: { s: SessionSummary }) {
@@ -497,6 +549,7 @@ function Sidebar() {
     return workspace().sessions.filter(s => s.status === "live" && !open.has(s.session_id));
   });
   const unread = () => waiting() + dueSoon().length;
+  const showCollabTools = () => collabMode() || unread() > 0;
   const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [-14, 0], scale: [0.99, 1] }, "gentle") });
   return <View class="shrink-0 flex-row" style={enter.style}>
     <View
@@ -604,18 +657,17 @@ function Sidebar() {
             <If when={!identity()?.demo}>
               <SidebarToolItem icon="devices" id="devices" label="设备" selected={modal() === "devices"} onPress={() => openTool("devices")} />
             </If>
-            <If when={collabMode() || !!unread() || collabExpanded() || ["inbox", "access", "log", "backups", "recovery", "extensions"].includes(modal())}>
-              <SidebarToolItem icon="inbox" id="inbox" label="收件箱" badge={unread() || undefined} selected={modal() === "inbox"} onPress={() => openTool("inbox")} />
-              <SidebarToolItem icon="access" label="授权" selected={modal() === "access" || ["backups", "recovery", "extensions"].includes(modal())} onPress={() => openTool("access")} />
-              <SidebarToolItem icon="activity" label="活动" selected={modal() === "log"} onPress={() => openTool("log")} />
+            <If when={showCollabTools()}>
+              <Each of={collabTools}>{tool =>
+                <SidebarToolItem
+                  id={tool().id} icon={tool().icon} label={tool().label}
+                  badge={tool().id === "inbox" ? unread() : undefined}
+                  selected={currentCollabTool() === tool().id}
+                  onPress={() => openTool(tool().id)}
+                />
+              }</Each>
             </If>
-            <If when={!collabMode() && !unread()}>
-              <SidebarToolItem
-                icon="handoff"
-                label={collabExpanded() ? "收起协作与管理" : "协作与管理"}
-                onPress={() => collabExpanded.set(!collabExpanded())}
-              />
-            </If>
+            <If when={!showCollabTools()}><CollaborationMenu /></If>
           </View>
         </View>
       </If>

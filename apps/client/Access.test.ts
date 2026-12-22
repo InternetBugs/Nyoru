@@ -2,6 +2,35 @@ import { expect, test } from "nsh/test";
 import { fixture, sample } from "./fixture";
 
 const expires = 4_102_444_800;
+
+test("keeps the collaboration menu anchored and dismissible on an active tool", async () => {
+  const { app } = await fixture([], op => {
+    if (op === "agents") return { ok: true, data: [] };
+  }, {
+    platform: "windows", width: 840,
+    storage: { "desktop.v1.test-home": JSON.stringify({ sidebarWidth: 184 }) },
+  });
+  const trigger = "协作与管理";
+  const devices = app.layout("id:devices");
+  await app.press(trigger);
+  expect(app.accessibility(trigger)?.expanded).toBe(true);
+  expect(app.layout("id:devices")).toEqual(devices);
+  await app.press(trigger);
+  expect(app.count("id:inbox")).toBe(0);
+  await app.press(trigger);
+  await app.press("id:nav-all");
+  expect(app.count("id:inbox")).toBe(0);
+
+  await app.press(trigger);
+  await app.press("授权");
+  expect(app.accessibility(trigger)?.expanded).toBe(false);
+  expect(app.count("id:inbox")).toBe(0);
+  await app.press(trigger);
+  await app.keyboard.press("escape");
+  expect(app.count("id:inbox")).toBe(0);
+  expect(app.texts()).toContain("授权 Agent");
+});
+
 test("keeps the original approval reference through a second confirmation", async () => {
   const item = { request_id: "muse/request-1", agent: "muse", op: "exec", expires, request: { command: "echo check" } };
   const { app, requests } = await fixture([], op => {
