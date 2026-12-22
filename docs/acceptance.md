@@ -2,6 +2,10 @@
 
 本单已于 2026-12-19 在隔离环境执行，结果见文末[执行记录](#执行记录)。用于检验真实的同一终端交接。界面演示、替代连接器、为接手者新开 SSH 都不能算通过。
 
+## Windows 安装包增量验收（2026-12-23）
+
+Windows x64 用 Inno Setup 6.7.4 和 `pnpm build:installer` 生成 0.1.1 [安装包](../scripts/Nyoru.iss)。当前用户安装成功，13 个程序和资源文件的 SHA-256 与[便携包](../tests/desktop/native-package.ps1)逐一吻合。Windows 搜索 `Nyoru` 显示“最佳匹配”应用。用临时数据目录分别从开始菜单快捷方式和 Windows Shell 的 `nyoru` 命令启动，均出现原生窗口并连上隔离后台。已核对卸载入口，卸载流程和跨版本升级待验证。
+
 ## 登录密码增量验收（2026-12-22）
 
 - Windows 和 Debian WSL 各运行三套隔离的 Worker 与 Daemon。[设备圈测试](../tests/integration/circle.py)的 `--saved-passwords` 用回环 SSH 验证三端收到同一密文、各自保护登录密钥、离线重启后解锁及登录。取消保存后验证临时密码只在本机可用、定时备份跳过临时密码、其他成员重新联网后清除旧副本，再次勾选后能同步。

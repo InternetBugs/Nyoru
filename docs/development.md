@@ -12,6 +12,7 @@
 | 验证 NSH 测试 | `pnpm test:nsh` | `nsh test apps/client` |
 | 仅编译 NSH 字节码 | `pnpm build:nsh` | `pwsh -NoProfile -File scripts/nsh-desktop.ps1 -BuildOnly` |
 | 构建和验收 Windows x64 便携包 | `pnpm build:desktop` | `pwsh -NoProfile -File scripts/nsh-package.ps1` |
+| 同时生成 Windows x64 安装包 | `pnpm build:installer` | `pwsh -NoProfile -File scripts/nsh-package.ps1 -Installer` |
 | 前台运行开发 Worker 和 Daemon | `pnpm dev:server` | `cargo xtask server` |
 | 检查 IPC 启动和身份后停止 | `pnpm dev:server --smoke` | `cargo xtask server --smoke` |
 | 仅检查指定范围 | `pnpm check b10` | `cargo xtask check b10` |
@@ -27,6 +28,8 @@ Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主�
 桌面开发和打包脚本使用 PowerShell 7.2 以上。发布包直接运行 EXE。验收时使用隔离的 Python SSH 夹具，在 `target/ssh-fixture-venv/Scripts/python.exe` 准备解释器或指定 `NYORU_TEST_PYTHON`。需要为独立浏览器入口内嵌最新资源时，在构建后台之前执行 `pnpm build:web`。NSH 窗口直接使用原生控件。
 
 `pnpm build:desktop` 默认在 `release` 下生成便携目录、同名 ZIP 和校验文件。已存在的构建保留，后续构建使用数字后缀。默认双击进入 `%LOCALAPPDATA%\Nyoru\personal`，显式 `NYORU_HOME` 优先。开发目录和旧预览目录不会自动合并。关闭桌面不会结束 SSH。见[使用说明](../apps/client/PORTABLE.md)。
+
+构建安装包还需 Inno Setup 6。脚本从 `PATH`、`target/inno-setup` 或默认安装目录查找 `ISCC.exe`。`pnpm build:installer` 会在 `release` 下额外生成 `*-setup.exe` 和 SHA-256 校验文件。双击安装到当前用户的 `%LOCALAPPDATA%\Programs\Nyoru` 后，按 Win 键搜索 `Nyoru`，或按 Win + R 输入 `nyoru` 打开。安装目录中的程序仍在运行时，安装向导会提示稍后重试。通过 Windows“已安装的应用”卸载时会保留个人主机库和设备身份。
 
 需要日用单文件版时，执行 `pwsh -NoProfile -File scripts/nsh-single.ps1 -PackageDir <便携目录>`，脚本会校验同名 ZIP 并在旁边生成 EXE。启动时程序文件按版本解包到 `%LOCALAPPDATA%\Nyoru\app`，主机库和设备身份沿用便携版的 `personal` 目录。
 

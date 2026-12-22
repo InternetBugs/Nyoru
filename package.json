@@ -21,6 +21,7 @@
     "icons": "node scripts/icons.mjs",
     "build:server": "pnpm build:web && cargo build --release -p nyoru -p nyoru-worker -p nyorud -p nyoru-relay",
     "build:desktop": "pwsh -NoProfile -File scripts/nsh-package.ps1",
+    "build:installer": "pwsh -NoProfile -File scripts/nsh-package.ps1 -Installer",
     "build:nsh": "pwsh -NoProfile -File scripts/nsh-desktop.ps1 -BuildOnly"
   },
   "devDependencies": {
