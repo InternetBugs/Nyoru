@@ -65,7 +65,7 @@ export async function refreshPreferences() {
 }
 const validSize = (n: number) => Number.isInteger(n) && n >= 10 && n <= 26;
 const validTheme = (v: unknown): v is ThemeChoice =>
-  v === "night-cat" || v === "pro-dark" || v === "light" || v === "system";
+  v === "night-cat" || v === "light" || v === "system";
 export const clampSidebarWidth = (n: number) =>
   Math.round(Math.max(minSidebarWidth, Math.min(maxSidebarWidth, Number.isFinite(n) ? n : defaultSidebarWidth)));
 export const clampSplitRatio = (n: number) =>

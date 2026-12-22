@@ -1,12 +1,23 @@
-import { colorScheme, computed, signal } from "nsh";
+import { colorScheme, computed, signal, type BoxShadowLayer, type ViewStyle } from "nsh";
 
-export type ThemeChoice = "night-cat" | "pro-dark" | "light" | "system";
-export type ResolvedTheme = "night-cat" | "pro-dark" | "light";
+export type ThemeChoice = "night-cat" | "light" | "system";
+export type ResolvedTheme = "night-cat" | "light";
+
+export const radii = {
+  modal: 22,
+  island: 18,
+  card: 15,
+  control: 12,
+  mini: 9,
+  pill: 999,
+} as const;
 
 export interface ThemePalette {
   id: ResolvedTheme;
   isDark: boolean;
   bgCanvas: string;
+  bgCanvasGlow: string;
+  bgIsland: string;
   bgShell: string;
   bgSidebar: string;
   bgSurface: string;
@@ -15,14 +26,22 @@ export interface ThemePalette {
   bgElevated: string;
   bgInput: string;
   bgBackdrop: string;
+  termHeaderBg: string;
+  termMuted: string;
+  termPillHover: string;
+  termPillActive: string;
+  termBorder: string;
   border: string;
   borderSubtle: string;
   borderStrong: string;
+  rimHighlight: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
   accent: string;
   accentHover: string;
+  accentGradient: string;
+  accentGradientHover: string;
   accentSoft: string;
   accentBorder: string;
   accentText: string;
@@ -40,157 +59,232 @@ export interface ThemePalette {
   dangerBorder: string;
   closeHover: string;
   closeActive: string;
+  shadowIsland: BoxShadowLayer[];
+  shadowCard: BoxShadowLayer[];
+  shadowCardHover: BoxShadowLayer[];
+  shadowModal: BoxShadowLayer[];
+  shadowAccent: BoxShadowLayer[];
+  shadowFocusAccent: BoxShadowLayer[];
+  shadowFocusMint: BoxShadowLayer[];
+  shadowFocusAmber: BoxShadowLayer[];
   termBg: string;
   termFg: string;
   termAnsi: string[];
   hostTiles: string[];
+  hostTileGradients: string[];
 }
 
 const nightCat: ThemePalette = {
   id: "night-cat",
   isDark: true,
-  bgCanvas: "#222638",
-  bgShell: "#282D42",
-  bgSidebar: "#2D334A",
-  bgSurface: "#343B56",
-  bgSurfaceHover: "#3D4564",
-  bgSurfaceActive: "#454E70",
-  bgElevated: "#38405D",
-  bgInput: "#252A3D",
-  bgBackdrop: "#161926CC",
-  border: "#464F72",
-  borderSubtle: "#3A4260",
-  borderStrong: "#5D6894",
-  textPrimary: "#EDF0FA",
-  textSecondary: "#BFC7E2",
-  textMuted: "#8E99BA",
+  bgCanvas: "#1A1E2F",
+  bgCanvasGlow:
+    "radial-gradient(circle at 12% 0%, #43397A5C 0%, transparent 46%), radial-gradient(circle at 88% 100%, #1F4E5448 0%, transparent 44%)",
+  bgIsland: "#23283D",
+  bgShell: "#262C42",
+  bgSidebar: "#252B42",
+  bgSurface: "#2E3552",
+  bgSurfaceHover: "#384163",
+  bgSurfaceActive: "#424C73",
+  bgElevated: "#303857",
+  bgInput: "#1D2234",
+  bgBackdrop: "#0E111ECC",
+  termHeaderBg: "#21263B",
+  termMuted: "#929EC2",
+  termPillHover: "#2F3754",
+  termPillActive: "#3E386A",
+  termBorder: "#3A4469",
+  border: "#444E73",
+  borderSubtle: "#374060",
+  borderStrong: "#6370A1",
+  rimHighlight: "#FFFFFF1A",
+  textPrimary: "#EFF2FC",
+  textSecondary: "#C1CAE6",
+  textMuted: "#8F9BBE",
   accent: "#B8A6FF",
   accentHover: "#C9BCFF",
-  accentSoft: "#3F3968",
-  accentBorder: "#665CA3",
-  accentText: "#1B1633",
-  accentLabel: "#DED5FF",
+  accentGradient: "linear-gradient(135deg, #B9A8FF 0%, #8CA3FF 100%)",
+  accentGradientHover: "linear-gradient(135deg, #C8BAFF 0%, #9FB3FF 100%)",
+  accentSoft: "#3E386A",
+  accentBorder: "#7166B5",
+  accentText: "#181330",
+  accentLabel: "#E2DAFF",
   mint: "#7EE5C6",
-  mintSoft: "#234744",
-  mintBorder: "#3B776F",
+  mintSoft: "#214643",
+  mintBorder: "#3D8077",
   amber: "#F4CE88",
   amberSoft: "#4A3C29",
-  amberBorder: "#7A623F",
+  amberBorder: "#856B43",
   danger: "#FF96AE",
-  dangerSoft: "#4D2B3B",
-  dangerHover: "#5E3548",
-  dangerBorder: "#824861",
-  closeHover: "#C94060",
-  closeActive: "#A8334E",
-  termBg: "#24293C",
+  dangerSoft: "#4C293A",
+  dangerHover: "#613549",
+  dangerBorder: "#8B4C68",
+  closeHover: "#D94A6B",
+  closeActive: "#B53956",
+  shadowIsland: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF18", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -4, color: "#090C1866" },
+    { x: 0, y: 2, blur: 8, spread: 0, color: "#090C1838" },
+  ],
+  shadowCard: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF14", inset: true },
+    { x: 0, y: 4, blur: 14, spread: -3, color: "#0A0D1C42" },
+  ],
+  shadowCardHover: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF24", inset: true },
+    { x: 0, y: 12, blur: 24, spread: -4, color: "#090C1A66" },
+    { x: 0, y: 0, blur: 18, spread: -4, color: "#A794FF2E" },
+  ],
+  shadowModal: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF22", inset: true },
+    { x: 0, y: 24, blur: 60, spread: -8, color: "#07091499" },
+    { x: 0, y: 6, blur: 18, spread: -2, color: "#07091455" },
+  ],
+  shadowAccent: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF40", inset: true },
+    { x: 0, y: 6, blur: 16, spread: -4, color: "#9C8CFF52" },
+  ],
+  shadowFocusAccent: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF16", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -4, color: "#090C1866" },
+    { x: 0, y: 0, blur: 18, spread: -2, color: "#B8A6FF3D" },
+  ],
+  shadowFocusMint: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF16", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -4, color: "#090C1866" },
+    { x: 0, y: 0, blur: 16, spread: -3, color: "#7EE5C62E" },
+  ],
+  shadowFocusAmber: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF16", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -4, color: "#090C1866" },
+    { x: 0, y: 0, blur: 18, spread: -2, color: "#F4CE8842" },
+  ],
+  termBg: "#1C2133",
   termFg: "#E8ECFA",
   termAnsi: [
     "#3A4260", "#FF96AE", "#7EE5C6", "#F4CE88", "#94B6FF", "#B8A6FF", "#88DFEB", "#DCE3F5",
     "#8E99BA", "#FFB7C8", "#A7F0DA", "#FFE1A8", "#BBD3FF", "#DBD0FF", "#B6EEF6", "#F4F6FF",
   ],
-  hostTiles: ["#52488C", "#2F6182", "#7C5A3E", "#346F5D", "#6F5182"],
-};
-
-const proDark: ThemePalette = {
-  id: "pro-dark",
-  isDark: true,
-  bgCanvas: "#0E1013",
-  bgShell: "#121519",
-  bgSidebar: "#161A20",
-  bgSurface: "#1C2128",
-  bgSurfaceHover: "#232933",
-  bgSurfaceActive: "#2B323E",
-  bgElevated: "#20262F",
-  bgInput: "#0F1216",
-  bgBackdrop: "#05070ACC",
-  border: "#2A313C",
-  borderSubtle: "#1F252E",
-  borderStrong: "#3D4655",
-  textPrimary: "#ECEFF4",
-  textSecondary: "#B2BAC7",
-  textMuted: "#7E8796",
-  accent: "#7CA7FF",
-  accentHover: "#96B9FF",
-  accentSoft: "#1D2C47",
-  accentBorder: "#34507F",
-  accentText: "#0B1220",
-  accentLabel: "#B3CCFF",
-  mint: "#63D6B0",
-  mintSoft: "#152B25",
-  mintBorder: "#265346",
-  amber: "#E8BE70",
-  amberSoft: "#2E2517",
-  amberBorder: "#574425",
-  danger: "#F28492",
-  dangerSoft: "#351D22",
-  dangerHover: "#48272E",
-  dangerBorder: "#68353F",
-  closeHover: "#C43B50",
-  closeActive: "#A12E40",
-  termBg: "#0B0D10",
-  termFg: "#E4E8EE",
-  termAnsi: [
-    "#252B34", "#F28492", "#63D6B0", "#E8BE70", "#7CA7FF", "#B59BFF", "#6FCAD8", "#D8DFE9",
-    "#7E8796", "#F7A6B1", "#92E4C9", "#F2D49C", "#A6C4FF", "#CEC0FF", "#A0DCE5", "#ECEFF4",
+  hostTiles: ["#5F54A8", "#357399", "#946B46", "#37856F", "#845CA0"],
+  hostTileGradients: [
+    "linear-gradient(135deg, #7466D6 0%, #52479E 100%)",
+    "linear-gradient(135deg, #438DC2 0%, #2B628A 100%)",
+    "linear-gradient(135deg, #BD8452 0%, #8A5C38 100%)",
+    "linear-gradient(135deg, #3FA689 0%, #287560 100%)",
+    "linear-gradient(135deg, #A36FC2 0%, #72498C 100%)",
   ],
-  hostTiles: ["#31435E", "#284B47", "#5C472E", "#46385B", "#51393E"],
 };
 
 const light: ThemePalette = {
   id: "light",
   isDark: false,
-  bgCanvas: "#F3F5FA",
-  bgShell: "#E9EDF5",
-  bgSidebar: "#EEF1F7",
+  bgCanvas: "#EAEFF8",
+  bgCanvasGlow:
+    "radial-gradient(circle at 12% 0%, #D9D2FF70 0%, transparent 46%), radial-gradient(circle at 90% 98%, #C6F2E460 0%, transparent 44%)",
+  bgIsland: "#F9FBFF",
+  bgShell: "#F1F5FC",
+  bgSidebar: "#F5F8FE",
   bgSurface: "#FFFFFF",
-  bgSurfaceHover: "#F5F7FC",
-  bgSurfaceActive: "#E5EAF5",
+  bgSurfaceHover: "#F4F7FE",
+  bgSurfaceActive: "#E7EEFB",
   bgElevated: "#FFFFFF",
-  bgInput: "#F7F9FD",
-  bgBackdrop: "#10162666",
-  border: "#D5DCEB",
-  borderSubtle: "#E3E8F2",
-  borderStrong: "#B5C0D8",
+  bgInput: "#F3F6FC",
+  bgBackdrop: "#10162659",
+  termHeaderBg: "#181D31",
+  termMuted: "#95A0C4",
+  termPillHover: "#252D4A",
+  termPillActive: "#352E6B",
+  termBorder: "#2E3758",
+  border: "#D4DCEE",
+  borderSubtle: "#E1E7F4",
+  borderStrong: "#B5C2DD",
+  rimHighlight: "#FFFFFFEB",
   textPrimary: "#171C2E",
   textSecondary: "#475270",
   textMuted: "#6E7B9C",
   accent: "#634FD6",
   accentHover: "#5340C2",
-  accentSoft: "#ECE8FD",
-  accentBorder: "#C8BDF7",
+  accentGradient: "linear-gradient(135deg, #7561E8 0%, #5872EE 100%)",
+  accentGradientHover: "linear-gradient(135deg, #6752DE 0%, #4A64E3 100%)",
+  accentSoft: "#ECE8FE",
+  accentBorder: "#C5B8F8",
   accentText: "#FFFFFF",
   accentLabel: "#4E3BB8",
   importAccent: { normal: "#1E8FF5", hover: "#137CDB" },
   mint: "#0E8F6B",
-  mintSoft: "#E1F5EE",
-  mintBorder: "#A5DEC9",
+  mintSoft: "#E0F6EE",
+  mintBorder: "#9CDAC4",
   amber: "#B47409",
-  amberSoft: "#FDF3DF",
-  amberBorder: "#EDD197",
+  amberSoft: "#FEF3DE",
+  amberBorder: "#EACE90",
   danger: "#C83254",
   dangerSoft: "#FDECEF",
   dangerHover: "#F8D5DC",
   dangerBorder: "#EBB0BE",
-  closeHover: "#D93D56",
-  closeActive: "#BE2B43",
-  termBg: "#121626",
+  closeHover: "#DE435B",
+  closeActive: "#BF2E45",
+  shadowIsland: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF0", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -6, color: "#212D5218" },
+    { x: 0, y: 2, blur: 8, spread: -1, color: "#212D520D" },
+  ],
+  shadowCard: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF2", inset: true },
+    { x: 0, y: 4, blur: 14, spread: -4, color: "#212D5212" },
+    { x: 0, y: 1, blur: 3, spread: 0, color: "#212D520A" },
+  ],
+  shadowCardHover: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF5", inset: true },
+    { x: 0, y: 12, blur: 24, spread: -6, color: "#212D521F" },
+    { x: 0, y: 0, blur: 16, spread: -4, color: "#634FD622" },
+  ],
+  shadowModal: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF5", inset: true },
+    { x: 0, y: 24, blur: 56, spread: -10, color: "#141D3B2E" },
+    { x: 0, y: 6, blur: 16, spread: -4, color: "#141D3B14" },
+  ],
+  shadowAccent: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF38", inset: true },
+    { x: 0, y: 6, blur: 16, spread: -4, color: "#634FD645" },
+  ],
+  shadowFocusAccent: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF0", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -6, color: "#212D521C" },
+    { x: 0, y: 0, blur: 18, spread: -3, color: "#634FD630" },
+  ],
+  shadowFocusMint: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF0", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -6, color: "#212D521C" },
+    { x: 0, y: 0, blur: 16, spread: -3, color: "#0E8F6B26" },
+  ],
+  shadowFocusAmber: [
+    { x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFFF0", inset: true },
+    { x: 0, y: 10, blur: 28, spread: -6, color: "#212D521C" },
+    { x: 0, y: 0, blur: 16, spread: -3, color: "#B474092E" },
+  ],
+  termBg: "#14192B",
   termFg: "#E4E8FA",
   termAnsi: [
     "#23283F", "#FF8DA6", "#7CE6C6", "#F2C97D", "#8DAEFF", "#B9A6FF", "#82DAE6", "#D9E0F2",
     "#7E88A6", "#FFB3C4", "#A4F0DA", "#FFDF9F", "#B6CCFF", "#D8CCFF", "#B5EEF6", "#F0F3FF",
   ],
-  hostTiles: ["#5B4CC4", "#276B8E", "#A66533", "#247A63", "#7E4B94"],
+  hostTiles: ["#6657D6", "#2B78A0", "#BA733B", "#268A70", "#8D56A6"],
+  hostTileGradients: [
+    "linear-gradient(135deg, #7A6BE8 0%, #5848C4 100%)",
+    "linear-gradient(135deg, #3892BF 0%, #23668C 100%)",
+    "linear-gradient(135deg, #D1874B 0%, #A35F2B 100%)",
+    "linear-gradient(135deg, #32A385 0%, #1F755E 100%)",
+    "linear-gradient(135deg, #A36BC0 0%, #784591 100%)",
+  ],
 };
 
 export const palettes: Record<ResolvedTheme, ThemePalette> = {
   "night-cat": nightCat,
-  "pro-dark": proDark,
   light,
 };
 
 export const themeOptions: { id: ThemeChoice; label: string }[] = [
   { id: "night-cat", label: "暮光夜猫" },
-  { id: "pro-dark", label: "专业深色" },
   { id: "light", label: "晨间浅色" },
   { id: "system", label: "跟随系统" },
 ];
@@ -211,12 +305,59 @@ export const terminalPalette = computed(() => {
 });
 
 export function nextThemeChoice(current: ThemeChoice): ThemeChoice {
-  if (current === "night-cat") return "pro-dark";
-  if (current === "pro-dark") return "light";
+  if (current === "night-cat") return "light";
   if (current === "light") return "system";
   return "night-cat";
 }
 
 export function themeLabel(choice: ThemeChoice) {
   return themeOptions.find(o => o.id === choice)?.label ?? "暮光夜猫";
+}
+
+export function hostTileIndex(key: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash) % 5;
+}
+
+export function islandStyle(extra: ViewStyle = {}): ViewStyle {
+  const t = theme();
+  return {
+    backgroundColor: t.bgIsland,
+    borderColor: t.borderSubtle,
+    borderWidth: 1,
+    borderRadius: radii.island,
+    borderCurve: "continuous",
+    boxShadow: t.shadowIsland,
+    ...extra,
+  };
+}
+
+export function surfaceCardStyle(opts: { hovered?: boolean; active?: boolean; radius?: number } = {}): ViewStyle {
+  const t = theme();
+  return {
+    backgroundColor: opts.active ? t.accentSoft : opts.hovered ? t.bgSurfaceHover : t.bgSurface,
+    borderColor: opts.active ? t.accentBorder : opts.hovered ? t.borderStrong : t.borderSubtle,
+    borderWidth: 1,
+    borderRadius: opts.radius ?? radii.card,
+    borderCurve: "continuous",
+    boxShadow: opts.hovered ? t.shadowCardHover : t.shadowCard,
+  };
+}
+
+export function popupCardStyle(minWidth = 156): ViewStyle {
+  const t = theme();
+  return {
+    backgroundColor: t.bgElevated,
+    borderColor: t.border,
+    borderWidth: 1,
+    borderRadius: radii.card,
+    borderCurve: "continuous",
+    boxShadow: t.shadowModal,
+    padding: 6,
+    minWidth,
+  };
 }

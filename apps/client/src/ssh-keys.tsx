@@ -6,7 +6,8 @@ import { basename } from "path";
 import { fileURLToPath } from "url";
 import { localCall } from "./client";
 import { busy, clearError, identity, peer, refresh, run, showPanel, workspace } from "./session-state";
-import { theme } from "./theme";
+import { hostTileIndex, radii, surfaceCardStyle, theme } from "./theme";
+import { hoverLift } from "./motion";
 import { Action, Copy, Field, Icon, Note, Panel, Title, fieldClass, fieldStyle } from "./ui";
 
 type SshKey = {
@@ -41,7 +42,7 @@ function KeyFileDrop(p: { load: (pem: string, name: string) => void }) {
     const picked = await pickPrivateKey();
     if (picked) p.load(picked.pem, picked.name);
   });
-  return <View class="gap-4 rounded-[10px] p-3.5" style={{ backgroundColor: theme().bgSurface }}>
+  return <View class="gap-4 p-4" style={surfaceCardStyle()}>
     <View testID="key-file-drop" role="button" accessibilityLabel="拖放私钥文件" disabled={busy()}
       onPress={pick}
       onFileDragEnter={() => dragging.set(!busy())} onFileDragLeave={() => dragging.set(false)}
@@ -55,9 +56,14 @@ function KeyFileDrop(p: { load: (pem: string, name: string) => void }) {
           p.load(await Nyoru.readPrivateKey(path), basename(path));
         });
       }}
-      class="h-28 items-center justify-center gap-2.5 rounded-[8px] border"
-      style={{ borderStyle: "dashed", borderColor: dragging() ? theme().accent : theme().borderStrong,
-        backgroundColor: dragging() ? theme().accentSoft : theme().bgSurface }}>
+      class="h-28 items-center justify-center gap-2.5 border"
+      style={{
+        borderStyle: "dashed",
+        borderRadius: radii.control,
+        borderCurve: "continuous",
+        borderColor: dragging() ? theme().accent : theme().borderStrong,
+        backgroundColor: dragging() ? theme().accentSoft : theme().bgInput,
+      }}>
       <Canvas style={{ width: 40, height: 50, pointerEvents: "none" }} draw={cx => {
         cx.strokeStyle = theme().textMuted;
         cx.lineCap = "round";
@@ -148,26 +154,29 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
     });
     p.added(key);
   });
-  return <View class={p.importing ? "w-full self-center gap-3.5" : "gap-3 rounded-[10px] border p-4"}
-    style={p.importing ? { maxWidth: 336 } : { maxWidth: 520, borderColor: theme().border, backgroundColor: theme().bgSurface }}>
+  return <View class={p.importing ? "w-full self-center gap-3.5" : "gap-3 p-5"}
+    style={p.importing ? { maxWidth: 344 } : { maxWidth: 540, ...surfaceCardStyle() }}>
     <If when={!p.importing}>
       <Title text="生成 Ed25519 密钥" />
       <Field autoFocus label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
     </If>
     <If when={p.importing}>
-      <View class="h-[52px] flex-row items-center gap-2.5 rounded-[10px] px-4" style={{ backgroundColor: theme().bgSurface }}>
+      <View class="h-[52px] flex-row items-center gap-2.5 px-4" style={surfaceCardStyle()}>
         <Icon name="lock" size={18} />
         <Text class="flex-1 text-sm font-medium" style={{ color: theme().textSecondary }}>个人密钥库</Text>
-        <Action small quiet label="" hint="取消导入" icon="close" disabled={busy()} onPress={p.close} />
+        <Action small quiet pill label="" hint="取消导入" icon="close" disabled={busy()} onPress={p.close} />
       </View>
-      <View class="gap-2.5 rounded-[10px] p-3.5" style={{ backgroundColor: theme().bgSurface }}>
+      <View class="gap-2.5 p-4" style={surfaceCardStyle()}>
         <Field compact label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
         <If when={!file()}>
           <Field compact secret multiline label="私钥" placeholder="私钥 *" value={pem()} set={changeKey} max={limit + 1} readonly={busy()} />
           <If when={!!problem()}><Note warning text={problem()} /></If>
         </If>
         <If when={!!file()}>
-          <View class="flex-row items-center gap-2 rounded-[8px] border p-2.5" style={{ borderColor: theme().border }}>
+          <View
+            class="flex-row items-center gap-2 border p-2.5"
+            style={{ borderColor: theme().border, borderRadius: radii.control, borderCurve: "continuous", backgroundColor: theme().bgInput }}
+          >
             <Icon name="key" color={theme().mint} />
             <Text class="min-w-0 flex-1 text-sm" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{file()}</Text>
             <Action small quiet label="移除" disabled={busy()} onPress={() => changeKey("")} />
@@ -185,7 +194,7 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
       </If>
     </If>
     <If when={!p.importing || ready()}>
-      <View class={p.importing ? "gap-2.5 rounded-[10px] p-3.5" : "gap-3"} style={{ backgroundColor: theme().bgSurface }}>
+      <View class={p.importing ? "gap-2.5 p-4" : "gap-3"} style={p.importing ? surfaceCardStyle() : undefined}>
         <If when={p.importing}>
           <Field compact secret label="原私钥口令，未加密可留空" value={original()} set={original.set} readonly={busy()} />
         </If>
@@ -205,15 +214,25 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
 
 function KeyTile(p: { item: SshKey; active: boolean; compact?: boolean; press: () => void }) {
   const hovered = signal(false);
+  const idx = hostTileIndex(p.item.id);
   return <View role="button" testID={"key-" + p.item.id} accessibilityLabel={p.item.name}
     onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
     onPress={() => { if (!busy()) p.press(); }}
-    class={"flex-row items-center gap-3 rounded-[10px] border " + (p.compact ? "p-2" : "p-3.5")}
-    style={{ backgroundColor: p.active ? theme().accentSoft : hovered() ? theme().bgSurfaceHover : theme().bgSurface,
-      borderColor: p.active ? theme().accent : theme().borderSubtle }}>
-    <View class={"shrink-0 items-center justify-center rounded-[8px] " + (p.compact ? "h-8 w-8" : "h-10 w-10")}
-      style={{ backgroundColor: theme().hostTiles[1] }}>
-      <Icon name="key" size={p.compact ? 16 : 21} color="#FFFFFF" />
+    class={"flex-row items-center gap-3 motion-safe:active:scale-[0.985] " + (p.compact ? "p-2.5" : "p-3.5")}
+    style={{
+      ...surfaceCardStyle({ hovered: hovered(), active: p.active, radius: p.compact ? radii.control : radii.card }),
+      ...(p.compact ? {} : hoverLift(hovered(), -2)),
+    }}>
+    <View
+      class={"shrink-0 items-center justify-center " + (p.compact ? "h-8 w-8" : "h-10 w-10")}
+      style={{
+        backgroundColor: theme().hostTiles[idx],
+        backgroundImage: theme().hostTileGradients[idx],
+        borderRadius: p.compact ? radii.mini : radii.control,
+        borderCurve: "continuous",
+      }}
+    >
+      <Icon name="key" size={p.compact ? 16 : 20} color="#FFFFFF" />
     </View>
     <View class="min-w-0 flex-1 gap-1">
       <Text class="text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.item.name}</Text>
@@ -236,7 +255,7 @@ function KeyDetails(p: { item: SshKey; changed: (keys: SshKey[]) => void }) {
     p.changed(await localCall<SshKey[]>("ssh_key_list"));
     await refresh();
   });
-  return <View class="gap-3 border-t pt-4" style={{ borderColor: theme().border }}>
+  return <View class="gap-3 p-4" style={surfaceCardStyle()}>
     <View class="flex-row flex-wrap items-center gap-2">
       <Text class="min-w-0 flex-1 text-base font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.item.name}</Text>
       <Action small label="重命名" disabled={busy()} onPress={() => { deleting.set(false); name.set(p.item.name); renaming.set(true); }} />

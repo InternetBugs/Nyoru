@@ -2,14 +2,14 @@ import { Text, View, signal } from "nsh";
 import { localCall } from "./client";
 import { busy, run } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
-import { theme } from "./theme";
+import { surfaceCardStyle, theme } from "./theme";
 
 type Extension = { id: string; name: string; enabled: boolean; allowed_ops: string[] };
 const groups = [
   { name: "查询", ops: ["whoami", "status", "prepare", "hosts", "sessions", "tasks", "session", "operation", "events", "memory", "resources"] },
-  { name: "会话", ops: ["open", "exec", "input", "resize", "takeover", "claim", "observe", "accept", "heartbeat", "close", "handoff", "share", "unshare", "private", "branch", "remember"] },
+  { name: "会话", ops: ["open", "exec", "input", "resize", "takeover", "claim", "observe", "tail", "search", "wait", "accept", "heartbeat", "close", "handoff", "share", "unshare", "private", "branch", "remember"] },
   { name: "文件", ops: ["file_list", "file_read", "file_write", "file_mkdir", "file_rename", "file_delete", "file_upload", "file_download"] },
-  { name: "主机", ops: ["probe", "add_host", "unlock", "lock", "set_host_group", "set_host_jump", "forget_host", "import_scan", "import_commit"] },
+  { name: "主机", ops: ["probe", "add_host", "unlock", "lock", "set_host_group", "set_host_tags", "set_host_jump", "forget_host", "import_scan", "import_commit"] },
 ];
 export function Extensions() {
   const list = signal<Extension[]>([]);
@@ -42,7 +42,7 @@ export function Extensions() {
     </View>}</If>
     <If when={!issued() && !adding()}>
       <Action accent label="新建扩展" disabled={busy()} onPress={() => { confirm.set(""); adding.set(true); }} />
-      <Each of={list()} key={e => e.id}>{e => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+      <Each of={list()} key={e => e.id}>{e => <View class="gap-2 p-4" style={surfaceCardStyle()}>
         <Title text={e().name + (e().enabled ? " · 已启用" : " · 已停用")} />
         <Note text={e().id} /><Note text={e().allowed_ops.join("、")} />
         <View class="flex-row gap-2">

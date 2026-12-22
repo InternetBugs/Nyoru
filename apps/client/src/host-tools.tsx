@@ -5,7 +5,7 @@ import { hostReady } from "./model";
 import { busy, run, workspace } from "./session-state";
 import { loadReminders, reminders } from "./alerts";
 import { Action, Field, Note, Panel, Title } from "./ui";
-import { theme } from "./theme";
+import { surfaceCardStyle } from "./theme";
 
 type Forward = { id: string; live: boolean; target_host: string; target_port: number; listen_port: number };
 type Reverse = { id: string; live: boolean; remote_port: number; local_port: number };
@@ -79,7 +79,7 @@ export function Tunnels() {
         await load();
       })} />
     </If>
-    <Each of={rows()} key={f => f.id}>{f => <View class="gap-2 border-b pb-3" style={{ borderColor: theme().border }}>
+    <Each of={rows()} key={f => f.id}>{f => <View class="gap-2 p-3.5" style={surfaceCardStyle()}>
       <View selectable><Title text={f().text} /></View>
       <View class="flex-row items-center justify-between">
         <Note warning={!f().live} text={f().live ? "转发中" : "已失效"} />
@@ -136,7 +136,7 @@ export function Reminders() {
   });
   return <Panel title="到期提醒">
     <Note text="收件箱显示七天内到期和已过期的事项。开启系统通知后，只提示有事项需要查看。" />
-    <Each of={reminders()} key={r => r.id}>{r => <View class="gap-1 border-b pb-3" style={{ borderColor: theme().border }}>
+    <Each of={reminders()} key={r => r.id}>{r => <View class="gap-1.5 p-3.5" style={surfaceCardStyle()}>
       <Title text={r().title} />
       <If when={!!r().note}><Note text={r().note!} /></If>
       <View class="flex-row items-center justify-between gap-2">

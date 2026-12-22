@@ -4,7 +4,7 @@ import {
   busy, canQuery, dismiss, error, initialTarget, openHost, queryResult, showPanel, workspace,
   type ConnectionAttempt,
 } from "./session-state";
-import { theme } from "./theme";
+import { hostTileIndex, islandStyle, radii, surfaceCardStyle, theme } from "./theme";
 import { Action, Icon, StatusDot } from "./ui";
 
 const stages = {
@@ -81,63 +81,83 @@ export function ConnectionView(p: { attempt: ConnectionAttempt }) {
       showPanel("retry-quick");
     }
   }
-  return <Scroll testID="ssh-connection" class="min-w-0 flex-1" style={{ backgroundColor: theme().bgCanvas }}>
-    <View class="items-center px-5 pb-8" style={{ paddingTop: Math.max(40, Math.floor(windowSize().height * 0.14)) }}>
-      <View class="w-full gap-6" style={{ maxWidth: 550 }}>
-        <View class="flex-row items-center gap-3">
-          <View class="h-12 w-12 shrink-0 items-center justify-center rounded-[12px]" style={{ backgroundColor: theme().hostTiles[1] }}>
-            <Icon name="host" size={25} color="#FFFFFF" />
+  const idx = hostTileIndex(host.id || host.name);
+  return <View class="min-w-0 flex-1 overflow-hidden" style={islandStyle()}>
+    <Scroll testID="ssh-connection" class="min-h-0 flex-1">
+      <View class="items-center px-6 pb-8" style={{ paddingTop: Math.max(40, Math.floor(windowSize().height * 0.14)) }}>
+        <View class="w-full gap-6 p-6" style={{ maxWidth: 580, ...surfaceCardStyle({ radius: radii.island }) }}>
+          <View class="flex-row items-center gap-3.5">
+            <View
+              class="h-12 w-12 shrink-0 items-center justify-center"
+              style={{
+                backgroundColor: theme().hostTiles[idx],
+                backgroundImage: theme().hostTileGradients[idx],
+                borderRadius: radii.card,
+                borderCurve: "continuous",
+              }}
+            >
+              <Icon name="host" size={24} color="#FFFFFF" />
+            </View>
+            <View class="min-w-0 flex-1 gap-1">
+              <Text class="text-lg font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{host.name}</Text>
+              <Text class="text-sm" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{endpoint}</Text>
+            </View>
+            <Action small label={expanded() ? "收起日志" : "显示日志"} onPress={() => expanded.set(!expanded())} />
           </View>
-          <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-lg font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{host.name}</Text>
-            <Text class="text-sm" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{endpoint}</Text>
+          <View class="gap-3">
+            <View class="flex-row items-center gap-2">
+              <View class="h-9 w-9 items-center justify-center rounded-full" style={{ backgroundColor: lineColor() }}>
+                <Icon name="plug" color={theme().accentText} size={17} />
+              </View>
+              <View class="h-1.5 flex-1 overflow-hidden rounded-full" style={{ backgroundColor: theme().bgInput }}>
+                <View class="h-1.5 rounded-full motion-safe:transition motion-safe:duration-200"
+                  style={{ backgroundColor: lineColor(), width: last() ? stages[last().step].width : "10%" }} />
+              </View>
+              <View class="h-9 w-9 items-center justify-center rounded-full" style={{ backgroundColor: theme().bgSurfaceActive }}>
+                <Icon name="terminal" color={theme().textPrimary} size={18} />
+              </View>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <If when={!failure()}><StatusDot size={6} color={theme().accent} pulse="slow" /></If>
+              <Text class="min-w-0 flex-1 text-sm" style={{ color: failure() ? theme().danger : theme().textPrimary }}>
+                {failure()?.message ?? (last() ? label(last()) : p.attempt.answering ? "正在提交交互验证" : "正在准备 SSH 连接")}
+              </Text>
+              <Text class="text-xs" style={{ color: theme().textMuted }}>{duration()}</Text>
+            </View>
           </View>
-          <Action label={expanded() ? "收起日志" : "显示日志"} onPress={() => expanded.set(!expanded())} />
+          <If when={expanded()}>
+            <View
+              selectable
+              class="gap-2 border p-4"
+              style={{
+                backgroundColor: theme().bgInput,
+                borderColor: theme().borderSubtle,
+                borderRadius: radii.card,
+                borderCurve: "continuous",
+              }}
+            >
+              <Text class="text-xs" style={{ color: theme().textSecondary }}>{p.attempt.answering ? "提交交互验证" : "发起 SSH 连接"}</Text>
+              <Each of={entries()}>{entry => <Text class="text-xs" style={{ color: theme().textSecondary }}>
+                {"+" + entry().ms + " ms    " + label(entry())}
+              </Text>}</Each>
+              <If when={!!failure()}><Text class="text-xs" style={{ color: theme().danger }}>{failure()?.code}</Text></If>
+            </View>
+          </If>
+          <If when={!!failure()}>
+            <If when={unknown() && error() !== failure()?.message}><Text class="text-sm" style={{ color: theme().amber }}>{error()}</Text></If>
+            <View class="flex-row flex-wrap justify-end gap-2">
+              <Action label="返回" disabled={busy()} onPress={dismiss} />
+              <If when={unknown() && canQuery()}><Action accent label="查询回执" onPress={() => void queryResult()} /></If>
+              <If when={!unknown() && (!!current() || !host.id)}>
+                <Action label={host.id ? "编辑主机" : "修改连接"} disabled={busy()} onPress={edit} />
+              </If>
+              <If when={!unknown() && !!current() && failure()?.code !== "FINGERPRINT_CHANGED"}>
+                <Action accent label="重新连接" disabled={busy()} onPress={retry} />
+              </If>
+            </View>
+          </If>
         </View>
-        <View class="gap-3">
-          <View class="flex-row items-center">
-            <View class="h-8 w-8 items-center justify-center rounded-full" style={{ backgroundColor: lineColor() }}>
-              <Icon name="plug" color={theme().accentText} size={17} />
-            </View>
-            <View class="h-1 flex-1" style={{ backgroundColor: theme().borderStrong }}>
-              <View class="h-1 motion-safe:transition motion-safe:duration-200"
-                style={{ backgroundColor: lineColor(), width: last() ? stages[last().step].width : "10%" }} />
-            </View>
-            <View class="h-8 w-8 items-center justify-center rounded-full" style={{ backgroundColor: theme().bgSurfaceActive }}>
-              <Icon name="terminal" color={theme().textPrimary} size={18} />
-            </View>
-          </View>
-          <View class="flex-row items-center gap-2">
-            <If when={!failure()}><StatusDot size={6} color={theme().accent} pulse="slow" /></If>
-            <Text class="min-w-0 flex-1 text-sm" style={{ color: failure() ? theme().danger : theme().textPrimary }}>
-              {failure()?.message ?? (last() ? label(last()) : p.attempt.answering ? "正在提交交互验证" : "正在准备 SSH 连接")}
-            </Text>
-            <Text class="text-xs" style={{ color: theme().textMuted }}>{duration()}</Text>
-          </View>
-        </View>
-        <If when={expanded()}>
-          <View selectable class="gap-2 rounded-[8px] border p-3.5" style={{ backgroundColor: theme().bgInput, borderColor: theme().border }}>
-            <Text class="text-xs" style={{ color: theme().textSecondary }}>{p.attempt.answering ? "提交交互验证" : "发起 SSH 连接"}</Text>
-            <Each of={entries()}>{entry => <Text class="text-xs" style={{ color: theme().textSecondary }}>
-              {"+" + entry().ms + " ms    " + label(entry())}
-            </Text>}</Each>
-            <If when={!!failure()}><Text class="text-xs" style={{ color: theme().danger }}>{failure()?.code}</Text></If>
-          </View>
-        </If>
-        <If when={!!failure()}>
-          <If when={unknown() && error() !== failure()?.message}><Text class="text-sm" style={{ color: theme().amber }}>{error()}</Text></If>
-          <View class="flex-row flex-wrap justify-end gap-2">
-            <Action label="返回" disabled={busy()} onPress={dismiss} />
-            <If when={unknown() && canQuery()}><Action accent label="查询回执" onPress={() => void queryResult()} /></If>
-            <If when={!unknown() && (!!current() || !host.id)}>
-              <Action label={host.id ? "编辑主机" : "修改连接"} disabled={busy()} onPress={edit} />
-            </If>
-            <If when={!unknown() && !!current() && failure()?.code !== "FINGERPRINT_CHANGED"}>
-              <Action accent label="重新连接" disabled={busy()} onPress={retry} />
-            </If>
-          </View>
-        </If>
       </View>
-    </View>
-  </Scroll>;
+    </Scroll>
+  </View>;
 }

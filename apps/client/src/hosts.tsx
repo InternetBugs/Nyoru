@@ -7,7 +7,7 @@ import { encodeHosts, fileFormat, profile, type HostFormat } from "./host-format
 import { hostReady, hostTarget, sessionLabel, type HostSummary } from "./model";
 import { busy, dismiss, hostSessions, identity, initialTarget, modal, openHost, openTerminal, panelHost, peer, pendingChallenge, probeFingerprint, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Field, Icon, Note, Panel, Title } from "./ui";
-import { theme } from "./theme";
+import { hostTileIndex, radii, surfaceCardStyle, theme } from "./theme";
 
 export function currentHost() { return workspace().hosts.find(h => h.id === panelHost()); }
 
@@ -21,7 +21,7 @@ export function HostSessions() {
   return <Panel title="选择 SSH 会话">
     <Title text={currentHost()?.name ?? "主机资料已变更"} />
     <Note text={sessions().length ? "查看原会话不会抢走控制权，也不会重新登录。" : "此主机已没有运行中的会话。"} />
-    <Each of={sessions()} key={s => s.session_id}>{s => <View class="flex-row items-center gap-3 rounded-[8px] border p-3" style={{ backgroundColor: theme().bgSurface, borderColor: theme().border }}>
+    <Each of={sessions()} key={s => s.session_id}>{s => <View class="flex-row items-center gap-3 p-3.5" style={surfaceCardStyle()}>
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{s().name}</Text>
         <Note text={sessionLabel(s(), identity() ?? undefined) + " · " + s().session_id.slice(-8)} />
@@ -244,7 +244,8 @@ export function ManageHost(p: { host: HostSummary }) {
       });
     }, connect);
   };
-  const surface = () => ({ backgroundColor: theme().bgSurface, borderColor: theme().borderSubtle });
+  const surface = () => surfaceCardStyle();
+  const idx = hostTileIndex(host.id);
   return <Panel title="主机详情" wide footer={<View class="flex-row gap-2">
     <Action label="保存修改" disabled={!ready() || !changed()} onPress={() => save(false)} />
     <View class="flex-1">
@@ -252,9 +253,17 @@ export function ManageHost(p: { host: HostSummary }) {
         disabled={!ready()} onPress={() => save(true)} />
     </View>
   </View>}>
-    <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
-      <View class="flex-row items-end gap-2">
-        <View class="h-9 w-9 shrink-0 items-center justify-center rounded-[8px]" style={{ backgroundColor: theme().hostTiles[1] }}>
+    <View class="gap-2.5 p-4" style={surface()}>
+      <View class="flex-row items-end gap-2.5">
+        <View
+          class="h-10 w-10 shrink-0 items-center justify-center"
+          style={{
+            backgroundColor: theme().hostTiles[idx],
+            backgroundImage: theme().hostTileGradients[idx],
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
           <Icon name="host" size={19} color="#FFFFFF" />
         </View>
         <View class="min-w-0 flex-1"><Field label="主机地址" value={addr()} set={addr.set} max={253} /></View>
@@ -267,13 +276,13 @@ export function ManageHost(p: { host: HostSummary }) {
         </If>
       </If>
     </View>
-    <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
+    <View class="gap-2.5 p-4" style={surface()}>
       <Title text="常规信息" />
       <Field label="显示名称" value={name()} set={name.set} max={96} />
       <Field label="分组" value={group()} set={group.set} max={96} />
       <Field label="标签，可用逗号分隔" value={tags()} set={tags.set} max={500} />
     </View>
-    <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
+    <View class="gap-2.5 p-4" style={surface()}>
       <Title text="SSH 登录" />
       <Field label="登录用户" value={user()} set={user.set} max={128} />
       <View class="flex-row items-center gap-2">
@@ -292,7 +301,7 @@ export function ManageHost(p: { host: HostSummary }) {
       </If>
     </View>
     <If when={workspace().hosts.length > 1 || route().length > 0}>
-      <View class="gap-2.5 rounded-[10px] border p-3.5" style={surface()}>
+      <View class="gap-2.5 p-4" style={surface()}>
         <Title text="跳板主机" />
         <Route id={host.id} value={route()} set={route.set} />
       </View>

@@ -3,7 +3,7 @@ import { call, RpcError } from "./client";
 import { dueSoon, incoming, notifications, pollInbox, toggleAlerts, type Approval } from "./alerts";
 import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
-import { theme } from "./theme";
+import { surfaceCardStyle, theme } from "./theme";
 
 const modes = { observe: "旁观", approve: "逐项审批", operate: "自主操作", browser: "浏览器本人" };
 type Agent = { id: string; label: string; mode: keyof typeof modes; host_ids: string[]; expires: number; revoked: boolean };
@@ -58,7 +58,7 @@ export function Access() {
           <Action small label="联合恢复" disabled={busy()} onPress={() => showPanel("recovery")} />
           <Action small label="扩展管理" disabled={busy()} onPress={() => showPanel("extensions")} />
         </View>
-        <Each of={rules()}>{a => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+        <Each of={rules()}>{a => <View class="gap-2 p-4" style={surfaceCardStyle()}>
           <Title text={a().label + " · " + modes[a().mode] + " · " + a().name} />
           <Note text={a().host_ids.map(hostName).join("、") + " · " + (a().revoked ? "已撤销" : time(a().expires) + " 到期")} />
           <If when={active(a())}><Action small label="用此规则在本机授权" onPress={() => {
@@ -68,7 +68,7 @@ export function Access() {
           }} /></If>
         </View>}</Each>
         <If when={!agents().length && !rules().length}><Note text="还没有签发过授权。" /></If>
-        <Each of={agents()}>{a => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+        <Each of={agents()}>{a => <View class="gap-2 p-4" style={surfaceCardStyle()}>
           <Title text={a().label + " · " + modes[a().mode]} />
           <Note text={a().id + " · " + (a().revoked ? "已撤销" : active(a()) ? time(a().expires) + " 到期" : "已到期")} />
           <Note text={a().host_ids.map(hostName).join("、")} />
@@ -142,13 +142,13 @@ export function Inbox() {
     <Each of={dueSoon()}>{r => <Note warning text={new Date(r().due * 1000).toISOString().slice(0, 10) + " · " + r().title} />}</Each>
     <View class="flex-row items-center justify-between"><Title text="待接手的终端" /><Action small label="刷新收件箱" disabled={busy()} onPress={() => void run(load)} /></View>
     <If when={!incomingSessions().length}><Note text="没有待接手的终端。" /></If>
-    <Each of={incomingSessions()}>{s => <View class="gap-2">
+    <Each of={incomingSessions()}>{s => <View class="gap-2 p-4" style={surfaceCardStyle()}>
       <Title text={s().name} /><Note text={s().note ?? ""} />
       <Action label="先查看终端" onPress={() => { dismiss(); selectSession(s().session_id); }} />
     </View>}</Each>
     <Title text="操作审批" />
     <If when={!items().length}><Note text="没有等待审批的操作。" /></If>
-    <Each of={items()}>{i => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+    <Each of={items()}>{i => <View class="gap-2 p-4" style={surfaceCardStyle()}>
       <Title text={i().agent + " · " + i().op + " · " + (i().host_id ? hostName(i().host_id!) : i().session_id ?? "本机")} />
       <Note text={"到期时间  " + time(i().expires)} />
       <Scroll class="max-h-44"><View selectable><Text class="text-sm" style={{ color: theme().textPrimary }}>{JSON.stringify(i().request, null, 2)}</Text></View></Scroll>
@@ -168,7 +168,7 @@ export function ActivityLog() {
   return <Panel title="操作记录">
     <Action label="会话录像" disabled={busy()} onPress={() => showPanel("recordings")} />
     <Note text="最近的操作摘要，不含按键和终端输出。" />
-    <Each of={events()}>{e => <View class="gap-1 border-t pt-2" style={{ borderColor: theme().border }}>
+    <Each of={events()}>{e => <View class="gap-1 p-3.5" style={surfaceCardStyle()}>
       <Title text={e().actor + " · " + e().op} /><Note text={time(e().time) + (e().target ? " · " + e().target : "")} />
     </View>}</Each>
   </Panel>;

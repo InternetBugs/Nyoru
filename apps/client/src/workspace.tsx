@@ -16,14 +16,16 @@ import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
 import { AuthPromptDialog, Connect, HostSessions, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
-import { controllerLabel, hostReady, hostTarget, sessionLabel, type HostSummary, type SessionSummary } from "./model";
+import { controllerLabel, hostReady, hostTags, hostTarget, sessionLabel, type HostSummary, type SessionSummary } from "./model";
 import { TerminalPane, terminalTools } from "./terminal";
 import { Preferences, setupTray } from "./preferences";
 import {
   favorite, recent, setPreference, clampSidebarWidth, clampSplitRatio, collabMode, fontSize, saveCollabMode, saveSidebarWidth, saveSplitRatio, setThemeChoice, sidebarWidth, splitRatio,
 } from "./settings";
-import { nextThemeChoice, theme, themeChoice, themeLabel } from "./theme";
-import { animateLayout, springEnter, springTransition, springs } from "./motion";
+import {
+  hostTileIndex, islandStyle, nextThemeChoice, popupCardStyle, radii, surfaceCardStyle, theme, themeChoice, themeLabel,
+} from "./theme";
+import { animateLayout, hoverLift, springEnter, springTransition, springs } from "./motion";
 import { Action, Field, Icon, Note, Panel, Reveal, StatusDot, Title, fieldClass, fieldStyle, registerPanelModeResolver, type IconName, type PanelMode } from "./ui";
 import {
   activeFrame, activeSession, activeStream, bootstrap, busy, canQuery, clearError, closeTab, connection, control,
@@ -35,7 +37,8 @@ type LibraryFilter = "favorite" | "recent" | "all" | "active" | "handoff";
 type LibraryView = "grid" | "list";
 const libraryFilter = signal<LibraryFilter>("all");
 const libraryGroup = signal("");
-const libraryView = signal<LibraryView>("list");
+const libraryTag = signal("");
+const libraryView = signal<LibraryView>("grid");
 const collabExpanded = signal(false);
 
 const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys", "connecting"]);
@@ -55,7 +58,8 @@ const isDrawerOpen = () => drawerModals.has(modal()) || isSnippetDrawer();
 const showingSession = () => !!selected() && !viewingHome() && !isViewOpen();
 const inspecting = () => inspector() && !focused() && showingSession() && !isDrawerOpen();
 const navigation = () => sidebar() && !focused() && ((!inspecting() && !isDrawerOpen()) || windowSize().width >= 1060);
-const contentWidth = () => windowSize().width - (navigation() ? sidebarWidth() + 5 : 0) - (inspecting() ? 248 : isDrawerOpen() ? 360 : 0);
+const shellGap = () => windowSize().width < 960 ? 6 : 10;
+const contentWidth = () => windowSize().width - shellGap() * 2 - (navigation() ? sidebarWidth() + shellGap() : 0) - (inspecting() ? 256 + shellGap() : isDrawerOpen() ? 360 + shellGap() : 0);
 const stackPanes = () => contentWidth() < (windowSize().height < 650 ? 580 : 780);
 
 const liveHosts = computed(() => {
@@ -107,6 +111,7 @@ function goHome() {
 
 function filterLibrary(filter: LibraryFilter) {
   libraryGroup.set("");
+  libraryTag.set("");
   libraryFilter.set(filter);
   if (showingSession() || isViewOpen()) goHome();
 }
@@ -145,17 +150,22 @@ function WindowControlButton(p: { kind: "minimize" | "maximize" | "close" }) {
     if (!hovered()) return "transparent";
     return p.kind === "close" ? t.closeHover : t.bgSurfaceHover;
   };
-  const fg = () => hovered() && p.kind === "close" ? "#FFFFFF" : theme().textSecondary;
+  const fg = () => hovered() && p.kind === "close" ? "#FFFFFF" : hovered() ? theme().textPrimary : theme().textSecondary;
   return <View
     desktop={{ windowControl: p.kind }}
     role="button"
     accessibilityLabel={label}
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
-    style={{ backgroundColor: bg() }}
-    class="h-10 w-11 items-center justify-center motion-safe:transition-colors motion-safe:duration-100"
+    style={{
+      backgroundColor: bg(),
+      borderRadius: radii.mini,
+      borderCurve: "continuous",
+      ...springTransition("snappy"),
+    }}
+    class="h-9 w-9 items-center justify-center motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.90]"
   >
-    <Icon name={p.kind} size={p.kind === "minimize" ? 12 : 11} color={fg()} stroke={1.5} />
+    <Icon name={p.kind} size={p.kind === "minimize" ? 13 : 12} color={fg()} stroke={1.6} />
   </View>;
 }
 
@@ -170,13 +180,14 @@ function TabItem(p: { id: string }) {
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
     style={{
-      backgroundColor: active() ? theme().bgSurfaceActive : hovered() ? theme().bgSurfaceHover : theme().bgSurface,
-      borderColor: active() ? theme().borderStrong : theme().borderSubtle,
-      borderRadius: 6,
+      backgroundColor: active() ? theme().bgSurface : hovered() ? theme().bgIsland : "transparent",
+      borderColor: active() ? theme().border : hovered() ? theme().borderSubtle : "transparent",
+      borderRadius: radii.pill,
+      boxShadow: active() ? theme().shadowCard : undefined,
       ...springTransition("snappy"),
       ...enter.style,
     }}
-    class="h-[30px] max-w-[200px] shrink-0 flex-row items-center gap-1 border pl-2.5 pr-1 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.96]"
+    class="h-9 max-w-[214px] shrink-0 flex-row items-center gap-1 border pl-3 pr-1 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.96]"
   >
     <View role="tab" testID={"tab-" + p.id} class="min-w-0 flex-1 flex-row items-center gap-2 py-1" onPress={() => pickSession(p.id)}>
       <If when={!!s()}><StatusDot color={sessionDotColor(s()!)} pulse={sessionDotPulse(s()!)} size={6} /></If>
@@ -184,12 +195,13 @@ function TabItem(p: { id: string }) {
         {sessionTitles()[p.id] || s()?.name}
       </Text>
     </View>
-    <Action label="" icon="close" id={"detach-" + p.id} hint="关闭标签" small quiet onPress={() => { animateLayout("list"); closeTab(p.id); }} />
+    <Action label="" icon="close" id={"detach-" + p.id} hint="关闭标签" small quiet pill onPress={() => { animateLayout("list"); closeTab(p.id); }} />
   </View>;
 }
 
 function TitleBar() {
   const themePop = createMotion();
+  const homeHovered = signal(false);
   const toggleNav = () => {
     animateLayout("shell");
     const show = !navigation();
@@ -200,11 +212,10 @@ function TitleBar() {
   const homeActive = () => !showingSession() && !isViewOpen();
   return <View
     desktop={{ windowDrag: true }}
-    class="h-10 shrink-0 flex-row items-center gap-1.5 border-b pl-2"
-    style={{ backgroundColor: theme().bgShell, borderColor: theme().border }}
+    class="h-11 shrink-0 flex-row items-center gap-2"
+    style={{ paddingLeft: shellGap(), paddingRight: shellGap() }}
   >
     <Action
-      small
       quiet
       icon="panelLeft"
       label=""
@@ -213,14 +224,19 @@ function TitleBar() {
       onPress={toggleNav}
     />
     <View class="flex-row items-center gap-2 px-1">
-      <Image src={logo} class="h-[22px] w-[22px] rounded-[5px]" />
+      <Image src={logo} style={{ width: 24, height: 24, borderRadius: 7, borderCurve: "continuous" }} />
       <Text class="text-sm font-semibold" style={{ color: theme().textPrimary }}>Nyoru</Text>
       <If when={!online()}>
-        <Text class="text-xs" style={{ color: theme().amber }}>{busy() ? "正在连接" : "后台未连接"}</Text>
+        <View
+          class="rounded-full border px-2 py-0.5"
+          style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}
+        >
+          <Text class="text-[11px] font-medium" style={{ color: theme().amber }}>{busy() ? "正在连接" : "后台未连接"}</Text>
+        </View>
       </If>
       <If when={identity()?.demo}>
         <View
-          class="rounded-[5px] border px-1.5 py-0.5"
+          class="rounded-full border px-2 py-0.5"
           style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}
         >
           <Text class="text-[11px] font-medium" style={{ color: theme().amber }}>演示 · 虚构数据</Text>
@@ -228,58 +244,64 @@ function TitleBar() {
       </If>
       <If when={peer()}>
         <View
-          class="rounded-[5px] border px-1.5 py-0.5"
+          class="rounded-full border px-2 py-0.5"
           style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}
         >
           <Text class="text-[11px] font-medium" style={{ color: theme().amber }}>{"远端 · " + peerName()}</Text>
         </View>
       </If>
     </View>
-    <View class="mx-1 h-4 w-px" style={{ backgroundColor: theme().border }} />
     <View
       role="button"
+      testID="home-tab"
       accessibilityLabel="主机库"
+      onMouseEnter={() => homeHovered.set(true)}
+      onMouseLeave={() => homeHovered.set(false)}
       onPress={goHome}
       style={{
-        backgroundColor: homeActive() ? theme().bgSurfaceActive : "transparent",
-        borderColor: homeActive() ? theme().borderStrong : "transparent",
+        backgroundColor: homeActive() ? theme().bgSurface : homeHovered() ? theme().bgIsland : "transparent",
+        borderColor: homeActive() ? theme().border : homeHovered() ? theme().borderSubtle : "transparent",
         borderWidth: 1,
-        borderRadius: 6,
+        borderRadius: radii.pill,
+        boxShadow: homeActive() ? theme().shadowCard : undefined,
         ...springTransition("snappy"),
       }}
-      class="h-[30px] shrink-0 flex-row items-center gap-1.5 px-2.5 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.94]"
+      class="h-9 shrink-0 flex-row items-center gap-1.5 px-4 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.95]"
     >
-      <Icon name="home" size={14} color={homeActive() ? theme().accentLabel : theme().textSecondary} />
-      <Text class="text-xs font-medium" style={{ color: homeActive() ? theme().textPrimary : theme().textSecondary }}>主机库</Text>
+      <Icon name="home" size={16} color={homeActive() ? theme().accentLabel : theme().textSecondary} />
+      <Text class="text-sm font-medium" style={{ color: homeActive() ? theme().textPrimary : theme().textSecondary }}>主机库</Text>
     </View>
     <Scroll horizontal class="min-w-0 flex-1">
-      <View class="flex-row items-center gap-1 pr-2">
+      <View class="flex-row items-center gap-1.5 pr-2">
         <Each of={tabs()}>{id => <TabItem id={id()} />}</Each>
         <If when={modal() === "connecting" && !!connection()}>
-          <View class="h-[30px] max-w-[200px] flex-row items-center gap-2 rounded-[6px] px-3" style={{ backgroundColor: theme().bgSurfaceActive }}>
+          <View
+            class="h-9 max-w-[200px] flex-row items-center gap-2 rounded-full border px-4"
+            style={{ backgroundColor: theme().bgSurface, borderColor: theme().border, boxShadow: theme().shadowCard }}
+          >
             <StatusDot color={connection()?.failure ? theme().danger : theme().accent} pulse={connection()?.failure ? undefined : "slow"} />
             <Text class="min-w-0 text-xs font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{connection()?.host.name}</Text>
           </View>
         </If>
         <If when={!peer() && !identity()?.demo}>
-          <Action small quiet icon="plus" label="" hint="新标签" disabled={!online() || busy()} onPress={() => connectSsh()} />
+          <Action quiet pill icon="plus" label="" hint="新标签" disabled={!online() || busy()} onPress={() => connectSsh()} />
         </If>
       </View>
     </Scroll>
-    <View class="flex-row items-center gap-1 pr-1">
+    <View class="flex-row items-center gap-1">
       <If when={peer()}>
-        <Action small label="返回本机" disabled={busy()} onPress={() => void run(() => switchDevice())} />
+        <Action pill label="返回本机" disabled={busy()} onPress={() => void run(() => switchDevice())} />
       </If>
       <If when={focused()}>
-        <Action small quiet label="退出专注模式" onPress={() => focused.set(false)} />
+        <Action quiet pill label="退出专注模式" onPress={() => focused.set(false)} />
       </If>
       <If when={identity()?.local}>
-        <Action small quiet icon="settings" label="" hint="设置" selected={modal() === "preferences"} onPress={() => openTool("preferences")} />
+        <Action quiet pill icon="settings" label="" hint="设置" selected={modal() === "preferences"} onPress={() => openTool("preferences")} />
       </If>
       <View style={themePop.style}>
         <Action
-          small
           quiet
+          pill
           icon={themeIcon()}
           label=""
           hint={"切换主题（当前：" + themeLabel(themeChoice()) + "）"}
@@ -290,7 +312,7 @@ function TitleBar() {
         />
       </View>
     </View>
-    <View class="flex-row items-center">
+    <View class="ml-1 flex-row items-center gap-1">
       <WindowControlButton kind="minimize" />
       <WindowControlButton kind="maximize" />
       <WindowControlButton kind="close" />
@@ -299,9 +321,9 @@ function TitleBar() {
 }
 
 function SidebarSection(p: { label: string; count?: number }) {
-  return <View class="flex-row items-center gap-2 px-2">
+  return <View class="flex-row items-center gap-2 px-2.5 pb-0.5 pt-1">
     <Text class="text-[11px] font-semibold" style={{ color: theme().textMuted }}>{p.label}</Text>
-    <View class="h-px flex-1" style={{ backgroundColor: theme().borderSubtle }} />
+    <View class="flex-1" />
     <If when={p.count !== undefined}>
       <Text class="text-[11px]" style={{ color: theme().textMuted }}>{p.count}</Text>
     </If>
@@ -319,17 +341,20 @@ function SidebarToolItem(p: { id?: string; icon: IconName; label: string; count?
     onPress={p.onPress}
     style={{
       backgroundColor: p.selected ? theme().accentSoft : hovered() ? theme().bgSurfaceHover : "transparent",
-      borderRadius: 6,
+      borderColor: p.selected ? theme().accentBorder : "transparent",
+      borderWidth: 1,
+      borderRadius: radii.control,
+      borderCurve: "continuous",
       ...springTransition("snappy"),
     }}
-    class="h-8 flex-row items-center gap-2.5 px-2 motion-safe:transition-colors motion-safe:duration-150"
+    class="h-9 flex-row items-center gap-2.5 px-2.5 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.97]"
   >
     <Icon name={p.icon} size={15} color={p.selected ? theme().accentLabel : hovered() ? theme().textPrimary : theme().textSecondary} />
     <Text class="flex-1 text-xs font-medium" style={{ color: p.selected ? theme().textPrimary : theme().textSecondary, numberOfLines: 1 }}>
       {p.label}
     </Text>
     <If when={p.count !== undefined}>
-      <Text class="text-[11px]" style={{ color: theme().textMuted }}>{p.count}</Text>
+      <Text class="text-[11px]" style={{ color: p.selected ? theme().accentLabel : theme().textMuted }}>{p.count}</Text>
     </If>
     <If when={!!p.badge}>
       <Reveal enter="zoomIn">
@@ -349,8 +374,13 @@ function BackgroundSessionRow(p: { s: SessionSummary }) {
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
     onPress={() => pickSession(p.s.session_id)}
-    style={{ backgroundColor: hovered() ? theme().bgSurfaceHover : "transparent", borderRadius: 6 }}
-    class="flex-row items-center gap-2.5 px-2 py-1.5 motion-safe:transition-colors motion-safe:duration-150"
+    style={{
+      backgroundColor: hovered() ? theme().bgSurfaceHover : "transparent",
+      borderRadius: radii.control,
+      borderCurve: "continuous",
+      ...springTransition("snappy"),
+    }}
+    class="flex-row items-center gap-2.5 px-2.5 py-2 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.98]"
   >
     <Icon name="terminal" size={15} color={theme().textSecondary} />
     <View class="min-w-0 flex-1 gap-0.5">
@@ -361,19 +391,21 @@ function BackgroundSessionRow(p: { s: SessionSummary }) {
         {sessionLabel(p.s, identity() ?? undefined)}
       </Text>
     </View>
-    <StatusDot color={sessionDotColor(p.s)} size={6} />
+    <StatusDot color={sessionDotColor(p.s)} pulse={sessionDotPulse(p.s)} size={6} />
   </View>;
 }
 
 function SidebarHostRow(p: { h: HostSummary; onOpen: () => void }) {
   const hovered = signal(false);
   const live = () => workspace().sessions.find(s => s.host_id === p.h.id && s.status === "live");
+  const idx = hostTileIndex(p.h.id);
   return <View
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
     style={{
       backgroundColor: hovered() ? theme().bgSurfaceHover : "transparent",
-      borderRadius: 7,
+      borderRadius: radii.control,
+      borderCurve: "continuous",
       ...springTransition("snappy"),
     }}
     class="flex-row items-center gap-1 pr-1 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.98]"
@@ -385,13 +417,21 @@ function SidebarHostRow(p: { h: HostSummary; onOpen: () => void }) {
       onPress={p.onOpen}
     >
       <View
-        class="h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border"
-        style={{ backgroundColor: theme().bgSurface, borderColor: theme().borderSubtle }}
+        class="h-7 w-7 shrink-0 items-center justify-center"
+        style={{
+          backgroundColor: p.h.unlocked ? theme().hostTiles[idx] : theme().bgSurface,
+          backgroundImage: p.h.unlocked ? theme().hostTileGradients[idx] : undefined,
+          borderRadius: radii.mini,
+          borderCurve: "continuous",
+        }}
       >
-        <Icon name={p.h.unlocked ? "host" : "lock"} size={13} color={live()?.can_write ? theme().mint : p.h.unlocked ? theme().accentLabel : theme().textMuted} />
+        <Icon name={p.h.unlocked ? "host" : "lock"} size={13} color={p.h.unlocked ? "#FFFFFF" : theme().textMuted} />
       </View>
       <View class="min-w-0 flex-1 gap-0.5">
-        <Text class="text-xs font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.h.name}</Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class="min-w-0 flex-1 text-xs font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.h.name}</Text>
+          <If when={!!live()}><StatusDot color={sessionDotColor(live()!)} size={5} /></If>
+        </View>
         <Text class="text-[11px]" style={{ color: theme().textMuted, numberOfLines: 1 }}>
           {p.h.unlocked ? (peer() ? "对端已授权" : hostTarget(p.h)) : "已锁定"}
         </Text>
@@ -431,15 +471,16 @@ function SidebarResizeHandle() {
     onMouseEnter={() => hovered.set(true)}
     onMouseLeave={() => hovered.set(false)}
     accessibilityLabel="调整侧栏宽度"
-    class="w-[5px] shrink-0 items-center justify-center"
-    style={{ cursor: "col-resize", backgroundColor: theme().bgCanvas }}
+    class="shrink-0 items-center justify-center"
+    style={{ width: shellGap(), cursor: "col-resize" }}
   >
     <View
       class="rounded-full motion-safe:transition motion-safe:duration-150"
       style={{
-        width: dragging() || hovered() ? 3 : 1,
-        height: dragging() ? "100%" : hovered() ? 56 : "100%",
-        backgroundColor: dragging() ? theme().accent : hovered() ? theme().accent : theme().border,
+        width: dragging() || hovered() ? 3 : 2,
+        height: dragging() ? 72 : hovered() ? 48 : 28,
+        opacity: dragging() || hovered() ? 1 : 0.35,
+        backgroundColor: dragging() || hovered() ? theme().accent : theme().borderStrong,
         ...springTransition("snappy"),
       }}
     />
@@ -448,6 +489,7 @@ function SidebarResizeHandle() {
 
 function Sidebar() {
   const filter = signal("");
+  const searchFocused = signal(false);
   const query = () => filter().trim().toLowerCase();
   const matches = computed(() => query() ? workspace().hosts.filter(host => matchesHost(host, query())) : []);
   const backgroundSessions = computed(() => {
@@ -455,39 +497,56 @@ function Sidebar() {
     return workspace().sessions.filter(s => s.status === "live" && !open.has(s.session_id));
   });
   const unread = () => waiting() + dueSoon().length;
-  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [-16, 0] }, "gentle") });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [-14, 0], scale: [0.99, 1] }, "gentle") });
   return <View class="shrink-0 flex-row" style={enter.style}>
     <View
-      class="shrink-0 gap-2.5 p-2.5"
-      style={{ width: sidebarWidth(), backgroundColor: theme().bgSidebar }}
+      class="shrink-0 gap-2.5 overflow-hidden p-3"
+      style={{
+        width: sidebarWidth(),
+        ...islandStyle({ backgroundColor: theme().bgSidebar }),
+      }}
     >
       <View class="flex-row items-center gap-1.5">
         <View
-          class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[7px] border px-2"
-          style={{ backgroundColor: theme().bgInput, borderColor: theme().border }}
+          class="h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-full border px-3 motion-safe:transition motion-safe:duration-150"
+          style={{
+            backgroundColor: theme().bgInput,
+            borderColor: searchFocused() ? theme().accent : theme().borderSubtle,
+            boxShadow: searchFocused() ? [{ x: 0, y: 0, blur: 0, spread: 2, color: theme().accentSoft }] : undefined,
+          }}
         >
-          <Icon name="search" size={13} color={theme().textMuted} />
+          <Icon name="search" size={13} color={searchFocused() ? theme().accentLabel : theme().textMuted} />
           <Input
             testID="sidebar-search"
             value={filter()}
             placeholder="搜索主机"
             accessibilityLabel="搜索主机"
+            onFocus={() => searchFocused.set(true)}
+            onBlur={() => searchFocused.set(false)}
             onChange={e => filter.set(e.value)}
             class="min-w-0 flex-1 text-xs"
             style={{ color: theme().textPrimary, placeholderColor: theme().textMuted }}
           />
           <If when={!!filter()}>
-            <Action small quiet icon="close" label="" hint="清空主机搜索" pressEffect={false} onPress={() => filter.set("")} />
+            <Action small quiet pill icon="close" label="" hint="清空主机搜索" onPress={() => filter.set("")} />
           </If>
         </View>
-        <Action small quiet icon="refresh" label="" hint="重新加载" disabled={busy()} onPress={() => void bootstrap()} />
+        <Action small quiet pill icon="refresh" label="" hint="重新加载" disabled={busy()} onPress={() => void bootstrap()} />
       </View>
 
       <If when={!peer() && !identity()?.demo}>
-        <Action quiet id="new-ssh" icon="plus" label="新建 SSH 连接" pressEffect={false} onPress={() => connectSsh()} disabled={!online() || busy()} />
+        <Action pill id="new-ssh" icon="plus" label="新建 SSH 连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
       </If>
       <If when={peer()}>
-        <View class="rounded-[7px] border px-2.5 py-1.5" style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}>
+        <View
+          class="border px-3 py-2"
+          style={{
+            backgroundColor: theme().amberSoft,
+            borderColor: theme().amberBorder,
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
           <Text class="text-[11px]" style={{ color: theme().amber }}>
             {identity()?.role === "observe" ? "当前身份仅可旁观" : "可按对端授予的权限操作"}
           </Text>
@@ -524,7 +583,7 @@ function Sidebar() {
                 }} />
               }</Each>
               <If when={!matches().length}>
-                <Text class="px-2 py-1 text-xs" style={{ color: theme().textMuted }}>没有匹配的主机</Text>
+                <Text class="px-2.5 py-1 text-xs" style={{ color: theme().textMuted }}>没有匹配的主机</Text>
               </If>
             </View>
           </If>
@@ -538,9 +597,9 @@ function Sidebar() {
       </Scroll>
 
       <If when={!peer() && !!identity()?.local}>
-        <View class="gap-0.5 border-t pt-2" style={{ borderColor: theme().border }}>
+        <View class="gap-0.5 border-t pt-2.5" style={{ borderColor: theme().borderSubtle }}>
           <SidebarSection label="工具" />
-          <View class="mt-1 gap-0.5">
+          <View class="mt-0.5 gap-0.5">
             <SidebarToolItem icon="snippets" label="片段" selected={modal() === "snippets"} onPress={() => openTool("snippets")} />
             <If when={!identity()?.demo}>
               <SidebarToolItem icon="devices" id="devices" label="设备" selected={modal() === "devices"} onPress={() => openTool("devices")} />
@@ -566,39 +625,48 @@ function Sidebar() {
 }
 
 function Inspector() {
-  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [18, 0] }, "gentle") });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [18, 0], scale: [0.99, 1] }, "gentle") });
   return <Scroll
-    class="w-[248px] shrink-0 border-l"
-    style={{ borderColor: theme().border, backgroundColor: theme().bgSidebar, ...enter.style }}
+    class="w-[256px] shrink-0 overflow-hidden"
+    style={{ ...islandStyle({ backgroundColor: theme().bgSidebar }), ...enter.style }}
   >
-    <View class="gap-3 p-3.5">
+    <View class="gap-3.5 p-4">
       <View class="flex-row items-center justify-between">
         <Title text="会话信息" />
-        <Action small quiet icon="close" label="" hint="收起详情" onPress={() => { animateLayout("shell"); inspector.set(false); }} />
+        <Action small quiet pill icon="close" label="" hint="收起详情" onPress={() => { animateLayout("shell"); inspector.set(false); }} />
       </View>
-      <If when={activeSession()}>{s => <View class="gap-2.5">
-        <View class="gap-1 rounded-[8px] border p-3" style={{ backgroundColor: theme().bgSurface, borderColor: theme().border }}>
+      <If when={activeSession()}>{s => <View class="gap-3">
+        <View class="gap-1.5 p-3.5" style={surfaceCardStyle()}>
           <View class="flex-row items-center gap-2">
             <StatusDot color={sessionDotColor(s())} pulse={sessionDotPulse(s())} size={7} />
             <Text class="flex-1 text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{s().name}</Text>
           </View>
           <Text class="text-xs" style={{ color: theme().textSecondary }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
         </View>
-        <View class="gap-1.5 rounded-[8px] border p-3" style={{ backgroundColor: theme().bgSurface, borderColor: theme().borderSubtle }}>
+        <View class="gap-2 p-3.5" style={surfaceCardStyle()}>
           <View class="flex-row justify-between"><Text class="text-xs" style={{ color: theme().textMuted }}>控制者</Text><Text class="text-xs font-medium" style={{ color: theme().textPrimary }}>{controllerLabel(s(), identity() ?? undefined)}</Text></View>
           <View class="flex-row justify-between"><Text class="text-xs" style={{ color: theme().textMuted }}>画面序列</Text><Text class="text-xs font-medium" style={{ color: theme().textPrimary }}>{activeFrame()?.seq ?? s().seq}</Text></View>
           <View class="flex-row justify-between"><Text class="text-xs" style={{ color: theme().textMuted }}>终端尺寸</Text><Text class="text-xs font-medium" style={{ color: theme().textPrimary }}>{s().cols + " × " + s().rows}</Text></View>
           <If when={s().private}><Text class="text-xs" style={{ color: theme().amber }}>私密会话</Text></If>
         </View>
         <If when={!!s().note}>
-          <View selectable class="rounded-[8px] border p-2.5" style={{ backgroundColor: theme().amberSoft, borderColor: theme().amberBorder }}>
+          <View
+            selectable
+            class="border p-3"
+            style={{
+              backgroundColor: theme().amberSoft,
+              borderColor: theme().amberBorder,
+              borderRadius: radii.card,
+              borderCurve: "continuous",
+            }}
+          >
             <Text class="text-xs leading-5" style={{ color: theme().amber }}>{s().note}</Text>
           </View>
         </If>
         <SidebarSection label="最近事件" />
-        <View class="gap-1">
+        <View class="gap-1.5">
           <Each of={activeFrame()?.events.slice(-8).reverse()}>{event =>
-            <Text class="px-1 text-xs" style={{ color: theme().textMuted }}>
+            <Text class="px-1.5 text-xs" style={{ color: theme().textMuted }}>
               {(event().actor.startsWith("owner@") ? "本人" : event().actor) + " · " + event().op}
             </Text>}
           </Each>
@@ -620,7 +688,8 @@ function MoreMenuRow(p: { label: string; icon?: IconName; danger?: boolean; disa
     onPress={() => { if (!p.disabled) p.onPress(); }}
     style={{
       backgroundColor: hovered() && !p.disabled ? (p.danger ? theme().dangerSoft : theme().bgSurfaceHover) : "transparent",
-      borderRadius: 6,
+      borderRadius: 10,
+      borderCurve: "continuous",
       ...springTransition("snappy"),
     }}
     class={"h-8 flex-row items-center gap-2 px-2.5 motion-safe:transition motion-safe:duration-100 motion-safe:active:scale-[0.97] " + (p.disabled ? "opacity-40" : "")}
@@ -649,11 +718,11 @@ function Toolbar() {
     if (!f) return false;
     return collabMode() || !!f.recipient || !!f.claimed_by || !activeStream()?.writable() || (f.participants?.length ?? 0) > 1;
   };
-  return <View class="h-9 shrink-0 flex-row items-center gap-1.5 px-0.5">
+  return <View class="h-9 shrink-0 flex-row items-center gap-2 px-0.5">
     <If when={showCollabBar() ? activeSession() : null}>{s =>
       <View
-        class="h-7 flex-row items-center gap-1.5 rounded-[6px] border px-2.5 motion-safe:transition-colors motion-safe:duration-200"
-        style={{ backgroundColor: theme().bgSurface, borderColor: theme().border }}
+        class="h-8 flex-row items-center gap-2 rounded-full border px-3 motion-safe:transition-colors motion-safe:duration-200"
+        style={{ backgroundColor: theme().bgIsland, borderColor: theme().borderSubtle, boxShadow: theme().shadowCard }}
       >
         <StatusDot color={pillColor()} pulse={sessionDotPulse(s())} size={6} />
         <Text class="text-xs font-medium" style={{ color: theme().textPrimary }}>
@@ -662,25 +731,31 @@ function Toolbar() {
       </View>
     }</If>
     <If when={!showCollabBar() ? activeSession() : null}>{s =>
-      <View class="h-7 flex-row items-center gap-2 px-1.5">
-        <StatusDot color={sessionDotColor(s())} size={6} />
-        <Text class="text-xs font-medium" style={{ color: theme().textSecondary }}>{s().name}</Text>
+      <View
+        class="h-8 flex-row items-center gap-2 rounded-full border px-3"
+        style={{ backgroundColor: theme().bgIsland, borderColor: theme().borderSubtle, boxShadow: theme().shadowCard }}
+      >
+        <StatusDot color={sessionDotColor(s())} pulse={sessionDotPulse(s())} size={6} />
+        <Text class="text-xs font-medium" style={{ color: theme().textSecondary }}>{sessionLabel(s(), identity() ?? undefined)}</Text>
       </View>
     }</If>
     <View class="flex-1" />
 
     <If when={hostUnlocked()}>
-      <View class="flex-row items-center gap-0.5 rounded-[7px] border p-0.5" style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}>
+      <View
+        class="flex-row items-center gap-0.5 rounded-full border p-1"
+        style={{ backgroundColor: theme().bgIsland, borderColor: theme().borderSubtle, boxShadow: theme().shadowCard }}
+      >
         <If when={!peer()}>
-          <Action small quiet icon="folder" label="" hint="文件" selected={modal() === "files"} onPress={() => toggleDrawer("files")} />
+          <Action small quiet pill icon="folder" label="" hint="文件" selected={modal() === "files"} onPress={() => toggleDrawer("files")} />
         </If>
         <If when={collabMode()}>
-          <Action small quiet icon="memory" label="" hint="记忆" selected={modal() === "memory"} onPress={() => toggleDrawer("memory")} />
+          <Action small quiet pill icon="memory" label="" hint="记忆" selected={modal() === "memory"} onPress={() => toggleDrawer("memory")} />
         </If>
         <If when={!peer()}>
-          <Action small quiet icon="cpu" label="" hint="资源" selected={modal() === "resources"} onPress={() => toggleDrawer("resources")} />
+          <Action small quiet pill icon="cpu" label="" hint="资源" selected={modal() === "resources"} onPress={() => toggleDrawer("resources")} />
         </If>
-        <Action small quiet icon="panelRight" label="" hint="详情" selected={inspecting()} onPress={() => {
+        <Action small quiet pill icon="panelRight" label="" hint="详情" selected={inspecting()} onPress={() => {
           animateLayout("shell");
           if (isDrawerOpen() && !busy()) dismiss();
           inspector.set(!inspector());
@@ -689,7 +764,7 @@ function Toolbar() {
       </View>
     </If>
     <If when={!hostUnlocked()}>
-      <Action small quiet icon="panelRight" label="" hint="详情" selected={inspecting()} onPress={() => {
+      <Action small quiet pill icon="panelRight" label="" hint="详情" selected={inspecting()} onPress={() => {
         animateLayout("shell");
         if (isDrawerOpen() && !busy()) dismiss();
         inspector.set(!inspector());
@@ -716,22 +791,16 @@ function Toolbar() {
       placement="bottom"
       align="end"
       offset={6}
-      popupStyle={{
-        backgroundColor: theme().bgElevated,
-        borderColor: theme().borderStrong,
-        borderWidth: 1,
-        borderRadius: 8,
-        padding: 4,
-        minWidth: 152,
-      }}
+      popupStyle={popupCardStyle(160)}
       trigger={
         <View
           role="button"
           accessibilityLabel="更多操作"
-          class="h-7 w-7 items-center justify-center rounded-[6px] border motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.92]"
+          class="h-8 w-8 items-center justify-center rounded-full border motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.92]"
           style={{
-            backgroundColor: moreOpen() ? theme().bgSurfaceActive : theme().bgSurface,
-            borderColor: moreOpen() ? theme().borderStrong : theme().border,
+            backgroundColor: moreOpen() ? theme().bgSurfaceActive : theme().bgIsland,
+            borderColor: moreOpen() ? theme().borderStrong : theme().borderSubtle,
+            boxShadow: theme().shadowCard,
             ...springTransition("snappy"),
           }}
         >
@@ -799,7 +868,7 @@ function HostContextMenu(p: { host: HostSummary; children: any }) {
   return <ContextMenu
     open={open()}
     onOpenChange={e => open.set(e.open)}
-    popupStyle={{ backgroundColor: theme().bgElevated, borderColor: theme().borderStrong, borderWidth: 1, borderRadius: 8, padding: 4, minWidth: 152 }}
+    popupStyle={popupCardStyle(160)}
     trigger={p.children}
   >
     <View class="gap-0.5">
@@ -822,48 +891,79 @@ function HostContextMenu(p: { host: HostSummary; children: any }) {
 function HostGridCard(p: { host: HostSummary }) {
   const hovered = signal(false);
   const meta = () => hostStateMeta(p.host);
-  const cols = () => contentWidth() >= 920 ? "31.8%" : "48.6%";
-  return <View style={{ width: cols() }}>
+  const idx = hostTileIndex(p.host.id);
+  const cols = () => contentWidth() >= 960 ? "31.9%" : contentWidth() >= 540 ? "48.6%" : "100%";
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [6, 0], scale: [0.985, 1] }, "card") });
+  return <View style={{ width: cols(), ...enter.style }}>
     <HostContextMenu host={p.host}>
     <View
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       style={{
-        borderRadius: 6,
-        borderColor: hovered() ? theme().borderStrong : theme().border,
-        backgroundColor: hovered() ? theme().bgSurfaceHover : theme().bgSurface,
+        ...surfaceCardStyle({ hovered: hovered() }),
+        ...hoverLift(hovered(), -2),
       }}
-      class="border p-3.5 motion-safe:transition-colors motion-safe:duration-150"
+      class="p-4 motion-safe:active:scale-[0.985]"
     >
       <View class="flex-row items-start justify-between gap-2">
         <View
           role="button"
           testID={"host-" + p.host.id}
           onPress={() => { viewingHome.set(false); openHost(p.host); }}
-          class="min-w-0 flex-1 gap-3"
+          class="min-w-0 flex-1 gap-3.5"
         >
-          <View class="flex-row items-center gap-2.5">
+          <View class="flex-row items-center gap-3">
             <View
-              class="h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border"
-              style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
+              class="h-10 w-10 shrink-0 items-center justify-center"
+              style={{
+                backgroundColor: p.host.unlocked ? theme().hostTiles[idx] : theme().bgShell,
+                backgroundImage: p.host.unlocked ? theme().hostTileGradients[idx] : undefined,
+                borderRadius: radii.control,
+                borderCurve: "continuous",
+                boxShadow: p.host.unlocked
+                  ? [{ x: 0, y: 1, blur: 0, spread: 0, color: "#FFFFFF38", inset: true }, { x: 0, y: 4, blur: 10, spread: -3, color: theme().hostTiles[idx] + "88" }]
+                  : undefined,
+                borderWidth: p.host.unlocked ? 0 : 1,
+                borderColor: theme().borderSubtle,
+              }}
             >
-              <Icon name={p.host.unlocked ? "host" : "lock"} size={14} color={meta().color} />
+              <Icon name={p.host.unlocked ? "host" : "lock"} size={18} color={p.host.unlocked ? "#FFFFFF" : theme().textMuted} />
             </View>
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-sm font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.host.name}</Text>
+              <Text class="text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.host.name}</Text>
               <Text class="text-xs" style={{ color: theme().textMuted, numberOfLines: 1 }}>{hostTarget(p.host)}</Text>
             </View>
           </View>
-          <View class="flex-row items-center gap-2">
-            <StatusDot color={meta().color} pulse={meta().pulse} size={6} />
-            <Text class="text-xs" style={{ color: meta().color }}>{meta().text}</Text>
+          <View class="flex-row flex-wrap items-center gap-1.5">
+            <View
+              class="flex-row items-center gap-1.5 rounded-full border px-2.5 py-0.5"
+              style={{ backgroundColor: meta().bg, borderColor: meta().border }}
+            >
+              <StatusDot color={meta().color} pulse={meta().pulse} size={6} />
+              <Text class="text-[11px] font-medium" style={{ color: meta().color }}>{meta().text}</Text>
+            </View>
             <If when={!!p.host.group?.trim()}>
-              <Text class="text-xs" style={{ color: theme().textMuted, numberOfLines: 1 }}>{"·  " + p.host.group}</Text>
+              <View
+                class="rounded-full border px-2.5 py-0.5"
+                style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
+              >
+                <Text class="max-w-[110px] text-[11px]" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{p.host.group}</Text>
+              </View>
+            </If>
+            <If when={hostTags(p.host).length > 0}>
+              <View
+                class="rounded-full border px-2.5 py-0.5"
+                style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
+              >
+                <Text class="max-w-[180px] text-[11px]" style={{ color: theme().textMuted, numberOfLines: 1 }}>
+                  {hostTags(p.host).slice(0, 3).map(tag => "#" + tag).join(" ") + (hostTags(p.host).length > 3 ? " +" + (hostTags(p.host).length - 3) : "")}
+                </Text>
+              </View>
             </If>
           </View>
         </View>
         <If when={!peer()}>
-          <Action small quiet icon="more" label="" hint={"管理 " + p.host.name} id={"manage-" + p.host.id} pressEffect={false} onPress={() => showPanel("host", p.host.id)} />
+          <Action small quiet pill icon="more" label="" hint={"管理 " + p.host.name} id={"manage-" + p.host.id} onPress={() => showPanel("host", p.host.id)} />
         </If>
       </View>
     </View>
@@ -874,49 +974,100 @@ function HostGridCard(p: { host: HostSummary }) {
 function HostListRow(p: { host: HostSummary }) {
   const hovered = signal(false);
   const meta = () => hostStateMeta(p.host);
-  return <View>
+  const idx = hostTileIndex(p.host.id);
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [5, 0] }, "card") });
+  return <View style={enter.style}>
     <HostContextMenu host={p.host}>
     <View
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
-      class="min-h-[54px] flex-row items-center gap-2 border-b px-2.5 py-2 motion-safe:transition-colors motion-safe:duration-150"
-      style={{ borderColor: theme().borderSubtle, backgroundColor: hovered() ? theme().bgSurfaceHover : "transparent" }}
+      class="min-h-[58px] flex-row items-center gap-3 px-3.5 py-2.5 motion-safe:active:scale-[0.99]"
+      style={{
+        backgroundColor: hovered() ? theme().bgSurfaceHover : theme().bgSurface,
+        borderColor: hovered() ? theme().borderStrong : theme().borderSubtle,
+        borderWidth: 1,
+        borderRadius: radii.card,
+        borderCurve: "continuous",
+        boxShadow: hovered() ? theme().shadowCardHover : theme().shadowCard,
+        ...hoverLift(hovered(), -1),
+      }}
     >
       <View role="button" testID={"host-" + p.host.id} onPress={() => { viewingHome.set(false); openHost(p.host); }} class="min-w-0 flex-1 flex-row items-center gap-3">
         <View
-          class="h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border"
-          style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
+          class="h-9 w-9 shrink-0 items-center justify-center"
+          style={{
+            backgroundColor: p.host.unlocked ? theme().hostTiles[idx] : theme().bgShell,
+            backgroundImage: p.host.unlocked ? theme().hostTileGradients[idx] : undefined,
+            borderRadius: 11,
+            borderCurve: "continuous",
+            borderWidth: p.host.unlocked ? 0 : 1,
+            borderColor: theme().borderSubtle,
+          }}
         >
-          <Icon name={p.host.unlocked ? "host" : "lock"} size={13} color={meta().color} />
+          <Icon name={p.host.unlocked ? "host" : "lock"} size={16} color={p.host.unlocked ? "#FFFFFF" : theme().textMuted} />
         </View>
         <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="text-sm font-medium" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.host.name}</Text>
+          <Text class="text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.host.name}</Text>
           <Text class="text-xs" style={{ color: theme().textMuted, numberOfLines: 1 }}>{hostTarget(p.host)}</Text>
         </View>
       </View>
-      <View class="w-[118px] flex-row items-center gap-2">
+      <View
+        class="flex-row items-center gap-1.5 rounded-full border px-2.5 py-1"
+        style={{ backgroundColor: meta().bg, borderColor: meta().border }}
+      >
         <StatusDot color={meta().color} pulse={meta().pulse} size={6} />
-        <Text class="text-xs" style={{ color: meta().color }}>{meta().text}</Text>
+        <Text class="text-[11px] font-medium" style={{ color: meta().color }}>{meta().text}</Text>
       </View>
       <If when={contentWidth() >= 760}>
-        <View class="w-[140px]">
+        <View class="w-[160px] items-end gap-0.5">
           <Text class="text-xs" style={{ color: p.host.group?.trim() ? theme().textSecondary : theme().textMuted, numberOfLines: 1 }}>
             {p.host.group?.trim() || "未分组"}
           </Text>
+          <If when={hostTags(p.host).length > 0}>
+            <Text class="max-w-full text-[11px]" style={{ color: theme().textMuted, numberOfLines: 1 }}>
+              {hostTags(p.host).slice(0, 3).map(tag => "#" + tag).join(" ")}
+            </Text>
+          </If>
         </View>
       </If>
       <If when={!peer()}>
-        <Action small quiet icon="more" label="" hint={"管理 " + p.host.name} id={"manage-" + p.host.id} pressEffect={false} onPress={() => showPanel("host", p.host.id)} />
+        <Action small quiet pill icon="more" label="" hint={"管理 " + p.host.name} id={"manage-" + p.host.id} onPress={() => showPanel("host", p.host.id)} />
       </If>
     </View>
     </HostContextMenu>
   </View>;
 }
 
+function FilterPill(p: { id?: string; label: string; count?: number; active: boolean; onPress: () => void }) {
+  const hovered = signal(false);
+  return <View
+    role="button"
+    testID={p.id}
+    onMouseEnter={() => hovered.set(true)}
+    onMouseLeave={() => hovered.set(false)}
+    onPress={p.onPress}
+    style={{
+      backgroundColor: p.active ? theme().accentSoft : hovered() ? theme().bgSurfaceHover : theme().bgShell,
+      borderColor: p.active ? theme().accentBorder : hovered() ? theme().border : theme().borderSubtle,
+      borderWidth: 1,
+      borderRadius: radii.pill,
+      ...springTransition("snappy"),
+    }}
+    class="h-8 flex-row items-center gap-1.5 px-3 motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.95]"
+  >
+    <Text class="max-w-[160px] text-xs font-medium" style={{ color: p.active ? theme().accentLabel : theme().textSecondary, numberOfLines: 1 }}>{p.label}</Text>
+    <If when={p.count !== undefined}>
+      <Text class="text-[11px]" style={{ color: p.active ? theme().accentLabel : theme().textMuted }}>{p.count}</Text>
+    </If>
+  </View>;
+}
+
 function HostLibrary() {
   const search = signal("");
-  cleanup(() => libraryGroup.set(""));
+  const searchFocused = signal(false);
+  cleanup(() => { libraryGroup.set(""); libraryTag.set(""); });
   const groups = computed(() => [...new Set(workspace().hosts.map(h => h.group?.trim()).filter((value): value is string => !!value))]);
+  const tags = computed(() => [...new Set(workspace().hosts.flatMap(hostTags))]);
   const candidates = computed(() => {
     const q = search().trim().toLowerCase();
     const { active: live, handoff } = liveHosts();
@@ -926,6 +1077,7 @@ function HostLibrary() {
       if (libraryFilter() === "active" && !live.has(host.id)) return false;
       if (libraryFilter() === "handoff" && !handoff.has(host.id)) return false;
       if (libraryGroup() && host.group?.trim() !== libraryGroup()) return false;
+      if (libraryTag() && !hostTags(host).includes(libraryTag())) return false;
       return !q || matchesHost(host, q);
     }).sort((a, b) => {
       if (libraryFilter() === "recent") return recent(b.id) - recent(a.id);
@@ -951,102 +1103,137 @@ function HostLibrary() {
     if (libraryFilter() === "active") return "暂无活跃主机";
     if (libraryFilter() === "handoff") return "暂无待接手的主机";
     if (libraryGroup()) return "这个分组暂无主机";
+    if (libraryTag()) return "这个标签暂无主机";
     if (peer()) return "暂无已授权的主机";
     return "添加第一台主机，或从其他 SSH 客户端导入。";
   };
-  return <Scroll class="min-w-0 flex-1" style={{ backgroundColor: theme().bgCanvas }} testID="host-library">
-    <View class="gap-4 px-5 py-4">
-      <View class="flex-row items-center gap-3">
-        <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="text-lg font-semibold" style={{ color: theme().textPrimary }}>主机库</Text>
-        </View>
-        <View class="flex-row items-center gap-0.5">
-          <Action small quiet icon="list" label="" hint="列表视图" selected={libraryView() === "list"} pressEffect={false} onPress={() => libraryView.set("list")} />
-          <Action small quiet icon="grid" label="" hint="网格视图" selected={libraryView() === "grid"} pressEffect={false} onPress={() => libraryView.set("grid")} />
-        </View>
-      </View>
-
-      <View class="flex-row items-center gap-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-2 rounded-[8px] border px-2.5" style={{ backgroundColor: theme().bgInput, borderColor: theme().border }}>
-          <Icon name="search" size={15} color={theme().textMuted} />
-          <Input
-            testID="quick-ssh"
-            autoFocus={!workspace().hosts.length}
-            autoCorrect={false}
-            autoCapitalize="none"
-            autoComplete="off"
-            value={search()}
-            maxLength={400}
-            placeholder="输入 用户名@主机:端口 或搜索主机"
-            accessibilityLabel="搜索主机或 SSH 地址"
-            style={{ color: theme().textPrimary, placeholderColor: theme().textMuted }}
-            class="min-w-0 flex-1 py-2 text-sm"
-            pasteMaxSize={0}
-            onChange={e => search.set(e.value)}
-            onSubmit={quick}
-            submitBehavior="submit"
-          />
-        </View>
-        <Action label="连接" accent pressEffect={false} disabled={!online() || busy() || !search().trim()} onPress={quick} />
-        <Action small quiet icon="more" label="" hint="高级连接" pressEffect={false} onPress={() => connectSsh()} disabled={!online() || busy()} />
-      </View>
-
-      <View class="gap-2">
-        <View class="flex-row flex-wrap items-center gap-3 border-b pb-1.5" style={{ borderColor: theme().border }}>
-          <If when={!navigation()}>
-            <Each of={hostFilters()} key={item => item.id}>{item => {
-              const active = () => libraryFilter() === item().id && !libraryGroup();
-              return <View
-                role="button"
-                testID={"filter-" + item().id}
-                onPress={() => filterLibrary(item().id)}
-                style={{ borderBottomWidth: 2, borderBottomColor: active() ? theme().accent : "transparent" }}
-                class="h-8 flex-row items-center gap-1 px-0.5"
-              >
-                <Text class="text-xs font-medium" style={{ color: active() ? theme().accentLabel : theme().textSecondary }}>{item().label}</Text>
-                <Text class="text-[11px]" style={{ color: active() ? theme().accentLabel : theme().textMuted }}>{item().count}</Text>
-              </View>;
-            }}</Each>
-          </If>
-          <Each of={groups()}>{name => {
-            const active = () => libraryGroup() === name();
-            return <View
-              role="button"
-              testID={"group-" + name()}
-              onPress={() => { libraryFilter.set("all"); libraryGroup.set(active() ? "" : name()); }}
-              style={{ borderBottomWidth: 2, borderBottomColor: active() ? theme().accent : "transparent" }}
-              class="h-8 flex-row items-center px-0.5"
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [6, 0], scale: [0.992, 1] }, "gentle") });
+  return <View class="min-w-0 flex-1 overflow-hidden" style={{ ...islandStyle(), ...enter.style }}>
+    <Scroll class="min-h-0 flex-1" testID="host-library">
+      <View class="gap-4 px-6 py-5">
+        <View class="flex-row flex-wrap items-center gap-2.5">
+          <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+            <Text class="text-lg font-semibold" style={{ color: theme().textPrimary }}>主机库</Text>
+            <View
+              class="rounded-full border px-2.5 py-0.5"
+              style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
             >
-              <Text class="max-w-[160px] text-xs" style={{ color: active() ? theme().accentLabel : theme().textSecondary, numberOfLines: 1 }}>{name()}</Text>
-            </View>;
-          }}</Each>
-          <Text class="min-w-0 flex-1 text-xs" style={{ color: theme().textMuted, numberOfLines: 1 }}>
-            {candidates().length + " 台主机"}
-          </Text>
-          <View class="flex-row items-center gap-1">
+              <Text class="text-[11px] font-medium" style={{ color: theme().textMuted }}>
+                {candidates().length + " 台主机"}
+              </Text>
+            </View>
+          </View>
+          <View class="flex-row items-center gap-1.5">
             <If when={!peer() && !identity()?.demo}>
-              <Action small quiet icon="plus" id="add-host" label="添加主机" pressEffect={false} disabled={!online() || busy()} onPress={addHost} />
+              <Action small quiet icon="plus" id="add-host" label="添加主机" disabled={!online() || busy()} onPress={addHost} />
             </If>
             <HostExchangeActions />
+            <View
+              class="flex-row items-center gap-0.5 rounded-full border p-1"
+              style={{ backgroundColor: theme().bgShell, borderColor: theme().borderSubtle }}
+            >
+              <Action small quiet pill icon="grid" label="" hint="网格视图" selected={libraryView() === "grid"} onPress={() => libraryView.set("grid")} />
+              <Action small quiet pill icon="list" label="" hint="列表视图" selected={libraryView() === "list"} onPress={() => libraryView.set("list")} />
+            </View>
           </View>
         </View>
-        <If when={!!candidates().length && libraryView() === "grid"}>
-          <View class="flex-row flex-wrap gap-2.5">
-            <Each of={candidates()} key={host => host.id}>{host => <HostGridCard host={host()} />}</Each>
+
+        <View class="flex-row items-center gap-2">
+          <View
+            class="h-11 min-w-0 flex-1 flex-row items-center gap-2.5 rounded-full border pl-4 pr-1.5 motion-safe:transition motion-safe:duration-150"
+            style={{
+              backgroundColor: theme().bgInput,
+              borderColor: searchFocused() ? theme().accent : theme().border,
+              boxShadow: searchFocused() ? [{ x: 0, y: 0, blur: 0, spread: 2, color: theme().accentSoft }] : undefined,
+            }}
+          >
+            <Icon name="search" size={16} color={searchFocused() ? theme().accentLabel : theme().textMuted} />
+            <Input
+              testID="quick-ssh"
+              autoFocus={!workspace().hosts.length}
+              autoCorrect={false}
+              autoCapitalize="none"
+              autoComplete="off"
+              value={search()}
+              maxLength={400}
+              placeholder="输入 用户名@主机:端口 或搜索主机"
+              accessibilityLabel="搜索主机或 SSH 地址"
+              onFocus={() => searchFocused.set(true)}
+              onBlur={() => searchFocused.set(false)}
+              style={{ color: theme().textPrimary, placeholderColor: theme().textMuted }}
+              class="min-w-0 flex-1 py-2 text-sm"
+              pasteMaxSize={0}
+              onChange={e => search.set(e.value)}
+              onSubmit={quick}
+              submitBehavior="submit"
+            />
+            <Action small label="连接" accent pill disabled={!online() || busy() || !search().trim()} onPress={quick} />
           </View>
-        </If>
-        <If when={!!candidates().length && libraryView() === "list"}>
-          <Each of={candidates()} key={host => host.id}>{host => <HostListRow host={host()} />}</Each>
-        </If>
-        <If when={!candidates().length}>
-          <View class="flex-row items-center gap-2 py-3">
-            <Icon name="host" size={16} color={theme().textMuted} />
-            <Note text={emptyMessage()} />
-          </View>
-        </If>
+          <Action small quiet pill icon="more" label="" hint="高级连接" onPress={() => connectSsh()} disabled={!online() || busy()} />
+        </View>
+
+        <View class="gap-3">
+          <If when={!navigation() || groups().length > 0 || tags().length > 0}>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <If when={!navigation()}>
+                <Each of={hostFilters()} key={item => item.id}>{item =>
+                  <FilterPill
+                    id={"filter-" + item().id}
+                    label={item().label}
+                    count={item().count}
+                    active={libraryFilter() === item().id && !libraryGroup() && !libraryTag()}
+                    onPress={() => filterLibrary(item().id)}
+                  />
+                }</Each>
+              </If>
+              <Each of={groups()}>{name => {
+                const active = () => libraryGroup() === name();
+                return <FilterPill
+                  id={"group-" + name()}
+                  label={name()}
+                  active={active()}
+                  onPress={() => { libraryFilter.set("all"); libraryTag.set(""); libraryGroup.set(active() ? "" : name()); }}
+                />;
+              }}</Each>
+              <Each of={tags()}>{name => {
+                const active = () => libraryTag() === name();
+                return <FilterPill
+                  id={"tag-" + name()}
+                  label={"#" + name()}
+                  active={active()}
+                  onPress={() => { libraryFilter.set("all"); libraryGroup.set(""); libraryTag.set(active() ? "" : name()); }}
+                />;
+              }}</Each>
+            </View>
+          </If>
+          <If when={!!candidates().length && libraryView() === "grid"}>
+            <View class="flex-row flex-wrap gap-3">
+              <Each of={candidates()} key={host => host.id}>{host => <HostGridCard host={host()} />}</Each>
+            </View>
+          </If>
+          <If when={!!candidates().length && libraryView() === "list"}>
+            <View class="gap-2">
+              <Each of={candidates()} key={host => host.id}>{host => <HostListRow host={host()} />}</Each>
+            </View>
+          </If>
+          <If when={!candidates().length}>
+            <View
+              class="flex-row items-center gap-3 px-4 py-5"
+              style={surfaceCardStyle()}
+            >
+              <View
+                class="h-9 w-9 items-center justify-center rounded-full"
+                style={{ backgroundColor: theme().accentSoft }}
+              >
+                <Icon name="host" size={16} color={theme().accentLabel} />
+              </View>
+              <Note text={emptyMessage()} />
+            </View>
+          </If>
+        </View>
       </View>
-    </View>
-  </Scroll>;
+    </Scroll>
+  </View>;
 }
 
 function GlobalViews() {
@@ -1084,6 +1271,7 @@ function SessionDrawers() {
 
 function SplitDivider(p: { stacked: boolean }) {
   const dragging = signal(false);
+  const hovered = signal(false);
   let startRatio = splitRatio();
   const responder = PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -1099,15 +1287,23 @@ function SplitDivider(p: { stacked: boolean }) {
   });
   return <View
     {...responder.panHandlers}
-    class={p.stacked ? "h-1.5 w-full shrink-0 items-center justify-center" : "h-full w-1.5 shrink-0 items-center justify-center"}
-    style={{ cursor: p.stacked ? "row-resize" : "col-resize" }}
+    onMouseEnter={() => hovered.set(true)}
+    onMouseLeave={() => hovered.set(false)}
+    class="shrink-0 items-center justify-center"
+    style={{
+      width: p.stacked ? "100%" : shellGap(),
+      height: p.stacked ? shellGap() : "100%",
+      cursor: p.stacked ? "row-resize" : "col-resize",
+    }}
   >
     <View
-      class="rounded-full"
+      class="rounded-full motion-safe:transition motion-safe:duration-150"
       style={{
-        width: p.stacked ? 48 : (dragging() ? 3 : 1),
-        height: p.stacked ? (dragging() ? 3 : 1) : 48,
-        backgroundColor: dragging() ? theme().accent : theme().border,
+        width: p.stacked ? (dragging() || hovered() ? 60 : 36) : (dragging() || hovered() ? 3 : 2),
+        height: p.stacked ? (dragging() || hovered() ? 3 : 2) : (dragging() || hovered() ? 60 : 36),
+        opacity: dragging() || hovered() ? 1 : 0.4,
+        backgroundColor: dragging() || hovered() ? theme().accent : theme().borderStrong,
+        ...springTransition("snappy"),
       }}
     />
   </View>;
@@ -1129,7 +1325,7 @@ function CommandPalette() {
     { id: "collab", label: collabMode() ? "切回清爽 SSH 模式" : "开启完整协作模式", run: () => saveCollabMode(!collabMode()) },
     { id: "prefs", label: "桌面设置", run: () => showPanel("preferences") },
   ].filter(a => a.visible !== false && match(a.label));
-  const matchedHosts = () => workspace().hosts.filter(h => match(h.name + " " + hostTarget(h) + " " + (h.tags ?? "")));
+  const matchedHosts = () => workspace().hosts.filter(h => match(h.name + " " + hostTarget(h) + " " + (h.tags ?? "") + " " + (h.group ?? "")));
   const matchedSessions = () => workspace().sessions.filter(s => match(s.name + " " + (sessionTitles()[s.session_id] ?? "")));
   return <Panel mode="modal" title="命令面板" close={close}>
     <Input autoFocus value={query()} class={fieldClass} style={fieldStyle()} placeholder="搜索主机、会话或操作…" onChange={e => query.set(e.value)} />
@@ -1176,46 +1372,64 @@ export function WorkspaceShell() {
     "ctrl+0": () => fontSize.set(14),
   }, { when: "always", overFocused: true });
   const ready = () => online() && !busy() && (activeStream()?.ready() ?? true);
-  return <View testID={ready() ? "workspace-ready" : undefined} class="flex-1" style={{ backgroundColor: theme().bgCanvas }}>
+  return <View
+    testID={ready() ? "workspace-ready" : undefined}
+    class="flex-1"
+    style={{ backgroundColor: theme().bgCanvas, backgroundImage: theme().bgCanvasGlow }}
+  >
     <TitleBar />
     <If when={!!error() && !modal()}>
-      <Reveal class="flex-row items-center gap-2 border-b px-3 py-2" enter="fadeInDown" duration={160}>
-        <View class="flex-1 flex-row items-center gap-2 rounded-[6px] border px-3 py-1.5" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
+      <Reveal class="flex-row items-center gap-2 pb-2" enter="fadeInDown" duration={160}>
+        <View
+          class="flex-1 flex-row items-center gap-2 border px-3.5 py-2"
+          style={{
+            marginHorizontal: shellGap(),
+            backgroundColor: theme().dangerSoft,
+            borderColor: theme().dangerBorder,
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
           <Text class="flex-1 text-xs" style={{ color: theme().danger }}>{error()}</Text>
           <If when={canQuery()}><Action small label="查询回执" onPress={() => void queryResult()} /></If>
           <Action small quiet label="知道了" onPress={clearError} />
         </View>
       </Reveal>
     </If>
-    <View class="min-h-0 flex-1 flex-row">
+    <View
+      class="min-h-0 flex-1 flex-row"
+      style={{ paddingHorizontal: shellGap(), paddingBottom: shellGap() }}
+    >
       <If when={navigation()}><Sidebar /></If>
-      <If when={isViewOpen()}><GlobalViews /></If>
-      <If when={!isViewOpen()}>
-        <View class="min-w-0 flex-1 gap-1.5 p-2" style={{ backgroundColor: theme().bgCanvas }}>
+      <View class="min-h-0 min-w-0 flex-1 flex-row" style={{ gap: shellGap() }}>
+        <If when={isViewOpen()}><GlobalViews /></If>
+        <If when={!isViewOpen()}>
           <If when={showingSession()}>
-            <If when={!focused()}><Toolbar /></If>
-            <If when={streams().length === 2 && !paneMaximized()}>
-              <View class={"min-h-0 flex-1 " + (stackPanes() ? "flex-col" : "flex-row")}>
-                <View class="min-h-0 min-w-0" style={{ flexGrow: splitRatio(), flexBasis: 0 }}>
-                  <TerminalPane stream={streams()[0]} />
+            <View class="min-h-0 min-w-0 flex-1" style={{ gap: Math.max(6, shellGap() - 2) }}>
+              <If when={!focused()}><Toolbar /></If>
+              <If when={streams().length === 2 && !paneMaximized()}>
+                <View class={"min-h-0 flex-1 " + (stackPanes() ? "flex-col" : "flex-row")}>
+                  <View class="min-h-0 min-w-0" style={{ flexGrow: splitRatio(), flexBasis: 0 }}>
+                    <TerminalPane stream={streams()[0]} />
+                  </View>
+                  <SplitDivider stacked={stackPanes()} />
+                  <View class="min-h-0 min-w-0" style={{ flexGrow: 1 - splitRatio(), flexBasis: 0 }}>
+                    <TerminalPane stream={streams()[1]} />
+                  </View>
                 </View>
-                <SplitDivider stacked={stackPanes()} />
-                <View class="min-h-0 min-w-0" style={{ flexGrow: 1 - splitRatio(), flexBasis: 0 }}>
-                  <TerminalPane stream={streams()[1]} />
+              </If>
+              <If when={streams().length !== 2 || !!paneMaximized()}>
+                <View class="min-h-0 flex-1 flex-row">
+                  <Each of={paneMaximized() ? streams().filter(s => s.id === paneMaximized()) : streams()}>{s => <TerminalPane stream={s()} />}</Each>
                 </View>
-              </View>
-            </If>
-            <If when={streams().length !== 2 || !!paneMaximized()}>
-              <View class="min-h-0 flex-1 flex-row">
-                <Each of={paneMaximized() ? streams().filter(s => s.id === paneMaximized()) : streams()}>{s => <TerminalPane stream={s()} />}</Each>
-              </View>
-            </If>
+              </If>
+            </View>
           </If>
           <If when={!showingSession()}><HostLibrary /></If>
-        </View>
-        <If when={isDrawerOpen()}><SessionDrawers /></If>
-        <If when={inspecting()}><Inspector /></If>
-      </If>
+          <If when={isDrawerOpen()}><SessionDrawers /></If>
+          <If when={inspecting()}><Inspector /></If>
+        </If>
+      </View>
     </View>
     <If when={modal() === "recordings"}><Recordings /></If>
     <If when={modal() === "tunnels" && !!currentHost()}><Tunnels /></If>

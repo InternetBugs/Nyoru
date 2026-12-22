@@ -5,7 +5,7 @@ import { Nyoru } from "nyoru-native";
 import { encodeHosts, hostFormats, type HostFormat } from "./host-formats";
 import { hostTarget } from "./model";
 import { busy, identity, online, peer, run, showPanel, workspace } from "./session-state";
-import { theme } from "./theme";
+import { radii, theme } from "./theme";
 import { Action, Copy, Field, Note, Panel } from "./ui";
 
 export function canExchangeHosts() {
@@ -97,8 +97,13 @@ export function ExportHosts() {
           <View role="checkbox" testID={"export-host-" + h().id} accessibilityLabel={h().name}
             accessibilityState={{ checked: selected().has(h().id) }}
             disabled={busy()} onPress={() => toggle(h().id)}
-            class="h-8 flex-row items-center gap-2 rounded-[6px] px-2"
-            style={{ backgroundColor: selected().has(h().id) ? theme().accentSoft : theme().bgSurface }}>
+            class="h-9 flex-row items-center gap-2 border px-3 motion-safe:transition-colors motion-safe:duration-150"
+            style={{
+              backgroundColor: selected().has(h().id) ? theme().accentSoft : theme().bgSurface,
+              borderColor: selected().has(h().id) ? theme().accentBorder : theme().borderSubtle,
+              borderRadius: radii.control,
+              borderCurve: "continuous",
+            }}>
             <Text class="w-4 font-semibold" style={{ color: theme().accentLabel }}>{selected().has(h().id) ? "✓" : ""}</Text>
             <Text class="min-w-0 flex-1 text-xs" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{h().name}</Text>
             <Text class="min-w-0 flex-1 text-xs" style={{ color: theme().textSecondary, numberOfLines: 1 }}>{hostTarget(h())}</Text>

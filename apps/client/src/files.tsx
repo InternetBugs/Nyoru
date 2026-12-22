@@ -8,7 +8,7 @@ import { fontFamily, fontSize } from "./settings";
 import { activeFrame, busy, dismiss, run } from "./session-state";
 import { Transfer, joinRemote, maxFileSize } from "./transfer";
 import { Action, Copy, Field, Note, Panel, Title, fieldClass, fieldStyle } from "./ui";
-import { theme } from "./theme";
+import { popupCardStyle, radii, surfaceCardStyle, theme } from "./theme";
 
 type Entry = { name: string; size: number; is_dir: boolean; is_symlink?: boolean; permissions?: number; mtime?: number };
 type Document = { path: string; text: string; version: string };
@@ -126,7 +126,10 @@ export function Files() {
     <If when={!!message()}><Note text={message()} /></If>
     <If when={!!draft()}>
       <Title text={draft()!.path} />
-      <View class="h-64 overflow-hidden rounded-[8px] border" style={{ borderColor: theme().border, backgroundColor: theme().termBg }}>
+      <View
+        class="h-64 overflow-hidden border"
+        style={{ borderColor: theme().termBorder, backgroundColor: theme().termBg, borderRadius: radii.card, borderCurve: "continuous" }}
+      >
         <Editor
           testID="file-editor"
           value={text()}
@@ -162,7 +165,7 @@ export function Files() {
     <If when={task()}>{job => <View class="gap-2">
       <Title text={job().path} />
       <Note text={sizeLabel(job().offset()) + " / " + sizeLabel(job().size)} />
-      <View class="h-1 rounded" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1 rounded" style={{ backgroundColor: theme().mint, width: `${job().offset() * 100 / Math.max(1, job().size)}%` }} /></View>
+      <View class="h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1.5 rounded-full" style={{ backgroundColor: theme().mint, width: `${job().offset() * 100 / Math.max(1, job().size)}%` }} /></View>
       <If when={job().state() === "running"}><Action label="暂停" onPress={() => job().pause()} /></If>
       <If when={job().state() === "paused"}><Action label="查询进度并继续" disabled={busy()} onPress={() => void run(() => transfer(job()))} /></If>
       <If when={job().state() !== "running"}>
@@ -197,9 +200,9 @@ export function Files() {
       </View>
       <If when={!entries().length}><Note text={busy() ? "正在读取目录…" : "目录为空"} /></If>
       <Each of={entries()}>{item => <ContextMenu
-        popupStyle={{ backgroundColor: theme().bgElevated, borderColor: theme().borderStrong, borderWidth: 1, borderRadius: 8, padding: 4, minWidth: 140 }}
-        trigger={<View class="flex-row items-center gap-2 border-b pb-2" style={{ borderColor: theme().borderSubtle }}>
-          <View role="button" class="flex-1 rounded-[6px] px-2 py-1.5 motion-safe:transition-colors motion-safe:duration-150" disabled={busy()} onPress={() => open(item())}>
+        popupStyle={popupCardStyle(148)}
+        trigger={<View class="flex-row items-center gap-2 px-3 py-2" style={surfaceCardStyle({ radius: radii.control })}>
+          <View role="button" class="flex-1 py-0.5 motion-safe:transition-colors motion-safe:duration-150" disabled={busy()} onPress={() => open(item())}>
             <Text class="text-sm" style={{ color: item().is_dir ? theme().accentLabel : item().is_symlink ? theme().mint : theme().textPrimary }}>
               {item().name + (item().is_dir ? "/" : item().is_symlink ? " →" : "")}
             </Text>

@@ -1,8 +1,8 @@
-import { Canvas, Clipboard, Path2D, Scroll, Text, View, cleanup, createMotion, keymap, reduceMotion, signal, windowSize, type JSX } from "nsh";
+import { Canvas, Clipboard, Path2D, Scroll, Text, View, cleanup, createMotion, keymap, reduceMotion, signal, windowSize, type JSX, type ViewStyle } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { busy, dismiss, error, report } from "./session-state";
 import { springEnter, springTransition, springs } from "./motion";
-import { theme } from "./theme";
+import { islandStyle, radii, surfaceCardStyle, theme } from "./theme";
 
 export type IconName =
   | "star" | "home" | "hosts" | "host" | "active" | "handoff" | "snippets" | "inbox" | "access"
@@ -11,7 +11,7 @@ export type IconName =
   | "refresh" | "moon" | "sun" | "monitor" | "folder" | "lock" | "unlock" | "check"
   | "split" | "grid" | "list" | "upload" | "download" | "shield" | "cpu" | "memory" | "sparkle" | "key" | "plug";
 
-// Lucide-inspired 24x24 single-weight stroke icons.
+// Lucide-inspired 24x24 single-weight rounded stroke icons.
 const iconPathData: Record<IconName, string> = {
   check: "M4 12l5 5L20 6",
   star: "M12 3l2.8 5.8 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9z",
@@ -69,7 +69,7 @@ function iconPath(name: IconName) {
 
 export function Icon(p: { name: IconName; size?: number; color?: string; stroke?: number }) {
   const size = p.size ?? 16;
-  const stroke = p.stroke ?? (p.name === "more" ? 2.2 : 1.65);
+  const stroke = p.stroke ?? (p.name === "more" ? 2.25 : 1.75);
   return <Canvas style={{ width: size, height: size, pointerEvents: "none" }} draw={(cx, canvas) => {
     const scale = Math.min(canvas.width, canvas.height) / 24;
     cx.save();
@@ -94,7 +94,7 @@ export function StatusDot(p: { color: string; size?: number; pulse?: "slow" | "a
           height: size,
           borderRadius: size / 2,
           backgroundColor: p.color,
-          opacity: p.pulse === "alert" ? 0.65 : 0.45,
+          opacity: p.pulse === "alert" ? 0.65 : 0.48,
           animationName: "ping",
           animationDuration: p.pulse === "alert" ? "1.6s" : "2.4s",
           animationTimingFunction: "ease-out",
@@ -104,25 +104,43 @@ export function StatusDot(p: { color: string; size?: number; pulse?: "slow" | "a
         class="absolute inset-0"
       />
     </If>
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.color }} class="shrink-0" />
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: p.color,
+        boxShadow: p.pulse ? [{ x: 0, y: 0, blur: 8, spread: 1, color: p.color + "66" }] : undefined,
+      }}
+      class="shrink-0"
+    />
   </View>;
 }
 
 export function Action(p: {
   label: string; icon?: IconName; onPress: () => void; disabled?: boolean; id?: string;
   accent?: boolean | { normal: string; hover: string };
-  danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string; pressEffect?: boolean;
+  danger?: boolean; quiet?: boolean; small?: boolean; selected?: boolean; hint?: string; pressEffect?: boolean; pill?: boolean;
 }) {
   const hovered = signal(false);
+  const iconOnly = () => !!p.icon && !p.label;
+  const customAccent = () => typeof p.accent === "object" ? p.accent : null;
+  const isBrandAccent = () => p.accent === true && !p.disabled;
   const bg = () => {
     const t = theme();
     if (p.disabled && p.accent) return t.bgSurfaceActive;
     if (p.danger) return hovered() && !p.disabled ? t.dangerHover : t.dangerSoft;
-    if (typeof p.accent === "object") return hovered() ? p.accent.hover : p.accent.normal;
+    const custom = customAccent();
+    if (custom) return hovered() && !p.disabled ? custom.hover : custom.normal;
     if (p.accent) return hovered() && !p.disabled ? t.accentHover : t.accent;
     if (p.selected) return t.accentSoft;
     if (p.quiet) return hovered() && !p.disabled ? t.bgSurfaceHover : "transparent";
     return hovered() && !p.disabled ? t.bgSurfaceHover : t.bgSurface;
+  };
+  const bgImage = () => {
+    if (!isBrandAccent()) return undefined;
+    const t = theme();
+    return hovered() ? t.accentGradientHover : t.accentGradient;
   };
   const borderColor = () => {
     const t = theme();
@@ -142,7 +160,19 @@ export function Action(p: {
     if (p.quiet) return hovered() && !p.disabled ? t.textPrimary : t.textSecondary;
     return t.textPrimary;
   };
-  const iconOnly = () => !!p.icon && !p.label;
+  const radius = () => {
+    if (p.pill) return radii.pill;
+    if (iconOnly()) return p.small ? radii.mini : radii.control;
+    if (p.accent || p.small) return radii.pill;
+    return radii.control;
+  };
+  const shadow = () => {
+    const t = theme();
+    if (p.disabled || p.quiet) return undefined;
+    if (p.accent) return t.shadowAccent;
+    if (p.selected || p.danger) return undefined;
+    return [{ x: 0, y: 1, blur: 0, spread: 0, color: t.rimHighlight, inset: true }];
+  };
   return <View
     testID={p.id}
     role="button"
@@ -153,16 +183,19 @@ export function Action(p: {
     onPress={() => { if (!p.disabled) p.onPress(); }}
     style={{
       backgroundColor: bg(),
+      backgroundImage: bgImage(),
       borderColor: borderColor(),
       borderWidth: p.quiet || (p.accent && !p.disabled) ? 0 : 1,
-      borderRadius: p.small ? 6 : 8,
+      borderRadius: radius(),
+      borderCurve: "continuous",
+      boxShadow: shadow(),
       ...(p.disabled || p.pressEffect === false ? {} : springTransition("snappy")),
     }}
     class={
       "shrink-0 flex-row items-center justify-center " +
       (p.icon && p.label ? "gap-1.5 " : "") +
-      (p.small ? (iconOnly() ? "h-7 w-7 " : "h-7 px-2.5 ") : (iconOnly() ? "h-9 w-9 " : "h-9 px-3.5 ")) +
-      (p.disabled ? (p.accent ? "opacity-80 " : "opacity-45 ") : p.pressEffect === false ? "motion-safe:transition-colors motion-safe:duration-150 " : "motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.94] ")
+      (p.small ? (iconOnly() ? "h-7 w-7 " : "h-7 px-3 ") : (iconOnly() ? "h-9 w-9 " : "h-9 px-4 ")) +
+      (p.disabled ? (p.accent ? "opacity-80 " : "opacity-45 ") : p.pressEffect === false ? "motion-safe:transition-colors motion-safe:duration-150 " : "motion-safe:transition motion-safe:duration-150 motion-safe:active:scale-[0.95] ")
     }>
     <If when={!!p.icon}><Icon name={p.icon!} size={p.small ? 14 : 16} color={fg()} /></If>
     <If when={!!p.label}>
@@ -173,10 +206,18 @@ export function Action(p: {
   </View>;
 }
 
-export const fieldClass = "rounded-[8px] border px-3 py-2 text-sm motion-safe:transition-colors motion-safe:duration-150";
-export function fieldStyle() {
+export const fieldClass = "rounded-[12px] border px-3.5 py-2 text-sm motion-safe:transition motion-safe:duration-150";
+export function fieldStyle(focused = false): ViewStyle & { color: string; placeholderColor: string } {
   const t = theme();
-  return { backgroundColor: t.bgInput, borderColor: t.border, color: t.textPrimary, placeholderColor: t.textMuted };
+  return {
+    backgroundColor: t.bgInput,
+    borderColor: focused ? t.accent : t.border,
+    borderRadius: radii.control,
+    borderCurve: "continuous",
+    boxShadow: focused ? [{ x: 0, y: 0, blur: 0, spread: 2, color: t.accentSoft }] : undefined,
+    color: t.textPrimary,
+    placeholderColor: t.textMuted,
+  };
 }
 
 export function Field(p: {
@@ -208,11 +249,17 @@ export function Field(p: {
       onFocus={() => focused.set(true)}
       onBlur={() => focused.set(false)}
       style={p.compact ? {
-        ...fieldStyle(), height: p.multiline ? 90 : 36, backgroundColor: theme().bgSurface,
+        ...fieldStyle(focused()), height: p.multiline ? 90 : 36, backgroundColor: theme().bgSurface,
         borderColor: focused() ? theme().accent : theme().border,
-      } : fieldStyle()}
+      } : fieldStyle(focused())}
       class={fieldClass + (p.multiline && !p.compact ? " h-28" : "")}
     />
+  </View>;
+}
+
+export function SurfaceCard(p: { children?: JSX.Element; class?: string; style?: ViewStyle; active?: boolean }) {
+  return <View class={"p-4 " + (p.class ?? "")} style={{ ...surfaceCardStyle({ active: p.active }), ...p.style }}>
+    {p.children}
   </View>;
 }
 
@@ -227,8 +274,8 @@ export function Title(p: { text: string }) {
 export type RevealEnter = "fadeIn" | "fadeInUp" | "fadeInDown" | "fadeInLeft" | "fadeInRight" | "zoomIn";
 const revealKeyframes: Record<RevealEnter, Record<string, number[]>> = {
   fadeIn: { opacity: [0, 1], scale: [0.985, 1] },
-  fadeInUp: { opacity: [0, 1], translateY: [10, 0], scale: [0.988, 1] },
-  fadeInDown: { opacity: [0, 1], translateY: [-10, 0], scale: [0.988, 1] },
+  fadeInUp: { opacity: [0, 1], translateY: [8, 0], scale: [0.988, 1] },
+  fadeInDown: { opacity: [0, 1], translateY: [-8, 0], scale: [0.988, 1] },
   fadeInLeft: { opacity: [0, 1], translateX: [-12, 0] },
   fadeInRight: { opacity: [0, 1], translateX: [12, 0] },
   zoomIn: { opacity: [0, 1], scale: [0.94, 1] },
@@ -256,21 +303,28 @@ export function Panel(p: { title: string; children?: JSX.Element; footer?: JSX.E
   const mode = p.mode ?? panelModeResolver();
 
   if (mode === "view") {
-    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [10, 0], scale: [0.99, 1] }, "gentle") });
-    return <View class="min-w-0 flex-1 overflow-hidden" style={{ backgroundColor: theme().bgCanvas, ...enter.style }}>
-      <View class="h-12 shrink-0 flex-row items-center gap-3 border-b px-5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
-        <Action label="返回" icon="chevronLeft" quiet small disabled={busy()} onPress={close} />
-        <View class="h-4 w-px" style={{ backgroundColor: theme().border }} />
+    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [8, 0], scale: [0.99, 1] }, "gentle") });
+    return <View class="min-w-0 flex-1 overflow-hidden" style={{ ...islandStyle(), ...enter.style }}>
+      <View class="h-[52px] shrink-0 flex-row items-center gap-3 px-5">
+        <Action label="返回" icon="chevronLeft" quiet small pill disabled={busy()} onPress={close} />
         <Text class="flex-1 text-base font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.title}</Text>
-        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
+        <Action label="" icon="close" hint="关闭" quiet small pill disabled={busy()} onPress={close} />
       </View>
       <If when={!!error()}>
-        <View class="mx-5 mt-3 rounded-[8px] border px-3.5 py-2" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
+        <View
+          class="mx-5 mb-2 border px-3.5 py-2"
+          style={{
+            backgroundColor: theme().dangerSoft,
+            borderColor: theme().dangerBorder,
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
           <Text class="text-xs" style={{ color: theme().danger }}>{error()}</Text>
         </View>
       </If>
       <Scroll class="min-h-0 flex-1">
-        <View class="gap-3.5 p-5" style={{ maxWidth: p.wide ? 1040 : 760, width: "100%" }}>
+        <View class="gap-4 px-5 pb-6 pt-1" style={{ maxWidth: p.wide ? 1040 : 760, width: "100%" }}>
           {p.children}
         </View>
       </Scroll>
@@ -278,29 +332,44 @@ export function Panel(p: { title: string; children?: JSX.Element; footer?: JSX.E
   }
 
   if (mode === "drawer") {
-    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [22, 0] }, "gentle") });
-    const drawerWidth = () => Math.min(windowSize().width, p.footer ? 440 : p.wide ? 520 : 360,
+    const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateX: [20, 0], scale: [0.99, 1] }, "gentle") });
+    const drawerWidth = () => Math.min(windowSize().width - 20, p.footer ? 440 : p.wide ? 520 : 360,
       Math.max(p.footer ? 350 : 280, Math.floor(windowSize().width * 0.42)));
-    return <View class="shrink-0 overflow-hidden border-l" style={{ width: drawerWidth(), borderColor: theme().border, backgroundColor: theme().bgSidebar, ...enter.style }}>
-      <View class="h-11 shrink-0 flex-row items-center gap-2 border-b px-3.5" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
+    return <View
+      class="shrink-0 overflow-hidden"
+      style={{
+        width: drawerWidth(),
+        ...islandStyle({ backgroundColor: theme().bgSidebar }),
+        ...enter.style,
+      }}
+    >
+      <View class="h-12 shrink-0 flex-row items-center gap-2 px-4">
         <Text class="flex-1 text-sm font-semibold" style={{ color: theme().textPrimary, numberOfLines: 1 }}>{p.title}</Text>
-        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
+        <Action label="" icon="close" hint="关闭" quiet small pill disabled={busy()} onPress={close} />
       </View>
       <If when={!!error()}>
-        <View class="mx-3 mt-2.5 rounded-[6px] border px-2.5 py-1.5" style={{ backgroundColor: theme().dangerSoft, borderColor: theme().dangerBorder }}>
+        <View
+          class="mx-3.5 mb-2 border px-3 py-2"
+          style={{
+            backgroundColor: theme().dangerSoft,
+            borderColor: theme().dangerBorder,
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
           <Text class="text-xs" style={{ color: theme().danger }}>{error()}</Text>
         </View>
       </If>
       <Scroll class="min-h-0 flex-1">
-        <View class="gap-3 p-3.5">{p.children}</View>
+        <View class="gap-3.5 px-4 pb-4 pt-1">{p.children}</View>
       </Scroll>
       <If when={!!p.footer}>
-        <View class="shrink-0 border-t p-3" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>{p.footer}</View>
+        <View class="shrink-0 px-4 pb-4 pt-2" style={{ backgroundColor: theme().bgSidebar }}>{p.footer}</View>
       </If>
     </View>;
   }
 
-  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [14, 0], scale: [0.94, 1] }, "snappy") });
+  const enter = createMotion({ enter: springEnter({ opacity: [0, 1], translateY: [14, 0], scale: [0.95, 1] }, "snappy") });
   return <Dialog
     animation="fade"
     accessibilityLabel={p.title}
@@ -316,18 +385,32 @@ export function Panel(p: { title: string; children?: JSX.Element; footer?: JSX.E
       style={{
         width: Math.min(windowSize().width - 36, p.wide ? 860 : 540),
         maxHeight: windowSize().height - 40,
-        borderRadius: 10,
-        borderColor: theme().borderStrong,
+        borderRadius: radii.modal,
+        borderCurve: "continuous",
+        borderColor: theme().border,
         backgroundColor: theme().bgElevated,
+        boxShadow: theme().shadowModal,
         ...enter.style,
       }}
     >
-      <View class="h-12 shrink-0 flex-row items-center border-b px-5" style={{ borderColor: theme().border }}>
+      <View class="h-[54px] shrink-0 flex-row items-center px-6">
         <Text class="flex-1 text-base font-semibold" style={{ color: theme().textPrimary }}>{p.title}</Text>
-        <Action label="" icon="close" hint="关闭" quiet small disabled={busy()} onPress={close} />
+        <Action label="" icon="close" hint="关闭" quiet small pill disabled={busy()} onPress={close} />
       </View>
-      <If when={!!error()}><Text class="px-5 pt-3 text-sm" style={{ color: theme().danger }}>{error()}</Text></If>
-      <Scroll class="min-h-0 shrink"><View class="gap-3 p-5">{p.children}</View></Scroll>
+      <If when={!!error()}>
+        <View
+          class="mx-6 mb-2 border px-3.5 py-2"
+          style={{
+            backgroundColor: theme().dangerSoft,
+            borderColor: theme().dangerBorder,
+            borderRadius: radii.control,
+            borderCurve: "continuous",
+          }}
+        >
+          <Text class="text-xs" style={{ color: theme().danger }}>{error()}</Text>
+        </View>
+      </If>
+      <Scroll class="min-h-0 shrink"><View class="gap-3.5 px-6 pb-6 pt-1">{p.children}</View></Scroll>
     </View>
   </Dialog>;
 }

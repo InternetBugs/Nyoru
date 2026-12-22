@@ -4,7 +4,7 @@ import { localCall, peerRpc } from "./client";
 import { busy, incomingInvitation, panelHost, preferredExecutors, report, run, showPanel, switchDevice, useExecutor, workspace } from "./session-state";
 import { Action, Copy, Field, Icon, Note, Panel, StatusDot, Title } from "./ui";
 import { syncAppearance, syncLayout, syncOptions } from "./settings";
-import { theme } from "./theme";
+import { radii, surfaceCardStyle, theme } from "./theme";
 
 export type Device = {
   id: string; name: string; system: string; local: boolean; online: boolean; admin: boolean;
@@ -60,7 +60,10 @@ export function Executor() {
 
 function DeviceName(p: { device: Device }) {
   return <View class="min-w-0 flex-1 flex-row items-center gap-3">
-    <View class="h-10 w-10 items-center justify-center rounded-[8px]" style={{ backgroundColor: theme().accentSoft }}>
+    <View
+      class="h-10 w-10 items-center justify-center"
+      style={{ backgroundColor: theme().accentSoft, borderRadius: radii.control, borderCurve: "continuous" }}
+    >
       <Icon name={p.device.system.includes("linux") ? "host" : "monitor"} size={22} color={theme().accentLabel} />
     </View>
     <View class="min-w-0 flex-1 gap-1">
@@ -75,7 +78,7 @@ function DeviceName(p: { device: Device }) {
 function Verify(p: { request: Pending; perform: (op: string, args?: Record<string, unknown>) => void }) {
   const admin = signal(false);
   const here = signal(true);
-  return <View class="gap-4 rounded-[10px] border p-5" style={{ backgroundColor: theme().bgShell, borderColor: theme().accentBorder }}>
+  return <View class="gap-4 p-5" style={surfaceCardStyle({ active: true })}>
     <DeviceName device={p.request.device} />
     <View class="items-center gap-2 py-3">
       <Title text="请核对两台设备上的安全码" />
@@ -155,7 +158,7 @@ function AddressPicker(p: {
     });
   }
 
-  return <View class="gap-3 rounded-[10px] border p-4" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
+  return <View class="gap-3 p-4" style={surfaceCardStyle()}>
     <If when={!p.invite}><Field label="设备名称" value={name()} set={name.set} max={32} /></If>
     <View class="flex-row items-center gap-2">
       <Title text={p.invite ? "选择邀请中包含的地址" : "连接地址"} />
@@ -304,7 +307,7 @@ export function Pairing() {
       </If>
       <If when={s().pending}>{p => <Verify request={p()} perform={perform} />}</If>
       <If when={s().invite && !s().pending ? s().invite : null}>{inv =>
-        <View class="gap-3 rounded-[10px] border p-4" style={{ borderColor: theme().accentBorder, backgroundColor: theme().bgShell }}>
+        <View class="gap-3 p-4" style={surfaceCardStyle({ active: true })}>
           <Title text={"等待另一台设备打开邀请　" + Math.max(0, inv().expires - now()) + " 秒后失效"} />
           <Note text={inv().device.addresses.join("   ") || "通过圈内设备协助连接"} />
           <View class="flex-row gap-2">
@@ -314,7 +317,7 @@ export function Pairing() {
         </View>}
       </If>
       <If when={mode() === "join" && !s().pending}>
-        <View class="gap-3 rounded-[10px] border p-4" style={{ backgroundColor: theme().bgShell, borderColor: theme().border }}>
+        <View class="gap-3 p-4" style={surfaceCardStyle()}>
           <Title text="在另一台设备上生成邀请，然后在这里打开。" />
           <Field label="邀请链接" id="invitation" value={link()} set={updateLink} max={32768} submit={() => readInvite(false)} />
           <View class="flex-row flex-wrap items-center gap-2">
@@ -347,7 +350,7 @@ export function Pairing() {
       </View>
       <If when={mode() === "bin"}>
         <Note text={archived().length ? "删除的资料保留 30 天。选定冲突版本后，其他设备会同步你的选择。" : "暂无已删除的资料或冲突"} />
-        <Each of={archived()} key={entry => entry.item + entry.digest}>{entry => <View class="gap-2 border-b pb-3" style={{ borderColor: theme().borderSubtle }}>
+        <Each of={archived()} key={entry => entry.item + entry.digest}>{entry => <View class="gap-2 p-4" style={surfaceCardStyle()}>
           <View class="flex-row flex-wrap items-center gap-3">
             <Title text={entry().name} />
             <Note text={(entry().reason === "deleted" ? "已删除" : entry().reason === "fingerprint" ? "指纹不同，请在主机详情核对" : "版本冲突") + " · " + time(entry().created)} />
@@ -362,7 +365,7 @@ export function Pairing() {
       </If>
       <If when={mode() === "graph"}>
         <Each of={s().devices.filter(d => !d.local)} key={d => d.id}>{d =>
-          <View class="flex-row flex-wrap items-center gap-3 rounded-[8px] px-4 py-3" style={{ backgroundColor: theme().bgShell }}>
+          <View class="flex-row flex-wrap items-center gap-3 px-4 py-3.5" style={surfaceCardStyle()}>
             <Title text={local()!.name} />
             <RouteLine online={d().online} />
             <If when={d().via}>{via => <><Title text={findName(via())} /><RouteLine online={d().online} /></>}</If>
@@ -372,8 +375,8 @@ export function Pairing() {
         </Each>
       </If>
       <If when={mode() !== "graph" && mode() !== "bin"}>
-        <View class="overflow-hidden rounded-[10px] border" style={{ borderColor: theme().border, backgroundColor: theme().bgShell }}>
-          <Each of={s().devices} key={d => d.id}>{d => <View class="gap-3 border-b p-4" style={{ borderColor: theme().borderSubtle }}>
+        <View class="gap-2.5">
+          <Each of={s().devices} key={d => d.id}>{d => <View class="gap-3 p-4" style={surfaceCardStyle()}>
             <View class="flex-row flex-wrap items-center gap-3">
               <DeviceName device={d()} />
               <StatusDot color={d().online ? theme().mint : theme().textMuted} />

@@ -6,7 +6,7 @@ import type { SessionSummary } from "./model";
 import { activeSession, busy, refresh, run, updateSession } from "./session-state";
 import { fontFamily, fontSize } from "./settings";
 import { Action, Note, Panel, Title } from "./ui";
-import { terminalPalette, theme } from "./theme";
+import { radii, surfaceCardStyle, terminalPalette, theme } from "./theme";
 
 type Meta = { session_id: string; host_label: string; started: number; ended_reason: string; frames: number; truncated: boolean };
 type Frame = { seq: number; t_ms: number; data_b64: string };
@@ -73,11 +73,22 @@ function Replay(p: { meta: Meta; back: () => void }) {
   cleanup(() => { generation++; clearInterval(timer); });
   return <View class="gap-3">
     <Title text={p.meta.host_label + " · 只读回放"} />
-    <View selectable class="rounded-[10px] border p-2.5" style={{ backgroundColor: theme().termBg, borderColor: theme().border, height: Math.max(180, Math.min(windowSize().height - 300, 490)) }}>
+    <View
+      selectable
+      class="border p-3"
+      style={{
+        backgroundColor: theme().termBg,
+        borderColor: theme().termBorder,
+        borderRadius: radii.card,
+        borderCurve: "continuous",
+        boxShadow: theme().shadowCard,
+        height: Math.max(180, Math.min(windowSize().height - 300, 490)),
+      }}
+    >
       <Terminal testID="replay-terminal" ref={node => terminal = node} class="flex-1" readOnly palette={terminalPalette()}
         fontFamily={fontFamily()} fontSize={fontSize()} lineHeight={fontSize() + 5} scrollback={10000} />
     </View>
-    <View class="h-1 overflow-hidden rounded" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1" style={{ backgroundColor: theme().accent, width: `${count() / frames * 100}%` }} /></View>
+    <View class="h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: theme().bgSurfaceActive }}><View class="h-1.5 rounded-full" style={{ backgroundColor: theme().accent, width: `${count() / frames * 100}%` }} /></View>
     <View class="flex-row flex-wrap items-center gap-2">
       <Action small label="返回录像" onPress={p.back} />
       <Action small label="从头播放" onPress={restart} />
@@ -127,7 +138,7 @@ export function Recordings() {
         <Action label="刷新录像" disabled={busy()} onPress={() => void run(load)} />
       </View>
       <If when={ready() && !list().length}><Note text="还没有录像。" /></If>
-      <Each of={list()} key={m => m.session_id}>{m => <View class="gap-2 border-t pt-3" style={{ borderColor: theme().border }}>
+      <Each of={list()} key={m => m.session_id}>{m => <View class="gap-2 p-4" style={surfaceCardStyle()}>
         <Title text={m().host_label + " · " + new Date(m().started * 1000).toLocaleString()} />
         <Note text={m().session_id + " · " + m().frames + " 帧" + (m().ended_reason === "live" ? " · 正在录制" : "") + (m().truncated ? " · 录像不完整" : "")} />
         <View class="flex-row gap-2">
