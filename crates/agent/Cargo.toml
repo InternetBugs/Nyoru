@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+local-credentials = ["dep:keyring", "dep:sha2"]
+
 [dependencies]
 anyhow.workspace = true
+keyring = { version = "4.2", optional = true }
 serde_json.workspace = true
+sha2 = { version = "0.10", optional = true }

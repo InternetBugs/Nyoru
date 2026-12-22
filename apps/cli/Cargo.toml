@@ -7,7 +7,7 @@ publish = false
 description = "Local Nyoru command-line client and MCP stdio server"
 
 [dependencies]
-nyoru-agent = { path = "../../crates/agent" }
+nyoru-agent = { path = "../../crates/agent", features = ["local-credentials"] }
 anyhow = "1"
 clap = { version = "4", features = ["env"] }
 nyoru-protocol = { path = "../../crates/protocol" }

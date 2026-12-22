@@ -77,7 +77,9 @@ fn cli() -> Command {
                 .required(true),
         );
     let mcp = Command::new("mcp")
-        .about("Serve MCP over stdio with an explicit NYORU_TOKEN for an Agent instance")
+        .about("Serve MCP over stdio with NYORU_TOKEN or a desktop-managed instance")
+        .arg(Arg::new("instance").long("instance").value_name("ID")
+            .help("Use only the system credential saved by the Nyoru desktop wizard"))
         .after_help("One JSON-RPC message per line. No owner fallback. No generic RPC or human takeover tool.");
     // Q34 可选辅助程序：在目标机本地采样，不经过守护进程。
     let helper = Command::new("helper")
@@ -204,16 +206,32 @@ async fn run(args: &ArgMatches) -> Result<ExitCode> {
         .cloned()
         .unwrap_or_else(nyoru_protocol::default_home);
     let is_mcp = name == "mcp";
-    let token = credential(env::var("NYORU_TOKEN"), is_mcp, || {
-        nyoru_protocol::owner_token(&home)
-    })?;
-    let call = async |body| {
+    let instance = args
+        .subcommand_matches("mcp")
+        .and_then(|m| m.get_one::<String>("instance"));
+    let token = match instance {
+        Some(id) => nyoru_agent::credentials::load(&home, id)?,
+        None => credential(env::var("NYORU_TOKEN"), is_mcp, || {
+            nyoru_protocol::owner_token(&home)
+        })?,
+    };
+    let call = async |body: Value| {
+        let checking_identity = body["op"] == "whoami";
         let reply = nyoru_protocol::call(&home, &token, body).await?;
         // Even a malformed daemon response must not echo the IPC credential.
         ensure!(
             reply["ok"].is_boolean() && !contains_credential(&reply, &token),
             "Invalid daemon response"
         );
+        if let Some(id) = instance
+            && checking_identity
+            && reply["ok"] == true
+        {
+            ensure!(
+                reply["data"]["instance_id"] == *id,
+                "Unexpected Agent identity"
+            );
+        }
         Ok(reply)
     };
     if name == "pair" {

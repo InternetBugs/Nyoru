@@ -25,7 +25,7 @@ rustup run stable cargo test -p nyoru
 
 - 目录按 `--data-dir`、`NYORU_HOME`、协议库默认目录的顺序选择。命令行选项放在子命令前。
 - 普通 CLI 在未设置 `NYORU_TOKEN` 时读取该目录的 owner 凭据。已设置的令牌即使为空或无效也不会触发回退。
-- MCP 必须通过进程环境传入单独授权的 Agent 实例令牌。每次调用工具时先通过 `whoami` 核实身份，拒绝 owner 和无法确认的实例。避免在命令参数、配置文件、交接说明或历史中放入令牌。共享同一系统账号的进程仍可能访问本机文件，敏感场景需要独立系统身份。
+- 手动配置的 `nyoru mcp` 使用进程环境中的 `NYORU_TOKEN`。桌面向导配置的 `nyoru mcp --instance <实例 ID>` 只从系统凭据库读取该数据目录和实例对应的令牌。每次调用工具时先通过 `whoami` 核实身份，拒绝 owner 和无法确认的实例。避免在命令参数、配置文件、交接说明或历史中放入令牌。共享同一系统账号的进程仍可能访问本机文件，敏感场景需要独立系统身份。
 
 ```powershell
 nyoru --data-dir C:\NyoruLab whoami

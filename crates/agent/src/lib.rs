@@ -1,4 +1,6 @@
 //! Shared Agent tool contracts for the local CLI and the headless gateway.
+#[cfg(feature = "local-credentials")]
+pub mod credentials;
 pub mod mcp;
 pub mod operations;
 
