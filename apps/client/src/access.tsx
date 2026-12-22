@@ -4,23 +4,21 @@ import { dueSoon, incoming, notifications, pollInbox, toggleAlerts, type Approva
 import { activeStream, busy, control, dismiss, identity, openTerminal, refresh, run, selectSession, showPanel, workspace } from "./session-state";
 import { Action, Copy, Field, Note, Panel, Title } from "./ui";
 import { surfaceCardStyle, theme } from "./theme";
+import { AgentSetup, TestConnection, canSetup, managed, removeSetup } from "./agent-setup";
+import { GrantFields, grantFields, hostName, modes, type Agent, type Issued } from "./grant-fields";
 
-const modes = { observe: "旁观", approve: "逐项审批", operate: "自主操作", browser: "浏览器本人" };
-type Agent = { id: string; label: string; mode: keyof typeof modes; host_ids: string[]; expires: number; revoked: boolean };
-type Issued = { id: string; token: string; expires: number };
 type Site = { url: string | null };
 const active = (a: Agent) => !a.revoked && a.expires > Date.now() / 1000;
 const time = (t: number) => new Date(t * 1000).toLocaleString();
-const hostName = (id: string) => workspace().hosts.find(h => h.id === id)?.name ?? id;
 
 export function Access() {
   const agents = signal<Agent[]>([]);
   const rules = signal<(Agent & {name: string})[]>([]);
-  const mode = signal<keyof typeof modes>("observe");
+  const fields = grantFields();
+  const { mode, ttl, hosts } = fields;
   const id = signal("");
   const label = signal("");
-  const ttl = signal(3600);
-  const hosts = signal<string[]>([]);
+  const cleaned = signal<string[]>([]);
   const confirm = signal("");
   const site = signal<Site | null>(null);
   const tab = signal("已授权");
@@ -30,6 +28,10 @@ export function Access() {
     if (identity()?.local && !identity()?.demo) rules.set((await call<{agents: (Agent & {name: string})[]}>("circle_rules")).agents ?? []);
   };
   void run(load);
+  const cleanup = async (id: string) => {
+    await removeSetup(id);
+    cleaned.set([...cleaned(), id]);
+  };
   function select(name: string) {
     confirm.set(""); tab.set(name);
     if (name === "Web 入口") void run(async () => site.set(await call<Site>("web_status")));
@@ -49,9 +51,17 @@ export function Access() {
       <Action label="完成" accent onPress={() => { issued.set(null); select("已授权"); void run(load); }} />
     </View>}</If>
     <If when={!issued()}>
-      <View class="flex-row gap-2"><Each of={["已授权", "授权 Agent", "Web 入口"]}>{t =>
+      <View class="flex-row flex-wrap gap-2">
+        <If when={canSetup()}>
+          <Action small icon="plug" label="Agent 接入向导" accent={tab() !== "Agent 接入向导"} selected={tab() === "Agent 接入向导"}
+            disabled={busy()} onPress={() => select("Agent 接入向导")} />
+        </If>
+        <Each of={["已授权", "授权 Agent", "Web 入口"]}>{t =>
         <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => select(t())} />}
       </Each></View>
+      <If when={canSetup() && tab() === "Agent 接入向导"}>
+        <AgentSetup finish={() => select("已授权")} reload={load} />
+      </If>
       <If when={tab() === "已授权"}>
         <View class="flex-row flex-wrap gap-2">
           <Action small label="加密备份与恢复" disabled={busy()} onPress={() => showPanel("backups")} />
@@ -68,13 +78,28 @@ export function Access() {
           }} /></If>
         </View>}</Each>
         <If when={!agents().length && !rules().length}><Note text="还没有签发过授权。" /></If>
-        <Each of={agents()}>{a => <View class="gap-2 p-4" style={surfaceCardStyle()}>
+        <Each of={agents()} key={a => a.id}>{a => <View class="gap-2 p-4" style={surfaceCardStyle()}>
           <Title text={a().label + " · " + modes[a().mode]} />
           <Note text={a().id + " · " + (a().revoked ? "已撤销" : active(a()) ? time(a().expires) + " 到期" : "已到期")} />
           <Note text={a().host_ids.map(hostName).join("、")} />
+          <If when={canSetup() && managed(a().id)}>
+            <If when={active(a())}><TestConnection id={a().id} /></If>
+            <If when={confirm() === a().id}><Note warning text={a().id.startsWith("nyoru-mcp-")
+              ? "撤销后将清理本机凭据。请在客户端移除手动添加的配置。"
+              : "撤销后将清理本机凭据和向导添加的 MCP 配置。"} /></If>
+            <If when={!active(a()) && !cleaned().includes(a().id)}>
+              <Action small label="清理本机接入配置" disabled={busy()} onPress={() => void run(() => cleanup(a().id))} />
+            </If>
+          </If>
           <If when={active(a())}><Action small danger label={confirm() === a().id ? "确认撤销授权" : "撤销"} disabled={busy()} onPress={() => {
             if (confirm() !== a().id) { confirm.set(a().id); return; }
-            void run(async () => { await call("revoke", { id: a().id }); confirm.set(""); await load(); await refresh(); });
+            const id = a().id;
+            void run(async () => {
+              await call("revoke", { id });
+              confirm.set("");
+              try { if (canSetup() && managed(id)) await cleanup(id); }
+              finally { await load(); await refresh(); }
+            });
           }} /></If>
         </View>}</Each>
         <Action label={notifications() ? "关闭桌面通知" : "开启桌面通知"} onPress={() => void run(toggleAlerts)} disabled={busy()} />
@@ -83,17 +108,7 @@ export function Access() {
       <If when={tab() === "授权 Agent"}>
         <Field label="实例 ID" value={id()} set={id.set} />
         <Field label="显示名称，可选" value={label()} set={label.set} />
-        <View class="flex-row gap-2"><Each of={["observe", "approve", "operate"] as const}>{m =>
-          <Action small label={modes[m()]} selected={mode() === m()} onPress={() => mode.set(m())} />}
-        </Each></View>
-        <Note warning={mode() === "operate"} text={mode() === "operate" ? "允许直接操作所选主机，执行命令无需逐项确认。" : mode() === "approve" ? "需要审批的操作会出现在收件箱。" : "仅允许读取已授权的内容。"} />
-        <Title text="选择主机" />
-        <If when={!workspace().hosts.length}><Note text="请先添加主机。" /></If>
-        <Each of={workspace().hosts} key={h => h.id}>{h => <Action label={h().name + " · " + h().id} selected={hosts().includes(h().id)}
-          onPress={() => hosts.set(hosts().includes(h().id) ? hosts().filter(v => v !== h().id) : [...hosts(), h().id])} />}</Each>
-        <View class="flex-row gap-2"><Each of={[3600, 86400, 604800, 2592000]}>{t =>
-          <Action small label={t() === 3600 ? "1 小时" : t() / 86400 + " 天"} selected={ttl() === t()} onPress={() => ttl.set(t())} />}
-        </Each></View>
+        <GrantFields fields={fields} />
         <Action label="签发令牌" accent disabled={busy() || !hosts().length || !id().trim()} onPress={grant} />
       </If>
       <If when={tab() === "Web 入口" && !!site()}>

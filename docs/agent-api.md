@@ -12,6 +12,12 @@ HTTP 网关需主动开启，部署方式见 [Daemon 说明](../apps/daemon/READ
 
 使用 [Docker 部署和配对说明](../deploy/docker/README.md) 开启 `nyorud --agent-only --web 127.0.0.1:39462 --trusted-origin https://ssh.example.org`。同机反代保留 Host 和 Origin。入口公开单文件 `/openapi.json`，提供 `/mcp` 无状态 JSON 请求响应和 27 个 SSH 相关工具（含主机记忆、分支、单文件读写、标签/分组和 `tail`/`search`/`wait` 输出读取）。每个请求都以独立的 Bearer 实例身份核验。管理操作、浏览器身份和分块文件传输工具均被排除。通用 `POST /v1/rpc` 在此模式也使用相同的工具清单和参数校验。
 
+### 桌面接入向导（Q81）
+
+从[桌面授权页](../apps/client/README.md#接入-agent)进入。Codex 和 Claude Code 各使用独立实例。向导先预览目标文件和新增条目，确认后通过本机授权，调用配套 CLI 做只读自检，再合并到用户级 MCP 配置。Codex 使用 `~/.codex/config.toml`，Claude Code 使用 `~/.claude.json`，桌面进程也识别 `CODEX_HOME` 和 `CLAUDE_CONFIG_DIR`。配置中只有程序路径、数据目录和实例 ID。令牌由系统凭据库按数据目录和实例隔离保存。
+
+其他本地客户端选择「通用 MCP」，自检通过后复制 stdio 配置并自行合并。Muse 等云端 Agent 通过 HTTP API 使用服务器签发的令牌。向导生成签发与撤销命令、连接器说明和入口地址。可选的 HTTPS 自检读取公开操作表，随后检查实例身份、权限、主机范围和任务可见性。桌面自检验证 Nyoru 入口，真实宿主的工具发现、调用限制与交接按 A02 单独验收。
+
 ### A02 只读自检
 
 1. 在隔离环境建立一条无敏感内容的 SSH 测试会话。分别授权两个实例并向它们共享该会话，记录测试会话 ID。使用专门的 Agent 身份。
