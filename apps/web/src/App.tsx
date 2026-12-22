@@ -12,7 +12,7 @@ import {Resources} from './Resource'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
-import {GroupField,ForwardField,ReminderField,BackupField,accountLabel,preference,save,readLayout,sessionTarget,sessionLabel,WindowControls} from './HostFields'
+import {TagsField,GroupField,ForwardField,ReminderField,BackupField,accountLabel,preference,save,readLayout,sessionTarget,sessionLabel,WindowControls} from './HostFields'
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
 type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'|'tools'
 type Route={call:Rpc;me:Identity}
@@ -513,7 +513,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,leave,stopped}:Route&{t:Te
       {panel==='options'&&selected&&<Dialog t={t} close={close} title={selected.name}><div className="stack">
         {selected.host&&<p>{selected.username}@{selected.host} · {selected.port}<br/><code>{selected.fingerprint}</code></p>}
         <div className="row"><code>{selected.id}</code><CopyText value={selected.id} t={t}/></div>
-        {selected.tags&&<p>{selected.tags}</p>}
+        <TagsField {...shared} host={selected}/>
         <GroupField {...shared} host={selected}/>
         {normal&&me.owner&&<ForwardField {...shared} host={selected}/>}
         {normal&&me.owner&&<ReminderField {...shared} host={selected} hosts={hosts}/>}

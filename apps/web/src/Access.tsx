@@ -122,7 +122,7 @@ const extensionGroups=(t:Shared['t'])=>[
   {label:t('状态与只读','Status & reads'),ops:['whoami','status','prepare','hosts','sessions','tasks','session','operation','events','memory','remember']},
   {label:t('终端与会话','Terminal & sessions'),ops:['open','exec','input','resize','takeover','claim','observe','accept','heartbeat','close','handoff','share','unshare','private','branch','resources']},
   {label:t('远程文件','Remote files'),ops:['file_list','file_read','file_write','file_mkdir','file_rename','file_delete','file_upload','file_download']},
-  {label:t('主机与连接','Hosts & connections'),ops:['probe','add_host','unlock','lock','set_host_group','set_host_jump','forget_host','import_scan','import_commit']},
+  {label:t('主机与连接','Hosts & connections'),ops:['probe','add_host','unlock','lock','set_host_group','set_host_tags','set_host_jump','forget_host','import_scan','import_commit']},
 ]
 function Extensions({call,t,refresh}:Pick<Shared,'call'|'t'|'refresh'>){
   const {run,error,busy}=useRun(t)

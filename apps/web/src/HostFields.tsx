@@ -3,8 +3,21 @@ import {Copy,Minus,Plus,Square,X} from 'lucide-react'
 import {desktopWindow,timeOf,who,type Host,type Identity,type Reminder,type Session,type Text} from './api'
 import {IconButton,useRun,type Shared} from './ui'
 
+export function TagsField({call,t,refresh,me,host}:Shared&{host:Host}) {
+  const [draft,edit]=useState(host.tags||'')
+  const {run,busy,error}=useRun(t)
+  const save=async(clear?:boolean)=>{await call('set_host_tags',{host_id:host.id,tags:clear?'':draft});await refresh()}
+  return <div className="stack tight">
+    <div className="between"><b>{t('标签','Tags')}</b>{!me.owner&&host.tags&&<span className="tag">{host.tags}</span>}</div>
+    {me.owner?<div className="fields"><input value={draft} maxLength={500} disabled={busy} placeholder={t('可选，用逗号分隔','Optional, comma separated')} onChange={e=>edit(e.target.value)}/>
+      <button disabled={busy} onClick={()=>run(()=>save())}>{t('保存','Save')}</button>
+      {host.tags&&<button disabled={busy} onClick={()=>run(async()=>{edit('');await save(true)})}>{t('清除','Clear')}</button>}</div>
+      :host.tags&&<small>{host.tags}</small>}
+    {error}
+  </div>
+}
 export function GroupField({call,t,refresh,me,host}:Shared&{host:Host}) {
-  const group=(host as Host&{group?:string|null}).group
+  const group=host.group
   const [draft,edit]=useState(group||'')
   const {run,busy,error}=useRun(t)
   const save=async(clear?:boolean)=>{await call('set_host_group',{host_id:host.id,group:clear?undefined:draft.trim()||undefined});await refresh()}

@@ -37,7 +37,7 @@ export function HostDialog({call,t,close,host,done,hosts=[]}:Shared&{host?:Host;
     }
     if(!verified)throw new Error(t('先通过独立渠道确认主机指纹','Verify the fingerprint independently first'))
     const credentials=locked?undefined:auth==='key'?{kind:'key',pem:get('pem'),passphrase:get('passphrase')||undefined}:{kind:auth, secret:get('secret')}
-    const record=host?{host_id:host.id,fingerprint}:{name:get('name').trim()||address.trim(),host:address.trim(),port:Number(port),username:get('username').trim(),fingerprint,tags:get('tags').trim(),jump:[...jump].reverse()}
+    const record=host?{host_id:host.id,fingerprint}:{name:get('name').trim()||address.trim(),host:address.trim(),port:Number(port),username:get('username').trim(),fingerprint,tags:get('tags').trim(),group:get('group').trim()||undefined,jump:[...jump].reverse()}
     const result=await call<Host>(host?'unlock':'add_host',{
       ...record,auth:credentials,save_credential:locked?undefined:auth==='key'?saveKey:savePassword,
       ...(needsVault?{vault_passphrase:get('vault')}:{})
@@ -54,7 +54,8 @@ export function HostDialog({call,t,close,host,done,hosts=[]}:Shared&{host?:Host;
           <label className="check"><input type="checkbox" checked={verified} onChange={e=>verify(e.target.checked)}/>{t('我已通过可信渠道核对该指纹','I verified this key through a trusted channel')}</label></section>}
         {verified&&<><div className="fields"><label>{t('显示名称','Display name')}<input name="name" placeholder={address} maxLength={80}/></label>
           <label>{t('登录用户','SSH user')}<input required name="username" placeholder="deploy" maxLength={120}/></label></div>
-          <label>{t('标签','Tags')}<input name="tags" placeholder={t('可选，用逗号分隔','Optional, comma separated')}/></label>
+          <div className="fields"><label>{t('分组','Group')}<input name="group" placeholder={t('可选，同组主机可共享分组级记忆','Optional. Hosts in a group share group-level memory')} maxLength={96}/></label>
+          <label>{t('标签','Tags')}<input name="tags" placeholder={t('可选，用逗号分隔','Optional, comma separated')} maxLength={500}/></label></div>
           {chain}</>}
       </>}
       {verified&&<>
