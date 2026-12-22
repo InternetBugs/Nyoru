@@ -1,5 +1,6 @@
 //! Rust capabilities owned by the NSH client.
 
+mod agent_setup;
 mod downloads;
 mod stun;
 
@@ -36,6 +37,11 @@ pub struct Nyoru;
 
 #[module]
 impl Nyoru {
+    /// Preview, install, check or remove one wizard-managed local MCP entry.
+    pub async fn agent_setup(action: String, id: String, token: String) -> Result<String, String> {
+        agent_setup::run(&action, id, &token).await
+    }
+
     /// Probe a fixed group of STUN servers for this machine's outgoing IP.
     pub async fn stun_ip(region: String, ipv6: bool) -> Result<String, String> {
         stun::discover(&region, ipv6).await
