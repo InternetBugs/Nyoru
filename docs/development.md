@@ -44,6 +44,6 @@ NSH 0.10 会把同一入口的测试步骤写到固定文件。上述 Python 测
 
 ## 增量验证
 
-[Linux 检查](../.github/workflows/linux.yml) 在推送 `main` 和相关 PR 上运行：格式检查、Clippy 报告、全量 Rust 单元测试、Agent 契约、Web 构建和四个隔离用例。手动运行时可选 x86_64 或 ARM64 执行器，额外构建并检查服务端包。[Windows 检查](../.github/workflows/windows.yml) 在推送 `main` 和相关 PR 上验证整个 workspace 能在 Windows 编译，并跑 Agent 契约测试。两个工作流都只读仓库，不签名、不发布。实际可用架构由仓库的 Actions 执行器决定。Dependabot 每周检查 Cargo、pnpm 与 GitHub Actions 依赖，更新以 PR 形式提出。
+日常开发在本地按改动范围运行 `pnpm check <范围>`。例如修改 `nyoru-mesh` 后运行 `pnpm check nyoru-mesh`，用 `cargo fmt -p nyoru-mesh --check` 检查格式。发布时在本地打包、验收，再手动将发布文件和校验文件上传到 GitHub Releases。
 
 增量检查可选 `web`、`api`、`nsh`、`desktop`、具体 Rust 包名（如 `nyoru-mesh`）和 `a02`、`b02`、`b10`、`restore`。最后四个会先构建后台，再运行对应的隔离脚本。`restore` 检查备份恢复后的 SSH 登录。A02 只验证本机 SDK 与 MCP，真实平台需要[单独验收](agent-api.md)。

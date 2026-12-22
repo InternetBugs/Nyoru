@@ -11,8 +11,6 @@
 </p>
 
 <p align="center">
-  <img alt="Linux checks" src="https://github.com/InternetBugs/Nyoru/actions/workflows/linux.yml/badge.svg">
-  <img alt="Windows checks" src="https://github.com/InternetBugs/Nyoru/actions/workflows/windows.yml/badge.svg">
   <img alt="Version" src="https://img.shields.io/badge/version-0.1.1-blue">
   <img alt="Status" src="https://img.shields.io/badge/status-自用验证中-orange">
 </p>
@@ -31,7 +29,7 @@ Nyoru 内置连接能力：打开桌面即可输入服务器地址或选择主�
 
 ## 当前状态
 
-先自用，仓库公开供查看与 CI 使用；商业化与开源许可尚未决定。实现进度以验收证据为准，不以界面演示为准。
+项目目前以自用为主，源码公开供查看。商业化与开源许可尚未决定。实现进度以验收证据为准。
 
 | 范围 | 状态 |
 |---|---|
@@ -86,7 +84,7 @@ pnpm dev:doctor      # 查看工具版本和测试环境
 pnpm dev:desktop     # 启动开发桌面（Windows）
 pnpm dev:web         # 启动 Vite 开发页面
 pnpm dev:server      # 前台运行开发 Worker 和 Daemon
-pnpm check           # 按改动范围增量验证
+pnpm check web       # 只检查 Web 端
 ```
 
 Linux 后台包：
