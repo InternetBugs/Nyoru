@@ -220,11 +220,7 @@ async fn main() -> Result<()> {
     let home = args.data_dir.unwrap_or_else(nyoru_protocol::default_home);
     let mut server = Listener::bind(&home, Service::Worker)?;
     let token = Arc::new(secret_file(&home, "worker.token", true)?);
-    let store = store::Store::open(
-        &home,
-        secret_file(&home, "owner.token", true)?,
-        &token,
-    )?;
+    let store = store::Store::open(&home, secret_file(&home, "owner.token", true)?, &token)?;
     let device = Arc::new(engine::Device::open(&home)?);
     let mut initial = Workspace::new(
         store,

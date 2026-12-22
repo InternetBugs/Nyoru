@@ -128,7 +128,10 @@ fn desktop(root: &Path, build_only: bool) -> Result<()> {
     let mut cmd = Command::new(client);
     cmd.args(["run", "apps/client", "--target", env::consts::OS])
         .env("NYORU_HOME", home)
-        .env("NYORU_SERVICE_DIR", env::current_dir()?.join("target/debug"))
+        .env(
+            "NYORU_SERVICE_DIR",
+            env::current_dir()?.join("target/debug"),
+        )
         .env_remove("NYORU_TOKEN");
     run(&mut cmd)
 }
@@ -159,10 +162,7 @@ async fn server(home: &Path, smoke: bool) -> Result<()> {
         loop {
             ensure!(daemon.try_wait()?.is_none(), "Daemon 启动失败");
             if let Ok(reply) = call(home, &token, json!({"op":"whoami"})).await {
-                ensure!(
-                    reply["data"]["local"] == true,
-                    "开发实例身份不匹配"
-                );
+                ensure!(reply["data"]["local"] == true, "开发实例身份不匹配");
                 return Ok::<_, anyhow::Error>(daemon);
             }
             sleep(Duration::from_millis(50)).await;

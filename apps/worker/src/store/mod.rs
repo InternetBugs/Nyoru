@@ -162,7 +162,10 @@ impl Store {
             [],
             |row| row.get::<_, bool>(0),
         )? {
-            conn.execute("ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0", [])?;
+            conn.execute(
+                "ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。
@@ -264,7 +267,6 @@ impl Store {
     pub fn outcome(&self, actor: &str, id: &str) -> Result<Value> {
         Ok(self.conn.query_row("SELECT op,time,status FROM requests WHERE actor=?1 AND id=?2",params![actor,id],|r|Ok(json!({"op":r.get::<_,String>(0)?,"time":r.get::<_,u64>(1)?,"status":r.get::<_,String>(2)?}))).optional()?.ok_or_else(||anyhow::anyhow!("NOT_FOUND"))?)
     }
-
 }
 
 pub fn unseal(bytes: Vec<u8>, passphrase: &str) -> Result<Credentials> {

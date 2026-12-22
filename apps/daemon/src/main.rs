@@ -73,12 +73,8 @@ async fn main() -> Result<()> {
 async fn backup_timer(relay: Arc<relay::Relay>) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let unix = |start: std::time::SystemTime| {
-        start
-            .elapsed()
-            .map(|d| d.as_secs())
-            .unwrap_or(u64::MAX)
-    };
+    let unix =
+        |start: std::time::SystemTime| start.elapsed().map(|d| d.as_secs()).unwrap_or(u64::MAX);
     loop {
         tick.tick().await;
         let config = relay.call(json!({"op":"backup_config_get"})).await;
@@ -89,7 +85,9 @@ async fn backup_timer(relay: Arc<relay::Relay>) {
         if d["enabled"] != true {
             continue;
         }
-        let Some(dir) = d["dir"].as_str() else { continue };
+        let Some(dir) = d["dir"].as_str() else {
+            continue;
+        };
         if dir.is_empty() {
             continue;
         }
@@ -101,11 +99,12 @@ async fn backup_timer(relay: Arc<relay::Relay>) {
             continue;
         }
         let Some(pass) = relay.vault().await else {
-            relay.call(json!({
-                "op":"backup_config_set","request_id":format!("timer-{now}-locked"),
-                "record":{"result":"locked"},
-            }))
-            .await;
+            relay
+                .call(json!({
+                    "op":"backup_config_set","request_id":format!("timer-{now}-locked"),
+                    "record":{"result":"locked"},
+                }))
+                .await;
             continue;
         };
         let reply = relay
@@ -119,11 +118,12 @@ async fn backup_timer(relay: Arc<relay::Relay>) {
         } else {
             json!({"result":reply["code"].as_str().unwrap_or("RESULT_UNKNOWN")})
         };
-        relay.call(json!({
-            "op":"backup_config_set","request_id":format!("timer-{now}-record"),
-            "record":record,
-        }))
-        .await;
+        relay
+            .call(json!({
+                "op":"backup_config_set","request_id":format!("timer-{now}-record"),
+                "record":record,
+            }))
+            .await;
     }
 }
 

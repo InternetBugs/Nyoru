@@ -2,8 +2,9 @@
 use crate::{
     Actor, Credentials, Host, as_id, catalog,
     engine::{self, Shared, Workspace},
-    invalid, text_field,
+    invalid,
     store::{PeerProgress, PeerRecord},
+    text_field,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -187,7 +188,10 @@ impl Peers {
             .map_err(|_| anyhow!("PEER_PROGRESS_LOCKED"))?;
         Ok(PeerRecord {
             workspace: link.workspace.clone(),
-            host_id: link.host_id.clone().ok_or_else(|| anyhow!("PEER_UNPAIRED"))?,
+            host_id: link
+                .host_id
+                .clone()
+                .ok_or_else(|| anyhow!("PEER_UNPAIRED"))?,
             peer_device: link
                 .peer_device
                 .clone()
@@ -219,7 +223,10 @@ impl Peers {
         record: PeerRecord,
         progress: Arc<PeerProgress>,
     ) -> Result<Self> {
-        ensure!(valid_pair_id(&record.workspace) && valid_pair_id(&record.host_id), "INVALID_ARGUMENT");
+        ensure!(
+            valid_pair_id(&record.workspace) && valid_pair_id(&record.host_id),
+            "INVALID_ARGUMENT"
+        );
         ensure!(
             record.peer_device.len() == 64
                 && record
@@ -235,18 +242,25 @@ impl Peers {
             "INVALID_ARGUMENT"
         );
         let sync = Arc::new(
-            Node::from_identity(record.workspace.clone(), load_identity(home, SYNC_CERT, SYNC_KEY)?)
-                .map_err(mesh_error)?,
+            Node::from_identity(
+                record.workspace.clone(),
+                load_identity(home, SYNC_CERT, SYNC_KEY)?,
+            )
+            .map_err(mesh_error)?,
         );
         let rpc = Arc::new(
-            Node::from_identity(record.workspace.clone(), load_identity(home, RPC_CERT, RPC_KEY)?)
-                .map_err(mesh_error)?,
+            Node::from_identity(
+                record.workspace.clone(),
+                load_identity(home, RPC_CERT, RPC_KEY)?,
+            )
+            .map_err(mesh_error)?,
         );
         let mut scope = Scope::host(&record.host_id);
         if record.credential {
             scope = scope.with_credential(&record.host_id);
         }
-        sync.pair(&record.sync_anchor, [scope]).map_err(mesh_error)?;
+        sync.pair(&record.sync_anchor, [scope])
+            .map_err(mesh_error)?;
         sync.restore_version(&record.host_id, record.sync_version)
             .map_err(mesh_error)?;
         let rpc_counters = Arc::new(StdMutex::new(RpcCounters {
@@ -320,10 +334,10 @@ impl Peers {
         }
         // A partial pairing must never leave an operable channel.
         let rpc_progress = Self::rpc_progress(&self.progress, link.rpc_progress.clone())?;
-        if let Err(error) = link.sync.pair(&sync, [scope]).and_then(|_| {
-            link.rpc
-                .pair_rpc_with_progress(&rpc, Some(rpc_progress))
-        })
+        if let Err(error) = link
+            .sync
+            .pair(&sync, [scope])
+            .and_then(|_| link.rpc.pair_rpc_with_progress(&rpc, Some(rpc_progress)))
         {
             self.link = None;
             return Err(mesh_error(error));
@@ -350,7 +364,10 @@ impl Peers {
         // 身份一致或缺失时不能确认唯一胜者，拒绝给对端授权。
         if link.exclusive == Some(Exclusive::Local)
             || (link.exclusive == Some(Exclusive::Requesting)
-                && link.peer_device.as_ref().is_none_or(|peer| link.device.id <= *peer))
+                && link
+                    .peer_device
+                    .as_ref()
+                    .is_none_or(|peer| link.device.id <= *peer))
         {
             return crate::safe_error(anyhow!("EXCLUSIVE_HELD"));
         }
@@ -384,12 +401,17 @@ fn address(req: &Value, field: &str) -> Result<SocketAddr> {
 
 fn relay_ticket(req: &Value) -> Result<Option<RelayTicket>> {
     let fields = ["relay_addr", "relay_route", "relay_token"];
-    let present = fields.iter().filter(|field| req.get(*field).is_some()).count();
+    let present = fields
+        .iter()
+        .filter(|field| req.get(*field).is_some())
+        .count();
     if present == 0 {
         return Ok(None);
     }
     ensure!(present == fields.len(), "INVALID_ARGUMENT");
-    let addr: SocketAddr = text_field(req, "relay_addr", 80)?.parse().map_err(|_| invalid())?;
+    let addr: SocketAddr = text_field(req, "relay_addr", 80)?
+        .parse()
+        .map_err(|_| invalid())?;
     let route = text_field(req, "relay_route", 128)?;
     let token = text_field(req, "relay_token", 256)?;
     Ok(Some(
@@ -489,10 +511,16 @@ pub async fn handle(
             let node = state.lock().await.peers.paired()?.rpc.clone();
             ensure!(req["request"].is_object(), "INVALID_ARGUMENT");
             let request = Zeroizing::new(serde_json::to_vec(&req["request"])?);
-            let reply = Zeroizing::new(match relay.as_ref() {
-                Some(ticket) => node.rpc_via_relay(ticket, &request).await,
-                None => node.rpc(addr.expect("direct address is present"), &request).await,
-            }.map_err(mesh_error)?);
+            let reply = Zeroizing::new(
+                match relay.as_ref() {
+                    Some(ticket) => node.rpc_via_relay(ticket, &request).await,
+                    None => {
+                        node.rpc(addr.expect("direct address is present"), &request)
+                            .await
+                    }
+                }
+                .map_err(mesh_error)?,
+            );
             serde_json::from_slice(&reply).map_err(|_| anyhow!("RESULT_UNKNOWN"))
         }
         _ => bail!("UNKNOWN_OPERATION"),
@@ -513,7 +541,9 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
     let passphrase = match req.get("vault_passphrase") {
         Some(_) => {
             ensure!(credential, "INVALID_ARGUMENT");
-            Some(Zeroizing::new(text_field(req, "vault_passphrase", 1024)?.to_owned()))
+            Some(Zeroizing::new(
+                text_field(req, "vault_passphrase", 1024)?.to_owned(),
+            ))
         }
         None => None,
     };
@@ -562,7 +592,10 @@ async fn send(state: &Shared, req: &Value) -> Result<Value> {
     };
     match relay.as_ref() {
         Some(ticket) => node.send_via_relay(ticket, &update).await,
-        None => node.send(addr.expect("direct address is present"), &update).await,
+        None => {
+            node.send(addr.expect("direct address is present"), &update)
+                .await
+        }
     }
     .map_err(mesh_error)?;
     let mut result = json!({"host_id":id,"version":version,"credential":credential});
@@ -581,7 +614,11 @@ async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
     let addr = relay.is_none().then(|| address(req, "addr")).transpose()?;
     let node = {
         let mut w = state.lock().await;
-        let link = w.peers.link.as_mut().filter(|l| l.host_id.is_some())
+        let link = w
+            .peers
+            .link
+            .as_mut()
+            .filter(|l| l.host_id.is_some())
             .ok_or_else(|| anyhow!("PEER_UNPAIRED"))?;
         ensure!(link.host_id.as_deref() == Some(id), "FORBIDDEN");
         match link.exclusive {
@@ -594,10 +631,16 @@ async fn exclusive(state: &Shared, req: &Value) -> Result<Value> {
     // 等待网络时不持锁。回包只能完成原配对中尚未让给对端的这次申请。
     let result = request_exclusive(&node, addr, relay.as_ref(), id).await;
     let mut w = state.lock().await;
-    let link = w.peers.link.as_mut()
+    let link = w
+        .peers
+        .link
+        .as_mut()
         .filter(|l| l.host_id.as_deref() == Some(id) && Arc::ptr_eq(&l.rpc, &node))
         .ok_or_else(|| anyhow!("FORBIDDEN"))?;
-    ensure!(link.exclusive == Some(Exclusive::Requesting), "EXCLUSIVE_HELD");
+    ensure!(
+        link.exclusive == Some(Exclusive::Requesting),
+        "EXCLUSIVE_HELD"
+    );
     link.exclusive = result.is_ok().then_some(Exclusive::Local);
     result?;
     Ok(json!({"host_id": id, "holder": "local"}))
@@ -609,14 +652,19 @@ async fn request_exclusive(
     relay: Option<&RelayTicket>,
     id: &str,
 ) -> Result<()> {
-    let request =
-        Zeroizing::new(serde_json::to_vec(&json!({"op":"exclusive_grant","host_id":id}))?);
+    let request = Zeroizing::new(serde_json::to_vec(
+        &json!({"op":"exclusive_grant","host_id":id}),
+    )?);
     let reply: Value = match match relay {
         Some(ticket) => node.rpc_via_relay(ticket, &request).await,
-        None => node.rpc(addr.expect("direct address is present"), &request).await,
+        None => {
+            node.rpc(addr.expect("direct address is present"), &request)
+                .await
+        }
     } {
-        Ok(reply) => serde_json::from_slice(&Zeroizing::new(reply))
-            .map_err(|_| anyhow!("RESULT_UNKNOWN"))?,
+        Ok(reply) => {
+            serde_json::from_slice(&Zeroizing::new(reply)).map_err(|_| anyhow!("RESULT_UNKNOWN"))?
+        }
         // The grant may have reached the coordinator: never silently retry.
         Err(MeshError::Unknown) => bail!("RESULT_UNKNOWN"),
         // No coordinator confirmation: the strict exclusive cannot begin.
@@ -752,13 +800,19 @@ async fn receive_relay(weak: WeakState, node: Arc<Node>, ticket: RelayTicket) {
         .filter(|l| Arc::ptr_eq(&l.sync, &node))
     {
         link.sync_addr = None;
-        if link.last_sync.is_null() && let Err(err) = result {
+        if link.last_sync.is_null()
+            && let Err(err) = result
+        {
             link.last_sync = crate::safe_error(mesh_error(err));
         }
     }
 }
 
-async fn apply_update(weak: WeakState, node: Arc<Node>, update: Update) -> std::result::Result<(), MeshError> {
+async fn apply_update(
+    weak: WeakState,
+    node: Arc<Node>,
+    update: Update,
+) -> std::result::Result<(), MeshError> {
     let state = weak.upgrade().ok_or(MeshError::Revoked)?;
     let mut w = state.lock().await;
     let link = w.peers.paired().map_err(|_| MeshError::Revoked)?;
@@ -767,9 +821,7 @@ async fn apply_update(weak: WeakState, node: Arc<Node>, update: Update) -> std::
     }
     let version = update.version;
     let result = import(&mut w, update);
-    let imported = result
-        .as_ref()
-        .is_ok_and(|data| data["credential"] == true);
+    let imported = result.as_ref().is_ok_and(|data| data["credential"] == true);
     let last_sync = match result {
         Ok(data) => nyoru_protocol::ok(data),
         Err(err) => crate::safe_error(err),
@@ -830,9 +882,7 @@ fn import(w: &mut Workspace, update: Update) -> Result<Value> {
         let sealed = update.credential.ok_or_else(invalid)?;
         ensure!(sealed.id == *id, "FORBIDDEN");
         ensure!(nyoru_vault::is_sealed(&sealed.bytes), "INVALID_ARGUMENT");
-        w.catalog
-            .store
-            .insert(&host, Some(sealed.bytes.to_vec()))?;
+        w.catalog.store.insert(&host, Some(sealed.bytes.to_vec()))?;
         return Ok(json!({"host_id":id,"version":update.version,"credential":true,"sealed":true}));
     }
     let key = if let Some(c) = update.credential {
@@ -937,12 +987,9 @@ async fn serve(
                     None => {
                         let allowed = {
                             let w = state.lock().await;
-                            w.peers
-                                .paired()
-                                .is_ok_and(|l| {
-                                    Arc::ptr_eq(&l.rpc, &node) && allowed_request(l, &request)
-                                })
-                                && check_agent(&w, &token).is_ok()
+                            w.peers.paired().is_ok_and(|l| {
+                                Arc::ptr_eq(&l.rpc, &node) && allowed_request(l, &request)
+                            }) && check_agent(&w, &token).is_ok()
                         };
                         if allowed {
                             engine::agent_request(&state, token.to_string(), request, clock).await
@@ -1000,17 +1047,18 @@ async fn serve_relay(
                     None => {
                         let allowed = {
                             let w = state.lock().await;
-                            w.peers
-                                .paired()
-                                .is_ok_and(|l| {
-                                    Arc::ptr_eq(&l.rpc, &node_for_call)
-                                        && allowed_request(l, &request)
-                                })
-                                && check_agent(&w, &token_for_call).is_ok()
+                            w.peers.paired().is_ok_and(|l| {
+                                Arc::ptr_eq(&l.rpc, &node_for_call) && allowed_request(l, &request)
+                            }) && check_agent(&w, &token_for_call).is_ok()
                         };
                         if allowed {
-                            engine::agent_request(&state, token_for_call.to_string(), request, clock)
-                                .await
+                            engine::agent_request(
+                                &state,
+                                token_for_call.to_string(),
+                                request,
+                                clock,
+                            )
+                            .await
                         } else {
                             crate::safe_error(anyhow!("FORBIDDEN"))
                         }
@@ -1034,7 +1082,10 @@ async fn serve_relay(
 // 配对层的联合恢复消息（Q52/Q63）：指定确认设备本地裁决，发起方仅经
 // RPC 链路转 ask / poll。严格独占仍是配对层唯一的另一类决策。
 fn recovery_peer(w: &mut Workspace, asker: &str, req: &Value) -> Option<Value> {
-    if !matches!(req["op"].as_str(), Some("recovery_ask") | Some("recovery_poll")) {
+    if !matches!(
+        req["op"].as_str(),
+        Some("recovery_ask") | Some("recovery_poll")
+    ) {
         return None;
     }
     let result = (|| -> Result<Value> {
