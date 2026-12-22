@@ -16,7 +16,8 @@ const CHANGED: &str = "配置文件正在使用或内容已变化，请重新预
 struct Setup {
     id: String,
     codex: bool,
-    file: PathBuf,
+    // Generic stdio clients receive a copyable snippet, with no file access.
+    file: Option<PathBuf>,
     home: PathBuf,
     command: PathBuf,
 }
@@ -29,20 +30,26 @@ impl Setup {
         }
         let user = env::home_dir().ok_or("无法定位用户目录")?;
         let file = match prefix {
-            "nyoru-codex" => env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| user.join(".codex"))
-                .join("config.toml"),
-            "nyoru-claude" => env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .unwrap_or(user)
-                .join(".claude.json"),
+            "nyoru-codex" => Some(
+                env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| user.join(".codex"))
+                    .join("config.toml"),
+            ),
+            "nyoru-claude" => Some(
+                env::var_os("CLAUDE_CONFIG_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or(user)
+                    .join(".claude.json"),
+            ),
+            "nyoru-mcp" => None,
             _ => return Err("未知的 Agent 平台".into()),
         };
         let home = nyoru_protocol::default_home();
         let command = super::service_dir()?.join(format!("nyoru{}", env::consts::EXE_SUFFIX));
-        if [&file, &home, &command]
+        if file
             .iter()
+            .chain([&home, &command])
             .any(|p| !p.is_absolute() || p.to_str().is_none())
         {
             return Err("请使用有效的绝对路径。".into());
@@ -78,12 +85,15 @@ impl Setup {
     }
 
     fn read(&self) -> Result<Option<String>, String> {
-        match self.file.symlink_metadata() {
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
+        match file.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Ok(m) if m.is_file() && m.len() <= 16 * 1024 * 1024 => (),
             _ => return Err("请选择常规配置文件，大小上限为 16 MiB。".into()),
         }
-        fs::read_to_string(&self.file)
+        fs::read_to_string(file)
             .map(Some)
             .map_err(|_| "无法读取 Agent 配置。".into())
     }
@@ -152,14 +162,17 @@ impl Setup {
     }
 
     fn publish(&self, original: Option<&str>, updated: &str) -> Result<(), String> {
-        let parent = self.file.parent().ok_or(INVALID)?;
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let parent = file.parent().ok_or(INVALID)?;
         fs::create_dir_all(parent).map_err(|_| "无法创建配置目录。")?;
         let mut temp = NamedTempFile::new_in(parent).map_err(|_| "无法创建临时配置。")?;
         temp.write_all(updated.as_bytes())
             .and_then(|_| temp.as_file().sync_all())
             .map_err(|_| "无法保存配置，请检查磁盘空间。")?;
         if original.is_none() {
-            temp.persist_noclobber(&self.file).map_err(|_| CHANGED)?;
+            temp.persist_noclobber(file).map_err(|_| CHANGED)?;
         } else {
             // Windows blocks replacement while the destination itself is locked.
             let lock = fs::File::options()
@@ -172,7 +185,7 @@ impl Setup {
             if self.read()?.as_deref() != original {
                 return Err(CHANGED.into());
             }
-            temp.persist(&self.file)
+            temp.persist(file)
                 .map_err(|_| "无法替换配置，请关闭正在写入的应用后重试。")?;
         }
         Ok(())
@@ -192,8 +205,10 @@ impl Setup {
         }
         let original = self.read()?;
         if action == "test" {
-            self.edit(original.as_deref(), true)?
-                .ok_or("找不到已接入的 MCP 配置。")?;
+            if self.file.is_some() {
+                self.edit(original.as_deref(), true)?
+                    .ok_or("找不到已接入的 MCP 配置。")?;
+            }
             return self.probe().await;
         }
         let updated = self.edit(original.as_deref(), false)?.ok_or(INVALID)?;

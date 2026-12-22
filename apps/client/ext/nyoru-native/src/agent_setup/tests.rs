@@ -37,7 +37,7 @@ async fn installed_command_reads_its_own_grant_and_removes_it() {
         }
     });
     setup.execute("preview", "").await.unwrap();
-    assert!(!setup.file.exists());
+    assert!(!setup.file.as_ref().unwrap().exists());
     let report = setup.execute("install", &token).await.unwrap();
     assert_eq!(report["hosts"], 1);
     assert_eq!(report["tasks"], 0);
@@ -56,10 +56,24 @@ fn fixture(dir: &std::path::Path, codex: bool) -> Setup {
             if codex { "codex" } else { "claude" }
         ),
         codex,
-        file: dir.join(if codex { "config.toml" } else { ".claude.json" }),
+        file: Some(dir.join(if codex { "config.toml" } else { ".claude.json" })),
         home: dir.join("测试 workspace"),
         command: dir.join("Nyoru Desktop").join("nyoru.exe"),
     }
+}
+
+#[test]
+fn generic_mcp_uses_a_copyable_entry_without_publishing_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut setup = fixture(dir.path(), false);
+    setup.id = "nyoru-mcp-123456abcdef".into();
+    setup.file = None;
+    let snippet = setup.edit(None, false).unwrap().unwrap();
+    let doc: Value = serde_json::from_str(&snippet).unwrap();
+    assert_eq!(doc["mcpServers"][&setup.id], setup.json_entry());
+    setup.publish(None, &snippet).unwrap();
+    assert!(setup.read().unwrap().is_none());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]
