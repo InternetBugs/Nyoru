@@ -11,4 +11,4 @@ local-credentials = ["dep:keyring", "dep:sha2"]
 anyhow.workspace = true
 keyring = { version = "4.2", optional = true }
 serde_json.workspace = true
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
