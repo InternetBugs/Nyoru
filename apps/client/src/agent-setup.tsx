@@ -88,14 +88,19 @@ function CloudConnector(p: { plan: Plan; commands: ReturnType<typeof cloudComman
 export function AgentSetup(p: { finish: () => void; reload: () => Promise<void> }) {
   const remote = signal(false);
   const client = signal<Client>("codex");
-  const localFields = grantFields();
-  const cloudFields = grantFields();
+  const localFields = grantFields("all");
+  const cloudFields = grantFields("all");
   const fields = () => remote() ? cloudFields : localFields;
   const address = signal("");
   const extra = signal("");
   const plan = signal<Plan | null>(null);
   const done = signal<Check | null>(null);
-  const hostIds = () => Array.from(new Set([...fields().hosts(), ...(remote() ? extra().split(/[\s,，]+/).filter(Boolean) : [])]));
+  const hostIds = () => {
+    if (fields().scope() === "all") return workspace().hosts.map(h => h.id);
+    if (!remote()) return localFields.hosts();
+    const additional = extra().split(/[\s,，]+/).filter(Boolean);
+    return Array.from(new Set([...cloudFields.hosts(), ...additional]));
+  };
   const valid = () => hostIds().length > 0 && (!remote() || !!cloudOrigin(address()));
   function switchRoute(cloud: boolean) {
     remote.set(cloud);
@@ -151,8 +156,7 @@ export function AgentSetup(p: { finish: () => void; reload: () => Promise<void> 
         <Note text="通过 HTTPS 接入 Muse 等云端 Agent。请使用服务器的 Agent 入口。" />
         <Field label="服务器 HTTPS 地址" placeholder="https://ssh.example.org" value={address()} set={address.set} />
         <If when={!!address() && !cloudOrigin(address())}><Note warning text="请填写外部 HTTPS 域名，可带端口，省略路径和凭据。" /></If>
-        <Field label="服务器主机 ID（可选）" placeholder="可用空格分隔多个 ID" value={extra()} set={extra.set} />
-        <GrantFields fields={cloudFields} remote />
+        <GrantFields fields={cloudFields} remoteIds={extra} />
       </If>
       <If when={!remote()}>
         <Title text="本地客户端" />

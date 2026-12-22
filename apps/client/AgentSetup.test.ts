@@ -8,12 +8,14 @@ const hosts = [{ id: "h1", name: "example" }, { id: "h2", name: "other" }];
 async function localSetup(fail = false) {
   const actions: string[] = [];
   let id = "";
+  let granted: string[] = [];
   let revoked = false;
   const { app, requests } = await fixture([], (op, r) => {
     if (op === "hosts") return { ok: true, data: hosts };
-    if (op === "agents") return { ok: true, data: id ? [{ id, label: "test", mode: "observe", expires, revoked, host_ids: ["h1"] }] : [] };
+    if (op === "agents") return { ok: true, data: id ? [{ id, label: "test", mode: "observe", expires, revoked, host_ids: granted }] : [] };
     if (op === "grant") {
       id = String(r.id);
+      granted = r.host_ids as string[];
       return { ok: true, data: { id, token, expires } };
     }
     if (op === "revoke") revoked = true;
@@ -24,25 +26,26 @@ async function localSetup(fail = false) {
       if (action === "preview") return JSON.stringify({ path: instance.startsWith("nyoru-mcp-") ? null : "test-config", snippet: "nyoru mcp --instance " + instance });
       expect(instance).toBe(id);
       if (fail && action === "install") throw new Error("配置冲突");
-      return JSON.stringify({ id, role: "observe", tools: ["whoami", "tasks"], hosts: 1, tasks: 0 });
+      return JSON.stringify({ id, role: "observe", tools: ["whoami", "tasks"], hosts: granted.length, tasks: 0 });
     },
   });
   await app.press("协作与管理");
   await app.press("授权");
   await app.press("Agent 接入向导");
-  await app.press("example · h1");
   return { app, actions, requests };
 }
 
 test("previews Codex before granting and tests and removes only the managed instance", async () => {
   const { app, actions, requests } = await localSetup();
+  expect(app.texts()).toContain("所有主机（2 台）");
+  expect(app.texts()).not.toContain("example · h1");
   await app.press("预览配置");
   expect(actions).toEqual(["preview"]);
   expect(requests.some(r => r.op === "grant")).toBe(false);
   await app.press("确认并接入");
   await app.waitFor("本地 MCP 只读自检通过");
   const grant = requests.find(r => r.op === "grant")!;
-  expect(grant).toMatchObject({ label: "Codex", mode: "observe", ttl_seconds: 3600, host_ids: ["h1"] });
+  expect(grant).toMatchObject({ label: "Codex", mode: "observe", ttl_seconds: 3600, host_ids: ["h1", "h2"] });
   expect(String(grant.id).startsWith("nyoru-codex-")).toBe(true);
   expect(app.texts().join("")).not.toContain(token);
   await app.press("完成");
@@ -72,8 +75,11 @@ test("rolls back the new Claude Code grant on failed installation", async () => 
 test("keeps local and cloud scopes separate and provides generic stdio configuration", async () => {
   const { app, requests } = await localSetup();
   await app.press("通用 MCP");
+  await app.press("自定义");
+  await app.press("example · h1");
   await app.press("云端 Agent · HTTP API");
   expect(app.texts()).not.toContain("Codex");
+  await app.press("自定义");
   await app.press("other · h2");
   await app.press("自主操作");
   await app.press("本地 Agent · MCP");
@@ -83,6 +89,23 @@ test("keeps local and cloud scopes separate and provides generic stdio configura
   expect(app.clipboard()).toContain("--instance nyoru-mcp-");
   expect(app.clipboard()).not.toContain(token);
   expect(requests.find(r => r.op === "grant")).toMatchObject({ host_ids: ["h1"], mode: "observe" });
+});
+
+test("cloud defaults to all current hosts and ignores hidden custom IDs", async () => {
+  const { app, requests } = await localSetup();
+  await app.press("云端 Agent · HTTP API");
+  await app.type("服务器 HTTPS 地址", "https://ssh.example.org");
+  await app.press("生成 HTTP API 接入说明");
+  await app.press("复制签发命令");
+  expect(app.clipboard()).toContain("--host=h1 --host=h2 --mode observe --hours 1");
+  await app.press("上一步");
+  await app.press("自定义");
+  await app.type("服务器主机 ID（可选）", "remote-1");
+  await app.press("所有主机（2 台）");
+  await app.press("生成 HTTP API 接入说明");
+  await app.press("复制签发命令");
+  expect(app.clipboard()).not.toContain("remote-1");
+  expect(requests.some(r => r.op === "grant")).toBe(false);
 });
 
 test("generates cloud HTTP API instructions for Muse and checks only the chosen server", async () => {
