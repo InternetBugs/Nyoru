@@ -24,7 +24,7 @@
     "build:nsh": "pwsh -NoProfile -File scripts/nsh-desktop.ps1 -BuildOnly"
   },
   "devDependencies": {
-    "playwright": "1.58.2",
+    "playwright": "1.66.1",
     "prettier": "3.6.2",
     "sharp": "^0.34.5"
   }
