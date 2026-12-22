@@ -1696,11 +1696,12 @@ mod tests {
             "username": "operator",
             "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
             "tags": "edge",
-            "group": "site-a",
+            "group": "生产 环境",
             "jump": [],
             "secret": {"kind": "key", "pem": "PRIVATE KEY", "passphrase": null}
         });
-        assert!(backup_entry(&valid).is_ok());
+        let (host, _) = backup_entry(&valid).unwrap();
+        assert_eq!(host.group.as_deref(), Some("生产 环境"));
 
         let mut bad_secret = valid.clone();
         bad_secret["secret"]["pem"] = json!("");
@@ -1711,7 +1712,7 @@ mod tests {
         assert!(backup_entry(&bad_host).is_err());
 
         let mut bad_group = valid;
-        bad_group["group"] = json!("group with spaces");
+        bad_group["group"] = json!("生产\n环境");
         assert!(backup_entry(&bad_group).is_err());
     }
 
