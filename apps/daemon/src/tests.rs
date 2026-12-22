@@ -226,10 +226,7 @@ async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
     assert_eq!(tools.len(), spec["paths"].as_object().unwrap().len());
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
-        assert!(!matches!(
-            name,
-            "takeover" | "grant" | "peer_rpc" | "rpc"
-        ));
+        assert!(!matches!(name, "takeover" | "grant" | "peer_rpc" | "rpc"));
         assert!(spec["paths"][format!("/v1/{name}")].is_object());
     }
     for (path, body, status) in [

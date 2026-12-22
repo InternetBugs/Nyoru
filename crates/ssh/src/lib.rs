@@ -475,10 +475,13 @@ pub async fn connect_with_progress(
 
     progress(ConnectionStage::Authenticate);
     if matches!(last.auth, Auth::KeyboardInteractive { ref answers } if answers.is_empty()) {
-        let reply = timeout(SETUP_TIMEOUT, client.authenticate_keyboard_interactive_start(user, None))
-            .await
-            .map_err(|_| anyhow!("SSH 交互验证超时"))?
-            .map_err(|_| anyhow!("SSH 交互验证启动失败"))?;
+        let reply = timeout(
+            SETUP_TIMEOUT,
+            client.authenticate_keyboard_interactive_start(user, None),
+        )
+        .await
+        .map_err(|_| anyhow!("SSH 交互验证超时"))?
+        .map_err(|_| anyhow!("SSH 交互验证启动失败"))?;
         return finish_kb_step(client, reply, cols, rows, progress).await;
     }
 

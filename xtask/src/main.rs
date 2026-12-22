@@ -91,10 +91,20 @@ fn check(scope: &str) -> Result<()> {
                 "请按 tests/fixtures/README.md 准备夹具或指定 NYORU_TEST_PYTHON"
             );
             if scope == "b10" {
-                run(Command::new("cargo")
-                    .args(["build", "--locked", "--target-dir", "target/mesh-fixture",
-                           "-p", "nyoru-worker", "-p", "nyorud", "-p", "nyoru",
-                           "--features", "nyoru-worker/mesh-fixture"]))?;
+                run(Command::new("cargo").args([
+                    "build",
+                    "--locked",
+                    "--target-dir",
+                    "target/mesh-fixture",
+                    "-p",
+                    "nyoru-worker",
+                    "-p",
+                    "nyorud",
+                    "-p",
+                    "nyoru",
+                    "--features",
+                    "nyoru-worker/mesh-fixture",
+                ]))?;
             } else {
                 backend()?;
             }

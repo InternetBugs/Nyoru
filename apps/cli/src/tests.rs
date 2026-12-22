@@ -301,8 +301,17 @@ async fn mcp_lists_only_agent_tools_with_strict_schemas() {
             assert!(schema["properties"].get(field).is_none());
         }
         if [
-            "exec", "input", "open", "close", "accept", "resize", "handoff", "claim", "remember",
-            "set_host_tags", "set_host_group",
+            "exec",
+            "input",
+            "open",
+            "close",
+            "accept",
+            "resize",
+            "handoff",
+            "claim",
+            "remember",
+            "set_host_tags",
+            "set_host_group",
         ]
         .contains(&name)
         {
