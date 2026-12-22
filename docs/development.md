@@ -29,7 +29,9 @@ Vite 页面独立运行。要访问带后台的 Web 界面，在开发桌面主�
 
 `pnpm build:desktop` 默认在 `release` 下生成便携目录、同名 ZIP 和校验文件。已存在的构建保留，后续构建使用数字后缀。默认双击进入 `%LOCALAPPDATA%\Nyoru\personal`，显式 `NYORU_HOME` 优先。开发目录和旧预览目录不会自动合并。关闭桌面不会结束 SSH。见[使用说明](../apps/client/PORTABLE.md)。
 
-构建安装包还需 Inno Setup 6。脚本从 `PATH`、`target/inno-setup` 或默认安装目录查找 `ISCC.exe`。`pnpm build:installer` 会在 `release` 下额外生成 `*-setup.exe` 和 SHA-256 校验文件。双击安装到当前用户的 `%LOCALAPPDATA%\Programs\Nyoru` 后，按 Win 键搜索 `Nyoru`，或按 Win + R 输入 `nyoru` 打开。安装目录中的程序仍在运行时，安装向导会提示稍后重试。通过 Windows“已安装的应用”卸载时会保留个人主机库和设备身份。
+构建安装包还需 Inno Setup 6。脚本从 `PATH`、`target/inno-setup` 或默认安装目录查找 `ISCC.exe`。`pnpm build:installer` 会在 `release` 下额外生成 `*-setup.exe` 和 SHA-256 校验文件。双击安装到当前用户的 `%LOCALAPPDATA%\Programs\Nyoru` 后，按 Win 键搜索 `Nyoru`，或按 Win + R 输入 `nyoru` 打开。通过 Windows“已安装的应用”卸载时会保留个人主机库和设备身份。
+
+点「安装」时，如果目标目录中的 Nyoru 仍在运行，向导会询问是否关闭。默认选择「保留会话，稍后安装」，可回到准备页。选择「关闭会话并继续安装」会关闭该目录的窗口和命令行，断开本机后台的 SSH 会话并停止后台，文件传输和端口转发也会中断。安装程序会在文件释放后继续。静默安装遇到占用时会退出并返回错误码。
 
 需要日用单文件版时，执行 `pwsh -NoProfile -File scripts/nsh-single.ps1 -PackageDir <便携目录>`，脚本会校验同名 ZIP 并在旁边生成 EXE。启动时程序文件按版本解包到 `%LOCALAPPDATA%\Nyoru\app`，主机库和设备身份沿用便携版的 `personal` 目录。
 
