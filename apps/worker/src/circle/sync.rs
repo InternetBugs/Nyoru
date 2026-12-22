@@ -77,7 +77,12 @@ fn snapshot(w: &Workspace) -> Result<Rows> {
         let id = as_id(&key["id"])?;
         let mut key = key.clone();
         key.as_object_mut().unwrap().remove("host_count");
-        key["sealed"] = json!(STANDARD.encode(store.ssh_key_secret(id)?));
+        key.as_object_mut().unwrap().remove("legacy");
+        let (sealed, revision) = store.ssh_key_envelope(id)?;
+        key["sealed"] = json!(STANDARD.encode(sealed));
+        if let Some(revision) = revision {
+            key["revision"] = json!(revision);
+        }
         rows.insert(format!("key/{id}"), key);
     }
     for row in w.snippets.list()?.as_array().context("SERVICE_ERROR")? {
@@ -179,6 +184,18 @@ fn archive(db: &Connection, item: &str, value: &Value, reason: &str) -> Result<(
     Ok(())
 }
 
+pub(super) fn prune_key_wrappings(db: &Connection) -> Result<()> {
+    db.execute(
+        "DELETE FROM ssh_key_wrappings WHERE revision NOT IN (
+            SELECT revision FROM ssh_keys WHERE revision IS NOT NULL
+            UNION SELECT json_extract(value,'$.revision') FROM circle_bin
+            WHERE item LIKE 'key/%' AND json_extract(value,'$.revision') IS NOT NULL
+        )",
+        [],
+    )?;
+    Ok(())
+}
+
 fn capture(w: &Workspace) -> Result<BTreeMap<String, Record>> {
     let rows = snapshot(w)?;
     let mut known = records(&w.circle.db)?;
@@ -213,6 +230,7 @@ fn capture(w: &Workspace) -> Result<BTreeMap<String, Record>> {
         "DELETE FROM circle_bin WHERE reason='deleted' AND created<?1",
         [unix().saturating_sub(30 * 86400)],
     )?;
+    prune_key_wrappings(&tx)?;
     tx.commit()?;
     Ok(known)
 }
@@ -311,10 +329,22 @@ fn apply(db: &Connection, item: &str, value: &Value) -> Result<()> {
         }
         "key" => {
             ensure!(value["id"] == id, "INVALID_ARGUMENT");
-            db.execute("INSERT INTO ssh_keys VALUES(?1,?2,?3,?4,?5,?6)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,sealed=excluded.sealed WHERE fingerprint=excluded.fingerprint",
+            let revision = value["revision"].as_str();
+            let sealed = if let Some(revision) = revision {
+                let wrapped: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ssh_key_wrappings WHERE revision=?1)",
+                    [revision],
+                    |r| r.get(0),
+                )?;
+                ensure!(wrapped, "CREDENTIAL_REQUIRED");
+                STANDARD.decode(text_field(value, "sealed", 1024 * 1024)?)?
+            } else {
+                key_bytes(value)?
+            };
+            db.execute("INSERT INTO ssh_keys(id,name,algorithm,fingerprint,public_key,sealed,revision) VALUES(?1,?2,?3,?4,?5,?6,?7)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name,sealed=excluded.sealed,revision=excluded.revision WHERE fingerprint=excluded.fingerprint",
                 params![id,text_field(value,"name",128)?,text_field(value,"algorithm",128)?,
-                    text_field(value,"fingerprint",128)?,text_field(value,"public_key",65536)?,key_bytes(value)?])?;
+                    text_field(value,"fingerprint",128)?,text_field(value,"public_key",65536)?,sealed,revision])?;
         }
         "reminder" => {
             db.execute("INSERT INTO reminders(id,host_id,title,note,due,created) VALUES(?1,?2,?3,?4,?5,?6)
@@ -363,7 +393,7 @@ pub(super) fn sync_out(w: &mut Workspace, peers: &[String]) -> Result<()> {
         network::sync_send(
             &w.circle,
             peer,
-            json!({"versions":versions,"saved_logins":true}),
+            json!({"versions":versions,"saved_logins":true,"managed_keys":true}),
         )?;
     }
     Ok(())
@@ -374,10 +404,20 @@ fn send_changes(
     peer: &str,
     versions: BTreeMap<String, Clock>,
     saved_logins: bool,
+    managed_keys: bool,
 ) -> Result<()> {
     let known = capture(w)?;
+    let managed: BTreeSet<_> = known
+        .iter()
+        .filter_map(|(item, record)| {
+            item.strip_prefix("key/")
+                .filter(|_| record.value["revision"].is_string())
+                .map(str::to_owned)
+        })
+        .collect();
     let mut updates = BTreeMap::new();
     let mut credentials = BTreeMap::new();
+    let mut key_secrets = BTreeMap::new();
     let mut size = 0;
     // Keep each frame well below the transport ceiling. Send referenced keys
     // before hosts, dependent rows after hosts and deleted keys last.
@@ -389,14 +429,26 @@ fn send_changes(
         _ => 2,
     });
     for (item, record) in ordered {
+        let linked = record.value["key"]
+            .as_str()
+            .is_some_and(|id| managed.contains(id));
+        if !managed_keys
+            && (linked
+                || item
+                    .strip_prefix("key/")
+                    .is_some_and(|id| managed.contains(id)))
+        {
+            continue;
+        }
         if size >= 4 * 1024 * 1024 {
             network::sync_send(
                 &w.circle,
                 peer,
-                json!({"updates":updates,"credentials":credentials}),
+                json!({"updates":updates,"credentials":credentials,"key_secrets":key_secrets}),
             )?;
             updates.clear();
             credentials.clear();
+            key_secrets.clear();
             size = 0;
         }
         if !versions
@@ -411,10 +463,24 @@ fn send_changes(
             for raw in query.query_map([&item], |r| r.get::<_, String>(0))? {
                 outgoing.conflicts.push(serde_json::from_str(&raw?)?);
             }
+            // Only the authenticated transport sees the data keys. Records and conflict
+            // history contain ciphertext and a revision, identical on every device.
+            if let Some(id) = item.strip_prefix("key/") {
+                if !managed_keys {
+                    outgoing.conflicts.retain(|v| v["revision"].is_null());
+                }
+                for value in std::iter::once(&outgoing.value).chain(&outgoing.conflicts) {
+                    if let Some(revision) = value["revision"].as_str() {
+                        let secret = w.catalog.store.ssh_key_secret(id, revision)?;
+                        key_secrets.insert(revision.to_owned(), STANDARD.encode(&*secret));
+                    }
+                }
+            }
             size += item.len() + serde_json::to_vec(&outgoing)?.len() + 8;
             updates.insert(item.clone(), outgoing);
         }
         if let Some(id) = item.strip_prefix("host/")
+            && !linked
             && !record.value.is_null()
             && let Some(cred @ (Credentials::Key { .. } | Credentials::Password { .. })) =
                 w.catalog.keys.get(id)
@@ -442,7 +508,7 @@ fn send_changes(
     network::sync_send(
         &w.circle,
         peer,
-        json!({"updates":updates,"credentials":credentials}),
+        json!({"updates":updates,"credentials":credentials,"key_secrets":key_secrets}),
     )
 }
 
@@ -458,6 +524,7 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
             peer,
             serde_json::from_value(versions.clone())?,
             body["saved_logins"] == true,
+            body["managed_keys"] == true,
         );
     }
     if let Some(acks) = body["acks"].as_object() {
@@ -472,8 +539,8 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
     }
     let updates: BTreeMap<String, Record> = serde_json::from_value(body["updates"].clone())?;
     let mut known = capture(w)?;
-    let mut changed_hosts = vec![];
-    let mut reset_keys = vec![];
+    let mut changed_hosts = BTreeSet::new();
+    let mut reset_keys = BTreeSet::new();
     let mut incoming_versions = BTreeMap::new();
     let tx = w.circle.db.unchecked_transaction()?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
@@ -495,6 +562,13 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
         let prior = known.get(&item);
         if prior.is_some_and(|old| dominates(&old.version, &record.version)) {
             continue;
+        }
+        if let Some(id) = item.strip_prefix("key/") {
+            for value in std::iter::once(&record.value).chain(&record.conflicts) {
+                w.catalog
+                    .store
+                    .receive_ssh_key(&tx, id, value, &body["key_secrets"])?;
+            }
         }
         if prior.is_some_and(|old| dominates(&record.version, &old.version)) {
             tx.execute(
@@ -565,7 +639,7 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                     || old.value["profile"]["port"] != record.value["profile"]["port"]
                     || old.value["key"] != record.value["key"]
             }) {
-                reset_keys.push(id.to_owned());
+                reset_keys.insert(id.to_owned());
                 tx.execute("DELETE FROM circle_vault WHERE id=?1", [id])?;
                 // Pinning the first fingerprint may arrive without a fresh credential packet.
                 tx.execute(
@@ -574,7 +648,19 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
                     params![id, record.value["credential"].as_str()],
                 )?;
             }
-            changed_hosts.push(id.to_owned());
+            changed_hosts.insert(id.to_owned());
+        }
+        // A migration or a replacement certificate can arrive without a host update.
+        if let Some(key) = item.strip_prefix("key/")
+            && prior.is_some_and(|old| old.value["sealed"] != record.value["sealed"])
+        {
+            let mut query = tx.prepare("SELECT host_id FROM host_ssh_keys WHERE key_id=?1")?;
+            for row in query.query_map([key], |r| r.get::<_, String>(0))? {
+                let id = row?;
+                tx.execute("DELETE FROM circle_vault WHERE id=?1", [&id])?;
+                reset_keys.insert(id.clone());
+                changed_hosts.insert(id);
+            }
         }
         if let Some(id) = item
             .strip_prefix("snippet/")
@@ -619,6 +705,11 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
     for id in &changed_hosts {
         if known[&format!("host/{id}")].value.is_null() {
             w.detach_host(id);
+        } else if !w.circle.locked.contains(id)
+            && let Some(key) = w.catalog.store.host_key_id(id)?
+            && let Ok(Some(auth)) = w.catalog.store.open_ssh_key(&key)
+        {
+            w.catalog.keys.insert(id.clone(), auth);
         }
     }
     if !changed_hosts.is_empty() {
@@ -723,6 +814,7 @@ pub(super) fn clear_synced(w: &mut Workspace) -> Result<()> {
         apply(&tx, item, &Value::Null)?;
     }
     tx.execute_batch("DELETE FROM circle_versions; DELETE FROM circle_bin")?;
+    prune_key_wrappings(&tx)?;
     tx.commit()?;
     for id in unlinked {
         w.catalog.keys.remove(&id);
@@ -798,6 +890,7 @@ pub(super) fn restore(w: &mut Workspace, req: &Value) -> Result<Value> {
     record.value = value;
     save(&tx, item, record, false)?;
     tx.execute("DELETE FROM circle_bin WHERE item=?1", [item])?;
+    prune_key_wrappings(&tx)?;
     tx.commit()?;
     if let Some(id) = item.strip_prefix("host/") {
         w.circle.credential_versions.remove(id);

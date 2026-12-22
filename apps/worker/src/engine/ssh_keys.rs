@@ -26,11 +26,6 @@ pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Valu
     } else {
         Some(key_name(req)?)
     };
-    let pass = Zeroizing::new(text_field(req, "key_passphrase", 1024)?.to_owned());
-    ensure!(
-        !pass.trim().is_empty() && pass.chars().count() >= 8,
-        "INVALID_ARGUMENT"
-    );
     let mut key = if op == "ssh_key_import" {
         let pem = Zeroizing::new(text_field(req, "pem", 128 * 1024)?.to_owned());
         let original = req["passphrase"].as_str().filter(|s| !s.is_empty());
@@ -66,13 +61,12 @@ pub(super) async fn create(state: &Shared, req: &Value, op: &str) -> Result<Valu
         passphrase: None,
         certificate: key.certificate,
     };
-    let (_, sealed) = catalog::seal(credential, pass).await?;
     state
         .lock()
         .await
         .catalog
         .store
-        .insert_ssh_key(&summary, &sealed)?;
+        .insert_ssh_key(&summary, &credential)?;
     Ok(summary)
 }
 
@@ -92,11 +86,25 @@ pub(super) async fn resolve(state: &Shared, req: &Value) -> Result<Credentials> 
     let Some(id) = selected(req)? else {
         return catalog::credential(req);
     };
+    let bytes = {
+        let w = state.lock().await;
+        let db = &w.catalog.store;
+        if let Some(credential) = db.open_ssh_key(id)? {
+            return Ok(credential);
+        }
+        db.ssh_key_envelope(id)?.0
+    };
+    // Older entries can only be migrated after the owner has unlocked them once.
     let pass = Zeroizing::new(text_field(&req["auth"], "passphrase", 1024)?.to_owned());
-    let bytes = state.lock().await.catalog.store.ssh_key_secret(id)?;
-    let cred = catalog::unlock(bytes, pass).await?;
+    let cred = catalog::unlock(bytes.clone(), pass).await?;
     ensure!(matches!(cred, Credentials::Key { .. }), "SSH_KEY_INVALID");
     catalog::validate_credential(&cred)?;
+    state
+        .lock()
+        .await
+        .catalog
+        .store
+        .migrate_ssh_key(id, &bytes, &cred)?;
     Ok(cred)
 }
 

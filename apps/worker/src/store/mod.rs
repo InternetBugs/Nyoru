@@ -136,7 +136,8 @@ impl Store {
             id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
             revision TEXT NOT NULL, wrapped BLOB, sealed BLOB,
             CHECK((wrapped IS NULL) = (sealed IS NULL)));
-        CREATE TABLE IF NOT EXISTS ssh_keys(id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, sealed BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS ssh_keys(id TEXT PRIMARY KEY, name TEXT NOT NULL, algorithm TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, sealed BLOB NOT NULL, revision TEXT);
+        CREATE TABLE IF NOT EXISTS ssh_key_wrappings(revision TEXT PRIMARY KEY, wrapped BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS host_ssh_keys(host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE, key_id TEXT NOT NULL REFERENCES ssh_keys(id));
         CREATE TABLE IF NOT EXISTS forgotten(id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, allowed TEXT NOT NULL, verifier TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -168,6 +169,14 @@ impl Store {
                 "ALTER TABLE transfers ADD COLUMN committing INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        // A NULL revision identifies a legacy passphrase-protected age entry.
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ssh_keys') WHERE name='revision')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE ssh_keys ADD COLUMN revision TEXT", [])?;
         }
         // 旧库迁移：原 notes 的 host_id 非空且无 layer 列。FK 关闭期间重建，
         // 旧行按 host 层原样保留；provenance 的引用按表名继续指向新表。

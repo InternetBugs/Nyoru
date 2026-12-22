@@ -26,6 +26,7 @@ Windows 原生窗口使用隔离目录和回环 SSH 服务。[连接测试](../t
 | 离线与重启 | 同一脚本验证重启恢复、联合确认、离线移除、其他设备转交清理回执、保留本机原有主机、退出确认与加入新圈。[删除冲突](../tests/integration/policy.py)单独验证离线修改不会复活已删除主机。 |
 | Windows NSH 原生宿主，临时数据目录 | [配对与 SSH](../tests/desktop/native_peer.py)验证粘贴链接、核对卡片、在另一台 Worker 执行一次输入并返回本机。[联合恢复](../tests/desktop/native_recovery.py)验证单份证明遭拒、两份确认后恢复指定成员的管理权。 |
 | Windows 临时系统凭据与 SSH 夹具 | [系统凭据库](../tests/integration/keychain.py)验证设备自动解锁默认关闭、开启后重启恢复、关闭后重启锁定及清理。[SSH 密钥库](../tests/integration/ssh_keys.py)验证导入、去重、关联、解锁、登录和删除。 |
+| Windows 隔离数据目录、回环 SSH | [密钥库测试](../tests/integration/ssh_keys.py)验证自动加密保存、重启恢复及旧版口令首次解锁迁移。[设备圈测试](../tests/integration/circle.py)的 `--saved-keys` 参数验证三个 Worker 同步未关联密钥、各自加密保存、回收站恢复、手动锁定与离线重启登录。 |
 | Windows 原生私钥导入，隔离数据目录 | [桌面入口](../apps/client/App.tsx)通过 NSH 自动化拖入加密私钥，填写公钥和 OpenSSH 用户证书后保存，使用该条目登录只信任签发方的回环 SSH 夹具。另行粘贴多行私钥并核对指纹。[密钥库集成测试](../tests/integration/ssh_keys.py)验证拒绝不匹配的公钥和证书，以及重启后使用证书登录。 |
 | 界面和静态检查 | NSH 交互夹具验证系统链接参数进入预览、点击前保持待确认、快速输入和本机布局恢复。Web 类型检查和生产构建通过。Docker 管理脚本验证模拟调用参数，Compose 通过 YAML 解析。 |
 

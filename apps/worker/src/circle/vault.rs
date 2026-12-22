@@ -27,6 +27,17 @@ fn seal(db: &Connection, key: &LessSafeKey, id: &str, auth: &Credentials) -> Res
     if !matches!(auth, Credentials::Key { .. } | Credentials::Password { .. }) {
         return Ok(());
     }
+    // The library already protects this key for all of its bound hosts.
+    if matches!(auth, Credentials::Key { .. })
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_ssh_keys h JOIN ssh_keys k ON k.id=h.key_id
+            WHERE h.host_id=?1 AND k.revision IS NOT NULL)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(());
+    }
     let data = Zeroizing::new(serde_json::to_vec(auth)?);
     let blob = encrypt(key, id, &data)?;
     db.execute(

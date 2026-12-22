@@ -266,9 +266,12 @@ impl Catalog {
             {
                 item["saved_login"] = json!(true);
             }
-            if let Some((key_id, name)) = links.get(id) {
-                item["ssh_key_id"] = json!(key_id);
-                item["ssh_key_name"] = json!(name);
+            if let Some(key) = links.get(id) {
+                item["ssh_key_id"] = json!(key.id);
+                item["ssh_key_name"] = json!(key.name);
+                if key.legacy {
+                    item["ssh_key_legacy"] = json!(true);
+                }
             }
             if req["op"] == "prepare" {
                 item["memory"] = self.store.notes(id, actor, service)?;
@@ -297,6 +300,13 @@ impl Catalog {
         Ok(Value::Array(results))
     }
     pub fn restore_saved_logins(&mut self) -> Result<()> {
+        for (host, key) in self.store.host_keys()? {
+            if !key.legacy
+                && let Ok(Some(auth)) = self.store.open_ssh_key(&key.id)
+            {
+                self.keys.insert(host, auth);
+            }
+        }
         for (id, revision) in self.store.login_revisions()? {
             if revision.starts_with(store::logins::SAVED)
                 && let Ok(Some(login)) = self.store.saved_login(&id)

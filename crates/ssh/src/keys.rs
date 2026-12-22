@@ -27,8 +27,15 @@ impl LoginKey {
         certificate: Option<&str>,
     ) -> Result<Self> {
         ensure!(pem.len() <= 128 * 1024, "SSH_KEY_INVALID");
-        let key = decode_secret_key(pem.trim_start_matches('\u{feff}'), passphrase)
-            .map_err(|_| anyhow!("SSH_KEY_INVALID"))?;
+        let key =
+            decode_secret_key(pem.trim_start_matches('\u{feff}'), passphrase).map_err(|error| {
+                match error {
+                    russh::keys::Error::KeyIsEncrypted if passphrase.is_none() => {
+                        anyhow!("SSH_KEY_PASSPHRASE_REQUIRED")
+                    }
+                    _ => anyhow!("SSH_KEY_INVALID"),
+                }
+            })?;
         if let Some(text) = public_key {
             let public = PublicKey::from_openssh(text.trim())
                 .map_err(|_| anyhow!("SSH_PUBLIC_KEY_INVALID"))?;

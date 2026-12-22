@@ -217,6 +217,7 @@ impl Circle {
                 "DELETE FROM circle_grants; DELETE FROM circle_forwards;
                 DELETE FROM circle_versions; DELETE FROM circle_bin;",
             )?;
+            sync::prune_key_wrappings(&tx)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO circle VALUES(1,?1)",

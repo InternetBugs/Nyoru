@@ -1,7 +1,7 @@
 """Three real Workers, one disposable SSH server and loopback-only networking."""
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
 import os
 from pathlib import Path
 import sqlite3
@@ -105,6 +105,39 @@ async def saved_passwords(a, b, c, fixture):
     await until(b, "hosts", lambda hs: any(h["id"] == oid and h.get("saved_login") and h["unlocked"]
                 for h in hs), "remember password on next login")
     print("PASS  per-login keys, offline restart, SSH login and password opt-out", flush=True)
+
+
+async def saved_keys(a, b, c, fixture):
+    endpoint = dict(host="127.0.0.1", port=fixture["port"], username=fixture["username"],
+                    fingerprint=fixture["host_fingerprint"])
+    key = await call(a, "ssh_key_import", pem=fixture["client_private_key"])
+    auth = dict(kind="saved_key", key_id=key["id"])
+    copies = []
+    for node in (a, b, c):
+        await until(node, "ssh_key_list", lambda keys: any(k["id"] == key["id"] for k in keys), "unbound key")
+        with closing(sqlite3.connect(node.home / "workspace.sqlite3")) as db:
+            copies.append(db.execute("SELECT sealed,wrapped FROM ssh_keys JOIN ssh_key_wrappings USING(revision) "
+                                     "WHERE id=?", (key["id"],)).fetchone())
+        check(all(b"PRIVATE KEY" not in p.read_bytes() for p in node.home.glob("workspace.sqlite3*")),
+              "private key in SQLite")
+    check(len({cipher for cipher, _ in copies}) == 1 and len({wrap for _, wrap in copies}) == 3,
+          "expected independent SSH key protection on each device")
+    await call(a, "ssh_key_delete", key_id=key["id"])
+    item = "key/" + key["id"]
+    deleted = await until(b, "circle_bin", lambda rows: any(v["item"] == item for v in rows), "key deletion")
+    await call(b, "circle_restore", item=item, digest=next(v["digest"] for v in deleted if v["item"] == item))
+    host = await call(b, "add_host", **endpoint, name="saved-key", auth=auth)
+    await until(c, "hosts", lambda hs: any(h["id"] == host["id"] and h["unlocked"] for h in hs), "key binding")
+    await call(c, "lock", host_id=host["id"])
+    await call(b, "edit_host", host_id=host["id"], name="renamed")
+    hosts = await until(c, "hosts", lambda hs: any(h["name"] == "renamed" for h in hs), "renamed host")
+    check(not next(h for h in hosts if h["id"] == host["id"])["unlocked"], "lost manual lock")
+    await call(c, "circle_settings", mode="offline")
+    await restart_worker_only(c)
+    session = await call(c, "open", host_id=host["id"])
+    await observe(c.owner, session["session_id"], "PROMPT 1")
+    await call(c, "close", session_id=session["session_id"], epoch=session["epoch"])
+    print("PASS  Unbound SSH key replication, independent wrapping, manual lock and offline SSH", flush=True)
 
 
 async def exercise(a, b, c):
@@ -249,6 +282,7 @@ async def exercise(a, b, c):
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--saved-passwords", action="store_true")
+    parser.add_argument("--saved-keys", action="store_true")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/integration-build/debug")
     options = parser.parse_args()
     base = options.bin_dir.resolve()
@@ -264,13 +298,14 @@ async def main():
                 node.env["NYORU_CIRCLE_LOOPBACK"] = "1"
                 node.env["COMPUTERNAME"] = letter
                 nodes.append(node)
-            if options.saved_passwords:
+            if options.saved_passwords or options.saved_keys:
                 for node in nodes:
                     await start(node)
                 a, b, c = nodes
                 await pair(a, b, a, 2)
                 await pair(a, c, a, 3)
-                await saved_passwords(a, b, c, await a.fixture())
+                scenario = saved_keys if options.saved_keys else saved_passwords
+                await scenario(a, b, c, await a.fixture())
             else:
                 await exercise(*nodes)
 

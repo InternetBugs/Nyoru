@@ -59,12 +59,12 @@ pub(crate) fn decrypt(key: &LessSafeKey, id: &str, blob: &[u8]) -> Result<Zeroiz
 }
 
 pub(crate) struct Login {
-    secret: Zeroizing<Vec<u8>>,
-    sealed: Vec<u8>,
+    pub(super) secret: Zeroizing<Vec<u8>>,
+    pub(super) sealed: Vec<u8>,
 }
 
 impl Login {
-    fn new(id: &str, auth: &Credentials) -> Result<Self> {
+    pub(super) fn new(id: &str, auth: &Credentials) -> Result<Self> {
         let secret = Zeroizing::new(random::<32>()?.to_vec());
         let plain = Zeroizing::new(serde_json::to_vec(auth)?);
         let sealed = encrypt(&key(&secret)?, id, &plain)?;
@@ -84,14 +84,18 @@ impl Login {
     }
 
     pub(crate) fn receive(packet: &Value, revision: &str) -> Result<Self> {
-        let secret = Zeroizing::new(STANDARD.decode(text_field(packet, "key", 44)?)?);
+        Self::from_parts(packet, revision, text_field(packet, "key", 44)?)
+    }
+
+    pub(super) fn from_parts(packet: &Value, revision: &str, secret: &str) -> Result<Self> {
+        let secret = Zeroizing::new(STANDARD.decode(secret)?);
         let sealed = STANDARD.decode(text_field(packet, "sealed", 1024 * 1024)?)?;
         let login = Self { secret, sealed };
         ensure!(revision == login.revision(), "INVALID_ARGUMENT");
         Ok(login)
     }
 
-    fn revision(&self) -> String {
+    pub(super) fn revision(&self) -> String {
         format!("{SAVED}{:x}", Sha256::digest(&self.sealed))
     }
 }
