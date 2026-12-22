@@ -20,7 +20,10 @@ RestartApplications=no
 SetupMutex={#AppId}.setup
 
 [Files]
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "NyoruClose.ps1"; Flags: dontcopy
+Source: "NyoruNativeWindows.cs"; Flags: dontcopy
+Source: "{#PackageDir}\nyoru.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\*"; Excludes: "\nyoru.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{userprograms}\Nyoru"; Filename: "{app}\Nyoru Desktop.exe"; WorkingDir: "{app}"; AppUserModelID: "{#AppId}"
@@ -73,10 +76,57 @@ begin
   end;
 end;
 
+function InstallationBusy: Boolean;
+begin
+  Result := InUse('Nyoru Desktop.exe') or InUse('nyoru-worker.exe') or
+            InUse('nyorud.exe') or InUse('nyoru.exe');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ExitCode: Integer;
+  Params: String;
+begin
+  Result := True;
+  if WizardSilent or (CurPageID <> wpReady) then Exit;
+  if not InstallationBusy then Exit;
+
+  Result := False;
+  { The first command link receives keyboard focus. Enter must preserve sessions. }
+  if TaskDialogMsgBox('Nyoru 正在运行',
+      '更新需要退出此安装目录中的 Nyoru 窗口、命令行和后台服务。' + #13#10#13#10 +
+      '本机后台的 SSH 会话会断开，文件传输和端口转发也会中断。请先保存工作。',
+      mbConfirmation, MB_YESNO, ['保留会话，稍后安装', '关闭会话并继续安装'], 0) <> IDNO then Exit;
+
+  if not FileExists(ExpandConstant('{tmp}\NyoruClose.ps1')) then
+    ExtractTemporaryFile('NyoruClose.ps1');
+  if not FileExists(ExpandConstant('{tmp}\NyoruNativeWindows.cs')) then
+    ExtractTemporaryFile('NyoruNativeWindows.cs');
+  if not FileExists(ExpandConstant('{tmp}\nyoru.exe')) then
+    ExtractTemporaryFile('nyoru.exe');
+  Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+            ExpandConstant('{tmp}\NyoruClose.ps1') + '" -AppDir "' + ExpandConstant('{app}') + '"';
+  WizardForm.NextButton.Enabled := False;
+  WizardForm.NextButton.Caption := '正在关闭…';
+  try
+    if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+        Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+      Result := (ExitCode = 0) and not InstallationBusy;
+  finally
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+    WizardForm.NextButton.Enabled := True;
+  end;
+  if not Result then
+  begin
+    Log(Format('Nyoru shutdown failed (%d)', [ExitCode]));
+    MsgBox('安装文件仍被占用或无法写入。请检查剩余会话和后台进程，退出后再点「安装」。',
+           mbError, MB_OK);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if InUse('Nyoru Desktop.exe') or InUse('nyoru-worker.exe') or
-     InUse('nyorud.exe') or InUse('nyoru.exe') then
-    Result := '安装目录中的程序仍在使用或无法写入。请先保存工作，退出 Nyoru 并停止后台，或重启 Windows 后再安装。';
+  if InstallationBusy then
+    Result := '安装目录中的程序仍在使用或无法写入。请退出 Nyoru 后重试。';
 end;
