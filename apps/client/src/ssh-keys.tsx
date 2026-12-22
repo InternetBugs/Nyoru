@@ -4,7 +4,7 @@ import { Input } from "nsh/base";
 import { Nyoru } from "nyoru-native";
 import { basename } from "path";
 import { fileURLToPath } from "url";
-import { localCall } from "./client";
+import { localCall, RpcError } from "./client";
 import { busy, clearError, identity, peer, refresh, run, showPanel, workspace } from "./session-state";
 import { hostTileIndex, radii, surfaceCardStyle, theme } from "./theme";
 import { hoverLift } from "./motion";
@@ -17,6 +17,7 @@ type SshKey = {
   fingerprint: string;
   public_key: string;
   host_count: number;
+  legacy?: boolean;
 };
 
 export function canManageKeys() {
@@ -115,15 +116,9 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
   const publicKey = signal("");
   const certificate = signal("");
   const original = signal("");
-  const pass = signal("");
-  const repeat = signal("");
+  const needsOriginal = signal(false);
   const problem = computed(() => pem() ? privateKeyError(pem()) : "");
   const ready = () => !!pem() && !problem();
-  function clearPassphrases() {
-    original.set("");
-    pass.set("");
-    repeat.set("");
-  }
   function fileLabel(filename: string) {
     const label = Array.from(filename).slice(0, 64).join("");
     return Buffer.byteLength(label, "utf8") <= 128 ? label : "";
@@ -134,31 +129,36 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
     }
     file.set(filename);
     pem.set(text);
-    clearPassphrases();
+    original.set("");
+    needsOriginal.set(false);
   }
-  cleanup(() => { pem.set(""); clearPassphrases(); });
-  const valid = () => (p.importing ? ready() : !!name().trim()) &&
-    !!pass().trim() && Array.from(pass()).length >= 8 && pass() === repeat();
+  cleanup(() => { pem.set(""); original.set(""); });
+  const valid = () => p.importing ? ready() && (!needsOriginal() || !!original()) : !!name().trim();
   const save = () => run(async () => {
     if (!valid()) return;
     if (Buffer.byteLength(name().trim(), "utf8") > 128) throw new Error("密钥名称过长，请缩短后重试。");
     if (Buffer.byteLength(publicKey(), "utf8") > limit || Buffer.byteLength(certificate(), "utf8") > limit) {
       throw new Error("公钥和证书各自不能超过 128 KiB。");
     }
-    const key = await localCall<SshKey>(p.importing ? "ssh_key_import" : "ssh_key_generate", {
-      name: name().trim() || undefined, key_passphrase: pass(),
-      ...(p.importing ? {
-        pem: pem(), passphrase: original() || undefined,
-        public_key: publicKey().trim() || undefined, certificate: certificate().trim() || undefined,
-      } : {}),
-    });
-    p.added(key);
+    try {
+      const key = await localCall<SshKey>(p.importing ? "ssh_key_import" : "ssh_key_generate", {
+        name: name().trim() || undefined,
+        ...(p.importing ? {
+          pem: pem(), passphrase: original() || undefined,
+          public_key: publicKey().trim() || undefined, certificate: certificate().trim() || undefined,
+        } : {}),
+      });
+      p.added(key);
+    } catch (error) {
+      if (!(error instanceof RpcError) || error.code !== "SSH_KEY_PASSPHRASE_REQUIRED") throw error;
+      needsOriginal.set(true);
+    }
   });
   return <View class={p.importing ? "w-full self-center gap-3.5" : "gap-3 p-5"}
     style={p.importing ? { maxWidth: 344 } : { maxWidth: 540, ...surfaceCardStyle() }}>
     <If when={!p.importing}>
       <Title text="生成 Ed25519 密钥" />
-      <Field autoFocus label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} />
+      <Field autoFocus label="密钥名称" value={name()} set={name.set} max={64} readonly={busy()} submit={save} />
     </If>
     <If when={p.importing}>
       <View class="h-[52px] flex-row items-center gap-2.5 px-4" style={surfaceCardStyle()}>
@@ -195,13 +195,9 @@ function KeyForm(p: { importing: boolean; close: () => void; added: (key: SshKey
     </If>
     <If when={!p.importing || ready()}>
       <View class={p.importing ? "gap-2.5 p-4" : "gap-3"} style={p.importing ? surfaceCardStyle() : undefined}>
-        <If when={p.importing}>
-          <Field compact secret label="原私钥口令，未加密可留空" value={original()} set={original.set} readonly={busy()} />
+        <If when={needsOriginal()}>
+          <Field compact autoFocus secret label="原私钥口令" value={original()} set={original.set} readonly={busy()} submit={save} />
         </If>
-        <Field compact={p.importing} secret label="密钥保管口令，至少 8 个字符" value={pass()} set={pass.set} readonly={busy()} />
-        <Field compact={p.importing} secret label="再次输入密钥保管口令" value={repeat()} set={repeat.set} readonly={busy()} submit={save} />
-        <If when={!!repeat() && repeat() !== pass()}><Note warning text="两次输入的口令不同。" /></If>
-        <If when={!p.importing}><Note text="私钥在本机加密保存。锁定主机或重启后台后，需用保管口令解锁。" /></If>
         <View class="flex-row justify-end gap-2">
           <Action label="取消" disabled={busy()} onPress={p.close} />
           <Action accent={p.importing ? theme().importAccent ?? true : true}
@@ -335,7 +331,7 @@ export function KeyLibrary(p: { width: number }) {
   </Panel>;
 }
 
-export function KeyPicker(p: { id: string; select: (id: string) => void }) {
+export function KeyPicker(p: { id: string; select: (id: string, legacy?: boolean) => void }) {
   const list = signal<SshKey[]>([]);
   const query = signal("");
   const adding = signal(false);
@@ -346,7 +342,7 @@ export function KeyPicker(p: { id: string; select: (id: string) => void }) {
         <Field label="搜索密钥" value={query()} set={query.set} />
       </If>
       <Each of={list().filter(k => k.name.toLowerCase().includes(query().trim().toLowerCase()))} key={k => k.id}>{item =>
-        <KeyTile item={item()} compact active={item().id === p.id} press={() => p.select(item().id)} />}</Each>
+        <KeyTile item={item()} compact active={item().id === p.id} press={() => p.select(item().id, item().legacy)} />}</Each>
       <Action small quiet icon="plus" label="导入私钥到密钥库" disabled={busy()} onPress={() => { p.select(""); adding.set(true); }} />
     </If>
     <If when={adding()}>

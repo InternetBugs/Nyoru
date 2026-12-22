@@ -29,6 +29,7 @@ export type HostSummary = {
   protected?: boolean;
   ssh_key_id?: string;
   ssh_key_name?: string;
+  ssh_key_legacy?: boolean;
 };
 
 export type SessionSummary = {

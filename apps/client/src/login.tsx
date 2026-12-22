@@ -9,6 +9,7 @@ import { Action, Field, Icon, Note } from "./ui";
 export function loginFields(host?: HostSummary) {
   const method = signal(host?.ssh_key_id ? "密钥库" : identity()?.agent_available ? "ssh-agent" : "密码");
   const keyId = signal(host?.ssh_key_id ?? "");
+  const legacy = signal(!!host?.ssh_key_legacy);
   const remember = signal(method() === "密码");
   const saveLabel = () => {
     switch (method()) {
@@ -27,12 +28,12 @@ export function loginFields(host?: HostSummary) {
   const pass = signal("");
   function clear() {
     secret.set(""); show.set(false); key.set(""); file.set(""); path.set("");
-    keyId.set(""); pass.set(""); remember.set(method() === "密码");
+    keyId.set(""); legacy.set(false); pass.set(""); remember.set(method() === "密码");
   }
   cleanup(clear);
   function auth() {
     switch (method()) {
-      case "密钥库": return { kind: "saved_key", key_id: keyId(), passphrase: pass() };
+      case "密钥库": return { kind: "saved_key", key_id: keyId(), ...(legacy() ? { passphrase: pass() } : {}) };
       case "ssh-agent": return { kind: "agent" };
       case "2FA / 交互": return { kind: "keyboard_interactive", answers: [] };
       case "私钥路径": return { kind: "keyfile", path: path().trim(), passphrase: pass() || undefined };
@@ -42,7 +43,7 @@ export function loginFields(host?: HostSummary) {
   }
   function ready() {
     switch (method()) {
-      case "密钥库": return !!keyId() && !!pass();
+      case "密钥库": return !!keyId() && (!legacy() || !!pass());
       case "私钥路径": return !!path().trim();
       case "私钥": return !!key();
       case "密码": return !!secret();
@@ -52,7 +53,7 @@ export function loginFields(host?: HostSummary) {
   function fields() {
     return { auth: auth(), save_credential: saveLabel() ? remember() : undefined };
   }
-  return { method, keyId, remember, saveLabel, secret, show, file, path, pass, clear, auth, ready, fields,
+  return { method, keyId, legacy, remember, saveLabel, secret, show, file, path, pass, clear, auth, ready, fields,
     choose: () => run(async () => {
       const picked = await pickPrivateKey();
       if (!picked) return;
@@ -76,9 +77,9 @@ export function LoginFields(p: { login: ReturnType<typeof loginFields>; temporar
     <If when={l.method() === "密钥库"}>
       <If when={!!p.bound}><Note text={"SSH 密钥 · " + p.bound} /></If>
       <If when={!p.bound}>
-        <KeyPicker id={l.keyId()} select={id => { l.pass.set(""); l.keyId.set(id); }} />
+        <KeyPicker id={l.keyId()} select={(id, legacy) => { l.pass.set(""); l.legacy.set(!!legacy); l.keyId.set(id); }} />
       </If>
-      <If when={!!l.keyId()}><Field secret label="密钥保管口令" value={l.pass()} set={l.pass.set} readonly={busy()} /></If>
+      <If when={l.legacy()}><Field secret label="旧版密钥口令，仅需一次" value={l.pass()} set={l.pass.set} readonly={busy()} /></If>
     </If>
     <If when={l.method() === "ssh-agent"}>
       <Note text={identity()?.agent_available ? "使用本机 ssh-agent 中的密钥登录。" : "未检测到运行中的 ssh-agent，可切换到密码或私钥。"} />
