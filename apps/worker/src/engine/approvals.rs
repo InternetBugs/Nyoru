@@ -51,12 +51,16 @@ pub(super) async fn approvals(
             "NOT_FOUND"
         );
         w.catalog.store.finish(&item.agent, &item.request, &reply)?;
-        w.catalog.store.audit(&actor.id, "approval_deny", &item.id)?;
+        w.catalog
+            .store
+            .audit(&actor.id, "approval_deny", &item.id)?;
         return Ok(json!({"request_id": &item.request, "denied": true}));
     }
     // 占位防并发重复执行：待决才能置为 approved，此后重取得到 RESULT_UNKNOWN。
     ensure!(
-        w.catalog.store.approval_settle(&item.id, "approved", None)?,
+        w.catalog
+            .store
+            .approval_settle(&item.id, "approved", None)?,
         "NOT_FOUND"
     );
     // 执行前重验：授权指纹、授权有效性、目标主机与会话。
@@ -74,7 +78,11 @@ pub(super) async fn approvals(
         }
     }
     if let Some(session) = item.session_id.as_deref() {
-        if !w.sessions.iter().any(|s| s.id == session && s.can_view(&agent)) {
+        if !w
+            .sessions
+            .iter()
+            .any(|s| s.id == session && s.can_view(&agent))
+        {
             return Err(settle_stale(&mut w, &item));
         }
     }
@@ -82,9 +90,18 @@ pub(super) async fn approvals(
         serde_json::from_str(&item.snapshot).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
     let result = if matches!(
         item.op.as_str(),
-        "open" | "exec" | "file_write" | "file_mkdir" | "file_rename" | "file_delete"
-            | "file_upload" | "file_transfer_start" | "file_transfer_chunk"
-            | "file_transfer_finish" | "file_transfer_cancel" | "branch"
+        "open"
+            | "exec"
+            | "file_write"
+            | "file_mkdir"
+            | "file_rename"
+            | "file_delete"
+            | "file_upload"
+            | "file_transfer_start"
+            | "file_transfer_chunk"
+            | "file_transfer_finish"
+            | "file_transfer_cancel"
+            | "branch"
     ) {
         w.in_flight += 1;
         drop(w);
@@ -110,12 +127,8 @@ pub(super) async fn approvals(
         Ok(v) => ok(v),
         Err(e) => safe_error(e),
     };
-    w.catalog
-        .store
-        .approval_store_result(&item.id, &reply)?;
-    w.catalog
-        .store
-        .finish(&item.agent, &item.request, &reply)?;
+    w.catalog.store.approval_store_result(&item.id, &reply)?;
+    w.catalog.store.finish(&item.agent, &item.request, &reply)?;
     if reply["ok"] == true && !matches!(item.op.as_str(), "input" | "resize") {
         let target = inner["session_id"]
             .as_str()
@@ -128,7 +141,10 @@ pub(super) async fn approvals(
     w.catalog
         .store
         .audit(&actor.id, "approval_approve", &item.id)?;
-    let code = reply["code"].as_str().unwrap_or("SERVICE_ERROR").to_string();
+    let code = reply["code"]
+        .as_str()
+        .unwrap_or("SERVICE_ERROR")
+        .to_string();
     if reply["ok"] == true {
         Ok(reply["data"].clone())
     } else {
@@ -146,7 +162,10 @@ pub(super) fn decided(item: &Approval) -> Result<Value> {
             };
             let reply: Value =
                 serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("SERVICE_ERROR"))?;
-            let code = reply["code"].as_str().unwrap_or("SERVICE_ERROR").to_string();
+            let code = reply["code"]
+                .as_str()
+                .unwrap_or("SERVICE_ERROR")
+                .to_string();
             if reply["ok"] == true {
                 Ok(reply["data"].clone())
             } else {
@@ -161,7 +180,10 @@ pub(super) fn decided(item: &Approval) -> Result<Value> {
 /// STALE 落账：授权或目标已变化，不执行原操作。
 pub(super) fn settle_stale(w: &mut Workspace, item: &Approval) -> anyhow::Error {
     let reply = safe_error(anyhow::anyhow!("APPROVAL_STALE"));
-    let _ = w.catalog.store.approval_mark(&item.id, "stale", Some(&reply));
+    let _ = w
+        .catalog
+        .store
+        .approval_mark(&item.id, "stale", Some(&reply));
     let _ = w.catalog.store.finish(&item.agent, &item.request, &reply);
     anyhow::anyhow!("APPROVAL_STALE")
 }

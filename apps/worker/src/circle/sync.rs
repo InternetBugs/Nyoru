@@ -2,7 +2,8 @@
 //! handles. Per-record version vectors distinguish concurrent edits from retries.
 use super::*;
 use crate::{
-    Credentials, Host, catalog, engine::Workspace,
+    Credentials, Host, catalog,
+    engine::Workspace,
     store::logins::{Login, SAVED, TEMPORARY},
 };
 use rusqlite::params;
@@ -359,7 +360,11 @@ pub(super) fn sync_out(w: &mut Workspace, peers: &[String]) -> Result<()> {
     let known = capture(w)?;
     let versions: BTreeMap<_, _> = known.iter().map(|(key, rec)| (key, &rec.version)).collect();
     for peer in peers {
-        network::sync_send(&w.circle, peer, json!({"versions":versions,"saved_logins":true}))?;
+        network::sync_send(
+            &w.circle,
+            peer,
+            json!({"versions":versions,"saved_logins":true}),
+        )?;
     }
     Ok(())
 }
@@ -449,7 +454,10 @@ fn credential_digest(cred: &Credentials, version: &Clock) -> Result<String> {
 pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> {
     if let Some(versions) = body.get("versions") {
         return send_changes(
-            w, peer, serde_json::from_value(versions.clone())?, body["saved_logins"] == true,
+            w,
+            peer,
+            serde_json::from_value(versions.clone())?,
+            body["saved_logins"] == true,
         );
     }
     if let Some(acks) = body["acks"].as_object() {
@@ -639,7 +647,9 @@ pub(super) fn sync_in(w: &mut Workspace, peer: &str, body: Value) -> Result<()> 
             }
             let login = if revision.starts_with(SAVED) {
                 // Older members only relay live credentials. Wait for the matching saved copy.
-                let Some(packet) = entry.get("login") else { continue };
+                let Some(packet) = entry.get("login") else {
+                    continue;
+                };
                 ensure!(
                     host.value["profile"]["protected"] == false && host.value["key"].is_null(),
                     "INVALID_ARGUMENT"

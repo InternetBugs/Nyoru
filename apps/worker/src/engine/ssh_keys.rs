@@ -112,12 +112,15 @@ pub(super) async fn save_login(
     let mut cred = resolve(state, req).await?;
     let pass = req["vault_passphrase"].as_str().filter(|s| !s.is_empty());
     let platform = req["system_keychain"] == true;
-    let save = req.get("save_credential")
+    let save = req
+        .get("save_credential")
         .map(|v| v.as_bool().ok_or_else(invalid))
         .transpose()?;
     if save.is_some() {
         ensure!(
-            !platform && pass.is_none() && key_id.is_none()
+            !platform
+                && pass.is_none()
+                && key_id.is_none()
                 && !matches!(cred, Credentials::KeyboardInteractive { .. }),
             "INVALID_ARGUMENT"
         );
@@ -149,14 +152,25 @@ pub(super) async fn save_login(
     validate_jump(db, &host.id, &host.jump)?;
     if let Some((old, old_key, revision)) = &previous {
         ensure!(
-            db.host(&host.id)? == **old && db.host_key_id(&host.id)? == *old_key
+            db.host(&host.id)? == **old
+                && db.host_key_id(&host.id)? == *old_key
                 && db.login_revision(&host.id)? == *revision,
             "HOST_CHANGED"
         );
-        ensure!(replace || (old_key.is_none() && revision.is_none()), "INVALID_ARGUMENT");
+        ensure!(
+            replace || (old_key.is_none() && revision.is_none()),
+            "INVALID_ARGUMENT"
+        );
     }
     if replace {
-        db.save_login(&host, previous.map(|(old, ..)| old), key_id, sealed, &cred, save)?;
+        db.save_login(
+            &host,
+            previous.map(|(old, ..)| old),
+            key_id,
+            sealed,
+            &cred,
+            save,
+        )?;
     } else {
         db.update_host(&host)?;
     }

@@ -18,8 +18,8 @@ use subtle::ConstantTimeEq;
 mod access;
 mod hosts;
 pub(crate) mod logins;
-mod ssh_keys;
 mod recovery;
+mod ssh_keys;
 
 pub struct Store {
     conn: Connection,
@@ -120,7 +120,9 @@ impl Store {
         let active: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM circle, json_each(state, '$.roster.members') m
                 WHERE m.key=?1 AND json_extract(state,'$.mode') != 'offline')",
-            [id], |row| row.get(0))?;
+            [id],
+            |row| row.get(0),
+        )?;
         ensure!(active, "FORBIDDEN");
         Ok(())
     }

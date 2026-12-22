@@ -1,7 +1,7 @@
 //! 请求分发：Agent 入口、权限裁决与外部操作执行。
 use super::*;
-use anyhow::Context;
 use crate::store::logins::{SAVED, TEMPORARY};
+use anyhow::Context;
 
 #[cfg(feature = "mesh-fixture")]
 pub fn agent_request(
@@ -26,7 +26,12 @@ pub fn agent_request(
 pub async fn process(state: &Shared, e: Envelope, clock: Instant) -> Result<Value> {
     dispatch(state, e, clock, false).await
 }
-pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_peer: bool) -> Result<Value> {
+pub(super) async fn dispatch(
+    state: &Shared,
+    e: Envelope,
+    clock: Instant,
+    from_peer: bool,
+) -> Result<Value> {
     let req = &e.request;
     let op = as_id(&req["op"])?;
     let mut w = state.lock().await;
@@ -106,33 +111,60 @@ pub(super) async fn dispatch(state: &Shared, e: Envelope, clock: Instant, from_p
         value
     } else if peer
         || matches!(
-        op,
-        "ssh_key_generate" | "ssh_key_import" | "probe" | "open" | "quick_open" | "auth_respond" | "exec" | "add_host" | "edit_host" | "unlock"
-            | "file_list" | "file_read" | "file_write"
-            | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-            | "file_download" | "file_transfer_start" | "file_transfer_chunk"
-            | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-            | "resources" | "branch" | "forward_add" | "forward_restore"
-            | "reverse_add" | "dynamic_forward_add" | "backup_export" | "backup_restore"
-    ) {
+            op,
+            "ssh_key_generate"
+                | "ssh_key_import"
+                | "probe"
+                | "open"
+                | "quick_open"
+                | "auth_respond"
+                | "exec"
+                | "add_host"
+                | "edit_host"
+                | "unlock"
+                | "file_list"
+                | "file_read"
+                | "file_write"
+                | "file_mkdir"
+                | "file_rename"
+                | "file_delete"
+                | "file_upload"
+                | "file_download"
+                | "file_transfer_start"
+                | "file_transfer_chunk"
+                | "file_transfer_status"
+                | "file_transfer_finish"
+                | "file_transfer_cancel"
+                | "resources"
+                | "branch"
+                | "forward_add"
+                | "forward_restore"
+                | "reverse_add"
+                | "dynamic_forward_add"
+                | "backup_export"
+                | "backup_restore"
+        )
+    {
         w.in_flight += 1;
         drop(w);
         let value = match op {
             _ if circle => crate::circle::handle(state, req, op).await,
             #[cfg(feature = "mesh-fixture")]
             _ if peer => crate::peer::handle(state, &actor, req, op, clock).await,
-            _ => outside(
-                state,
-                &actor,
-                req,
-                op,
-                clock,
-                &Reauth::Live {
-                    token: &e.token,
-                    web: e.web,
-                },
-            )
-            .await
+            _ => {
+                outside(
+                    state,
+                    &actor,
+                    req,
+                    op,
+                    clock,
+                    &Reauth::Live {
+                        token: &e.token,
+                        web: e.web,
+                    },
+                )
+                .await
+            }
         };
         w = state.lock().await;
         w.in_flight -= 1;
@@ -255,11 +287,23 @@ pub(super) async fn outside(
         actor.local
             || matches!(
                 op,
-                "open" | "exec" | "file_list" | "file_read" | "file_write"
-                    | "file_mkdir" | "file_rename" | "file_delete" | "file_upload"
-                    | "file_download" | "file_transfer_start" | "file_transfer_chunk"
-                    | "file_transfer_status" | "file_transfer_finish" | "file_transfer_cancel"
-                    | "resources" | "branch"
+                "open"
+                    | "exec"
+                    | "file_list"
+                    | "file_read"
+                    | "file_write"
+                    | "file_mkdir"
+                    | "file_rename"
+                    | "file_delete"
+                    | "file_upload"
+                    | "file_download"
+                    | "file_transfer_start"
+                    | "file_transfer_chunk"
+                    | "file_transfer_status"
+                    | "file_transfer_finish"
+                    | "file_transfer_cancel"
+                    | "resources"
+                    | "branch"
                     | "forward_add"
                     | "reverse_add"
             ),
@@ -313,7 +357,11 @@ pub(super) async fn outside(
             let (mut host, link, revision) = {
                 let w = state.lock().await;
                 let store = &w.catalog.store;
-                (store.host(id)?, store.host_key_id(id)?, store.login_revision(id)?)
+                (
+                    store.host(id)?,
+                    store.host_key_id(id)?,
+                    store.login_revision(id)?,
+                )
             };
             ensure!(ssh_keys::selected(req)? == link.as_deref(), "HOST_CHANGED");
             let original = host.clone();
@@ -334,17 +382,34 @@ pub(super) async fn outside(
             }
             let saved = revision.as_ref().is_some_and(|v| v.starts_with(SAVED));
             if req.get("save_credential").is_some() {
-                ensure!(!saved && !host.keychain && !host.protected && link.is_none(), "HOST_CHANGED");
-                return ssh_keys::save_login(state, actor, req, host, Some((&original, link, revision)), reauth).await;
+                ensure!(
+                    !saved && !host.keychain && !host.protected && link.is_none(),
+                    "HOST_CHANGED"
+                );
+                return ssh_keys::save_login(
+                    state,
+                    actor,
+                    req,
+                    host,
+                    Some((&original, link, revision)),
+                    reauth,
+                )
+                .await;
             }
             let cred = if saved {
-                let login = state.lock().await.catalog.store.saved_login(id)?.context("HOST_CHANGED")?;
+                let login = state
+                    .lock()
+                    .await
+                    .catalog
+                    .store
+                    .saved_login(id)?
+                    .context("HOST_CHANGED")?;
                 login.open(id)?
             } else if host.keychain {
-                let bytes = nyoru_vault::platform_load(id)?
-                    .ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
-                let cred: Credentials = serde_json::from_slice(&bytes)
-                    .map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
+                let bytes =
+                    nyoru_vault::platform_load(id)?.ok_or_else(|| anyhow!("KEYCHAIN_MISSING"))?;
+                let cred: Credentials =
+                    serde_json::from_slice(&bytes).map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
                 catalog::validate_credential(&cred).map_err(|_| anyhow!("KEYCHAIN_INVALID"))?;
                 cred
             } else if host.protected {
@@ -360,8 +425,12 @@ pub(super) async fn outside(
             let mut w = state.lock().await;
             let db = &w.catalog.store;
             recheck(db, reauth, req)?;
-            ensure!(db.host(id)? == original && db.host_key_id(id)? == link
-                && db.login_revision(id)? == revision, "HOST_CHANGED");
+            ensure!(
+                db.host(id)? == original
+                    && db.host_key_id(id)? == link
+                    && db.login_revision(id)? == revision,
+                "HOST_CHANGED"
+            );
             if host.fingerprint != original.fingerprint {
                 db.set_fingerprint(id, &host.fingerprint)?;
             }
@@ -380,7 +449,11 @@ pub(super) async fn outside(
             let (existing, link, revision) = {
                 let w = state.lock().await;
                 let store = &w.catalog.store;
-                (store.host(id)?, store.host_key_id(id)?, store.login_revision(id)?)
+                (
+                    store.host(id)?,
+                    store.host_key_id(id)?,
+                    store.login_revision(id)?,
+                )
             };
             check_probed_target(req, &existing)?;
             let name = match req["name"].as_str() {
@@ -429,8 +502,14 @@ pub(super) async fn outside(
             };
             let fingerprint = match req["fingerprint"].as_str().filter(|s| !s.is_empty()) {
                 Some(fp) => {
-                    ensure!(fp.starts_with("SHA256:") && fp.len() == 50, "INVALID_ARGUMENT");
-                    ensure!(existing.fingerprint.is_empty() || existing.fingerprint == fp, "FINGERPRINT_CHANGED");
+                    ensure!(
+                        fp.starts_with("SHA256:") && fp.len() == 50,
+                        "INVALID_ARGUMENT"
+                    );
+                    ensure!(
+                        existing.fingerprint.is_empty() || existing.fingerprint == fp,
+                        "FINGERPRINT_CHANGED"
+                    );
                     fp.to_owned()
                 }
                 None => existing.fingerprint.clone(),
@@ -445,7 +524,15 @@ pub(super) async fn outside(
             updated.jump = jump;
             updated.fingerprint = fingerprint;
             if !req["auth"].is_null() {
-                return ssh_keys::save_login(state, actor, req, updated, Some((&existing, link, revision)), reauth).await;
+                return ssh_keys::save_login(
+                    state,
+                    actor,
+                    req,
+                    updated,
+                    Some((&existing, link, revision)),
+                    reauth,
+                )
+                .await;
             }
             let w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
@@ -455,7 +542,11 @@ pub(super) async fn outside(
             w.sftp_pool.invalidate();
             let unlocked = w.catalog.keys.contains_key(&saved.id);
             let mut result = saved.public(actor, unlocked);
-            if w.catalog.store.login_revision(id)?.is_some_and(|v| v.starts_with(SAVED)) {
+            if w.catalog
+                .store
+                .login_revision(id)?
+                .is_some_and(|v| v.starts_with(SAVED))
+            {
                 result["saved_login"] = json!(true);
             }
             Ok(result)
@@ -465,7 +556,10 @@ pub(super) async fn outside(
             let (host_addr, port) = catalog::endpoint(req)?;
             let username = text_field(req, "username", 128)?;
             let fingerprint = text_field(req, "fingerprint", 100)?;
-            ensure!(fingerprint.starts_with("SHA256:") && fingerprint.len() == 50, "INVALID_ARGUMENT");
+            ensure!(
+                fingerprint.starts_with("SHA256:") && fingerprint.len() == 50,
+                "INVALID_ARGUMENT"
+            );
             let cred = ssh_keys::resolve(state, req).await?;
             let (cols, rows) = crate::session::size(req)?;
             let record = req["record"].as_bool().unwrap_or(false);
@@ -491,7 +585,8 @@ pub(super) async fn outside(
                 nyoru_ssh::ConnectOutcome::Connected(shell) => {
                     let mut w = state.lock().await;
                     recheck(&w.catalog.store, reauth, req)?;
-                    let mut session = Session::live(shell, &eph_host, actor, cols, rows, now(clock));
+                    let mut session =
+                        Session::live(shell, &eph_host, actor, cols, rows, now(clock));
                     if record {
                         let home = w.home.clone();
                         session.start_recording(&home)?;
@@ -505,9 +600,11 @@ pub(super) async fn outside(
                     prompts,
                 } => {
                     let mut w = state.lock().await;
-                    w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                    w.pending_auth
+                        .retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
                     let cid = Uuid::new_v4().simple().to_string();
-                    w.pending_auth.insert(cid.clone(), (Instant::now(), eph_host, pending, record));
+                    w.pending_auth
+                        .insert(cid.clone(), (Instant::now(), eph_host, pending, record));
                     Ok(json!({
                         "auth_pending": true,
                         "challenge_id": cid,
@@ -530,7 +627,8 @@ pub(super) async fn outside(
             ensure!(responses.len() <= 16, "INVALID_ARGUMENT");
             let (started, host, pending, record) = {
                 let mut w = state.lock().await;
-                w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                w.pending_auth
+                    .retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
                 w.pending_auth
                     .remove(cid)
                     .ok_or_else(|| anyhow!("CHALLENGE_EXPIRED"))?
@@ -561,7 +659,8 @@ pub(super) async fn outside(
                 } => {
                     let mut w = state.lock().await;
                     let cid = Uuid::new_v4().simple().to_string();
-                    w.pending_auth.insert(cid.clone(), (Instant::now(), host, pending, record));
+                    w.pending_auth
+                        .insert(cid.clone(), (Instant::now(), host, pending, record));
                     Ok(json!({
                         "auth_pending": true,
                         "challenge_id": cid,
@@ -592,10 +691,7 @@ pub(super) async fn outside(
                     json!({"stdout":result.stdout,"stderr":result.stderr,"exit_code":result.exit_code}),
                 );
             }
-            let (cols, rows) = chain
-                .last()
-                .map(|c| (c.cols, c.rows))
-                .unwrap_or((80, 24));
+            let (cols, rows) = chain.last().map(|c| (c.cols, c.rows)).unwrap_or((80, 24));
             let progress = state.lock().await.start_log(actor, req)?;
             let outcome = nyoru_ssh::connect_with_progress(chain, progress)
                 .await
@@ -621,9 +717,11 @@ pub(super) async fn outside(
                     let mut w = state.lock().await;
                     recheck(&w.catalog.store, reauth, req)?;
                     let host = w.catalog.store.host(id)?;
-                    w.pending_auth.retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
+                    w.pending_auth
+                        .retain(|_, (t, _, _, _)| t.elapsed() < Duration::from_secs(90));
                     let cid = Uuid::new_v4().simple().to_string();
-                    w.pending_auth.insert(cid.clone(), (Instant::now(), host, pending, record));
+                    w.pending_auth
+                        .insert(cid.clone(), (Instant::now(), host, pending, record));
                     Ok(json!({
                         "auth_pending": true,
                         "challenge_id": cid,
@@ -748,11 +846,9 @@ pub(super) async fn outside(
                         .await
                         .map(|_| json!({"written": bytes.len()}))
                 }
-                "file_download" => lease
-                    .client()
-                    .read(path, 2 * 1024 * 1024)
-                    .await
-                    .map(|(data, _)| json!({"content_b64": BASE64.encode(&data), "size": data.len()})),
+                "file_download" => lease.client().read(path, 2 * 1024 * 1024).await.map(
+                    |(data, _)| json!({"content_b64": BASE64.encode(&data), "size": data.len()}),
+                ),
                 "file_list" => lease.client().list(path).await.map(|entries| {
                     json!({"entries": entries
                         .iter()
@@ -767,7 +863,10 @@ pub(super) async fn outside(
                         .collect::<Vec<_>>()})
                 }),
                 "file_read" => {
-                    let max = req["max_bytes"].as_u64().unwrap_or(1024 * 1024).min(16 * 1024 * 1024);
+                    let max = req["max_bytes"]
+                        .as_u64()
+                        .unwrap_or(1024 * 1024)
+                        .min(16 * 1024 * 1024);
                     lease
                         .client()
                         .read(path, max)
@@ -840,9 +939,13 @@ pub(super) async fn outside(
                 bail!("LIMIT_REACHED");
             }
             let fid = Uuid::new_v4().simple().to_string();
-            w.catalog
-                .store
-                .forward_insert(&fid, id, &target_host, target_port as u16, listen_port)?;
+            w.catalog.store.forward_insert(
+                &fid,
+                id,
+                &target_host,
+                target_port as u16,
+                listen_port,
+            )?;
             let (tx, rx) = oneshot::channel::<()>();
             let shared = Arc::new(forwarder);
             let task = tokio::spawn(pump(
@@ -867,7 +970,12 @@ pub(super) async fn outside(
             ensure!(matches!(requested_listen, 0..=65535), "INVALID_ARGUMENT");
             {
                 let w = state.lock().await;
-                if w.dynamic_forwards.iter().filter(|f| f.host_id == id).count() >= 8 {
+                if w.dynamic_forwards
+                    .iter()
+                    .filter(|f| f.host_id == id)
+                    .count()
+                    >= 8
+                {
                     bail!("LIMIT_REACHED");
                 }
             }
@@ -909,9 +1017,18 @@ pub(super) async fn outside(
                     w.catalog.store.forward_list(host_id)?,
                     w.catalog.store.reverse_forward_list(Some(host_id))?,
                     w.catalog.store.dynamic_forward_list(Some(host_id))?,
-                    w.forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
-                    w.reverse_forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
-                    w.dynamic_forwards.iter().map(|f| f.id.clone()).collect::<HashSet<_>>(),
+                    w.forwards
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect::<HashSet<_>>(),
+                    w.reverse_forwards
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect::<HashSet<_>>(),
+                    w.dynamic_forwards
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect::<HashSet<_>>(),
                     chain,
                 )
             };
@@ -919,50 +1036,102 @@ pub(super) async fn outside(
             let mut restored = 0usize;
             let mut failed = 0usize;
             for (fid, target_host, target_port, listen_port) in local_rows {
-                if live_l.contains(&fid) { continue; }
-                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
+                if live_l.contains(&fid) {
+                    continue;
+                }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else {
+                    failed += 1;
+                    continue;
+                };
                 let (Ok(forwarder), Ok(listener)) = (
                     nyoru_ssh::Forwarder::connect(chain).await,
                     TcpListener::bind(("127.0.0.1", listen_port)).await,
-                ) else { failed += 1; continue; };
+                ) else {
+                    failed += 1;
+                    continue;
+                };
                 let (tx, rx) = oneshot::channel::<()>();
-                let task = tokio::spawn(pump(listener, Arc::new(forwarder), target_host, target_port, rx));
+                let task = tokio::spawn(pump(
+                    listener,
+                    Arc::new(forwarder),
+                    target_host,
+                    target_port,
+                    rx,
+                ));
                 let mut w = state.lock().await;
                 if !w.forwards.iter().any(|f| f.id == fid) {
-                    w.forwards.push(ForwardEntry { id: fid, host_id: host_id.to_owned(), task, stop: tx });
+                    w.forwards.push(ForwardEntry {
+                        id: fid,
+                        host_id: host_id.to_owned(),
+                        task,
+                        stop: tx,
+                    });
                     restored += 1;
                 } else {
                     let _ = tx.send(());
                 }
             }
             for (rid, _, remote_port, local_port, _) in reverse_rows {
-                if live_r.contains(&rid) { continue; }
-                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
-                let Ok(forwarder) = nyoru_ssh::Forwarder::connect_reverse(chain, local_port).await else { failed += 1; continue; };
-                if forwarder.listen_remote(remote_port).await.is_err() { failed += 1; continue; }
+                if live_r.contains(&rid) {
+                    continue;
+                }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else {
+                    failed += 1;
+                    continue;
+                };
+                let Ok(forwarder) = nyoru_ssh::Forwarder::connect_reverse(chain, local_port).await
+                else {
+                    failed += 1;
+                    continue;
+                };
+                if forwarder.listen_remote(remote_port).await.is_err() {
+                    failed += 1;
+                    continue;
+                }
                 let (tx, rx) = oneshot::channel::<()>();
                 let shared = Arc::new(forwarder);
-                let task = tokio::spawn(async move { let _ = rx.await; shared.disconnect().await; });
+                let task = tokio::spawn(async move {
+                    let _ = rx.await;
+                    shared.disconnect().await;
+                });
                 let mut w = state.lock().await;
                 if !w.reverse_forwards.iter().any(|f| f.id == rid) {
-                    w.reverse_forwards.push(ForwardEntry { id: rid, host_id: host_id.to_owned(), task, stop: tx });
+                    w.reverse_forwards.push(ForwardEntry {
+                        id: rid,
+                        host_id: host_id.to_owned(),
+                        task,
+                        stop: tx,
+                    });
                     restored += 1;
                 } else {
                     let _ = tx.send(());
                 }
             }
             for (did, _, listen_port, _) in dynamic_rows {
-                if live_d.contains(&did) { continue; }
-                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else { failed += 1; continue; };
+                if live_d.contains(&did) {
+                    continue;
+                }
+                let Ok(chain) = state.lock().await.catalog.chain_for(actor, host_id, 80, 24) else {
+                    failed += 1;
+                    continue;
+                };
                 let (Ok(forwarder), Ok(listener)) = (
                     nyoru_ssh::Forwarder::connect(chain).await,
                     TcpListener::bind(("127.0.0.1", listen_port)).await,
-                ) else { failed += 1; continue; };
+                ) else {
+                    failed += 1;
+                    continue;
+                };
                 let (tx, rx) = oneshot::channel::<()>();
                 let task = tokio::spawn(pump_socks5(listener, Arc::new(forwarder), rx));
                 let mut w = state.lock().await;
                 if !w.dynamic_forwards.iter().any(|f| f.id == did) {
-                    w.dynamic_forwards.push(ForwardEntry { id: did, host_id: host_id.to_owned(), task, stop: tx });
+                    w.dynamic_forwards.push(ForwardEntry {
+                        id: did,
+                        host_id: host_id.to_owned(),
+                        task,
+                        stop: tx,
+                    });
                     restored += 1;
                 } else {
                     let _ = tx.send(());
@@ -988,13 +1157,11 @@ pub(super) async fn outside(
                     w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
                 ensure!(
                     remote_port == 0
-                        || !w.catalog
-                            .store
-                            .reverse_forward_list(Some(id))?
-                            .iter()
-                            .any(|(rid, _, remote, _, _)| {
+                        || !w.catalog.store.reverse_forward_list(Some(id))?.iter().any(
+                            |(rid, _, remote, _, _)| {
                                 *remote == remote_port as u16 && live.contains(rid)
-                            }),
+                            }
+                        ),
                     "INVALID_ARGUMENT"
                 );
             }
@@ -1008,8 +1175,7 @@ pub(super) async fn outside(
                 .map_err(|_| anyhow::anyhow!("REVERSE_BIND_FAILED"))?;
             let mut w = state.lock().await;
             recheck(&w.catalog.store, reauth, req)?;
-            let live: HashSet<String> =
-                w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
+            let live: HashSet<String> = w.reverse_forwards.iter().map(|f| f.id.clone()).collect();
             let dup = w
                 .catalog
                 .store
@@ -1062,7 +1228,9 @@ pub(super) async fn outside(
             let (mut picked, sealed_hosts, keep) = {
                 let w = state.lock().await;
                 let keep = keep.unwrap_or(
-                    w.catalog.store.backup_config()?["keep"].as_u64().unwrap_or(30) as usize,
+                    w.catalog.store.backup_config()?["keep"]
+                        .as_u64()
+                        .unwrap_or(30) as usize,
                 );
                 let all = w.catalog.store.list_hosts()?;
                 let mut picked: Vec<(Host, Option<crate::Credentials>)> = Vec::new();
@@ -1074,8 +1242,9 @@ pub(super) async fn outside(
                         let mut skipped = false;
                         for h in all {
                             // Never include a one-time login or library key in a scheduled backup.
-                            if linked.contains_key(&h.id) || choices.get(&h.id)
-                                .is_some_and(|v| v.starts_with(TEMPORARY)) {
+                            if linked.contains_key(&h.id)
+                                || choices.get(&h.id).is_some_and(|v| v.starts_with(TEMPORARY))
+                            {
                                 skipped = true;
                                 continue;
                             }
@@ -1133,11 +1302,9 @@ pub(super) async fn outside(
                     }))
                 })
                 .collect::<Result<_>>()?;
-            let payload = Zeroizing::new(
-                serde_json::to_vec(&json!({
-                    "format": "nyoru-backup", "version": 1, "created": wall(), "entries": entries,
-                }))?,
-            );
+            let payload = Zeroizing::new(serde_json::to_vec(&json!({
+                "format": "nyoru-backup", "version": 1, "created": wall(), "entries": entries,
+            }))?);
             ensure!(payload.len() <= 4 * 1024 * 1024, "LIMIT_REACHED");
             let bytes = backup_seal(&payload, passphrase)?;
             let path = backup_write(dir, &bytes, wall())?;
@@ -1156,8 +1323,8 @@ pub(super) async fn outside(
             let file = std::fs::read(path).map_err(|_| anyhow::anyhow!("NOT_FOUND"))?;
             ensure!(file.len() <= 8 * 1024 * 1024, "BACKUP_DECRYPT");
             let payload = backup_open(&file, passphrase)?;
-            let payload: Value = serde_json::from_slice(&payload)
-                .map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
+            let payload: Value =
+                serde_json::from_slice(&payload).map_err(|_| anyhow::anyhow!("BACKUP_DECRYPT"))?;
             ensure!(
                 payload["format"] == "nyoru-backup"
                     && payload["version"].as_u64() == Some(BACKUP_VERSION as u64),
@@ -1187,20 +1354,16 @@ pub(super) async fn outside(
                 ensure!(pass.chars().count() >= 8, "INVALID_ARGUMENT");
             }
             // 自描述文件：任何缺字段/坏值都按文件损坏处理。
-            let items: Vec<(Host, crate::Credentials)> = list
-                .iter()
-                .map(backup_entry)
-                .collect::<Result<_>>()?;
+            let items: Vec<(Host, crate::Credentials)> =
+                list.iter().map(backup_entry).collect::<Result<_>>()?;
             let mut rejected: Vec<Value> = Vec::new();
             let accepted: Vec<(Host, crate::Credentials)> = {
                 let w = state.lock().await;
                 let hosts = w.catalog.store.list_hosts()?;
-                let existing_ids: HashSet<String> =
-                    hosts.iter().map(|h| h.id.clone()).collect();
+                let existing_ids: HashSet<String> = hosts.iter().map(|h| h.id.clone()).collect();
                 let existing_names: HashSet<String> =
                     hosts.iter().map(|h| h.name.clone()).collect();
-                let batch_ids: HashSet<String> =
-                    items.iter().map(|(h, _)| h.id.clone()).collect();
+                let batch_ids: HashSet<String> = items.iter().map(|(h, _)| h.id.clone()).collect();
                 let mut seen_ids = HashSet::new();
                 let mut seen_names = HashSet::new();
                 let mut accepted = Vec::new();
@@ -1232,8 +1395,7 @@ pub(super) async fn outside(
             let mut restored: Vec<(Host, Option<Vec<u8>>, crate::Credentials)> = Vec::new();
             if let Some(pass) = vault {
                 for (h, cred) in accepted {
-                    let (c, blob) =
-                        catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
+                    let (c, blob) = catalog::seal(cred, Zeroizing::new(pass.to_owned())).await?;
                     restored.push((h, Some(blob), c));
                 }
             } else {
@@ -1247,7 +1409,11 @@ pub(super) async fn outside(
                 let mut w = state.lock().await;
                 for (mut host, blob, cred) in restored {
                     host.protected = blob.is_some();
-                    if w.catalog.store.save_login(&host, None, None, blob, &cred, None).is_err() {
+                    if w.catalog
+                        .store
+                        .save_login(&host, None, None, blob, &cred, None)
+                        .is_err()
+                    {
                         // id 预检只放过新 id，这里只剩 forgotten 冲突。
                         rejected.push(json!({"id":host.id,"error":"PEER_CONFLICT"}));
                         continue;
@@ -1272,5 +1438,3 @@ pub(super) async fn outside(
         _ => bail!("UNKNOWN_OPERATION"),
     }
 }
-
-

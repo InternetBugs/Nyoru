@@ -162,8 +162,12 @@ impl Store {
             return Ok(());
         }
         let identity = serde_json::to_vec(&(
-            host.host.to_ascii_lowercase(), host.port, &host.username,
-            &host.fingerprint, &host.name, &host.jump,
+            host.host.to_ascii_lowercase(),
+            host.port,
+            &host.username,
+            &host.fingerprint,
+            &host.name,
+            &host.jump,
         ))?;
         let id = format!("{:x}", Sha256::digest(identity))[..32].to_owned();
         let seen: bool = self.conn.query_row(

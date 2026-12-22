@@ -1,7 +1,7 @@
 use crate::{
-    Actor, Credentials, as_id, invalid,
+    Actor, Credentials, as_id,
     catalog::{self, Catalog, Host},
-    safe_error,
+    invalid, safe_error,
     session::Session,
     snippets::Snippets,
     store::{Approval, Store, TransferRecord},
@@ -9,8 +9,8 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use ring::signature::{KeyPair, VerificationAlgorithm};
 use nyoru_protocol::{Envelope, create_private, ok};
+use ring::signature::{KeyPair, VerificationAlgorithm};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,20 +29,20 @@ use zeroize::Zeroizing;
 mod approvals;
 mod circle;
 pub(crate) use circle::circle_request;
+mod backup;
 mod connection;
 mod dispatch;
-mod backup;
 mod import;
 mod resources;
 mod ssh_keys;
 mod transfer;
 
 use approvals::*;
-pub use dispatch::process;
+use backup::*;
 #[cfg(feature = "mesh-fixture")]
 pub use dispatch::agent_request;
+pub use dispatch::process;
 use dispatch::*;
-use backup::*;
 use import::*;
 use resources::*;
 use transfer::*;
@@ -126,7 +126,11 @@ impl FileTransfer {
 
     fn from_record(record: &TransferRecord) -> Result<Self> {
         ensure!(
-            record.id.len() == 32 && record.id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            record.id.len() == 32
+                && record
+                    .id
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             "INVALID_ARGUMENT"
         );
         as_id(&json!(record.host_id))?;
@@ -134,7 +138,10 @@ impl FileTransfer {
         ensure!(record.size <= TRANSFER_LIMIT, "FILE_TOO_LARGE");
         checked_path(&record.path)?;
         if let Some(version) = &record.version {
-            ensure!(!version.is_empty() && version.len() <= 128, "INVALID_ARGUMENT");
+            ensure!(
+                !version.is_empty() && version.len() <= 128,
+                "INVALID_ARGUMENT"
+            );
         }
         if let Some(hash) = &record.expected_sha256 {
             ensure!(
@@ -151,13 +158,21 @@ impl FileTransfer {
                 "INVALID_ARGUMENT"
             );
         } else {
-            ensure!(record.temp_path.is_none() && !record.overwrite && !record.committing
-                && record.version.is_some(), "INVALID_ARGUMENT");
+            ensure!(
+                record.temp_path.is_none()
+                    && !record.overwrite
+                    && !record.committing
+                    && record.version.is_some(),
+                "INVALID_ARGUMENT"
+            );
         }
         let mut previous = None;
         for (start, end) in &record.ranges {
             ensure!(*start < *end && *end <= record.size, "INVALID_ARGUMENT");
-            ensure!(previous.is_none_or(|prev| *start > prev), "INVALID_ARGUMENT");
+            ensure!(
+                previous.is_none_or(|prev| *start > prev),
+                "INVALID_ARGUMENT"
+            );
             previous = Some(*end);
         }
         Ok(Self {
@@ -207,37 +222,114 @@ const APPROVAL_TTL: u64 = 300;
 /// 与本文件及 peer.rs 的分发面一一对应；未知 op 拒绝 INVALID_ARGUMENT。
 const KNOWN_OPS: &[&str] = &[
     // 状态与只读
-    "whoami", "status", "prepare", "hosts", "sessions", "tasks", "session",
-    "operation", "events", "memory", "remember", "connection_log",
+    "whoami",
+    "status",
+    "prepare",
+    "hosts",
+    "sessions",
+    "tasks",
+    "session",
+    "operation",
+    "events",
+    "memory",
+    "remember",
+    "connection_log",
     // 终端与会话
-    "open", "quick_open", "auth_respond", "exec", "input", "resize", "takeover", "claim", "observe",
-    "tail", "search", "wait",
-    "accept", "heartbeat", "close", "handoff", "share", "unshare", "private",
-    "branch", "resources",
+    "open",
+    "quick_open",
+    "auth_respond",
+    "exec",
+    "input",
+    "resize",
+    "takeover",
+    "claim",
+    "observe",
+    "tail",
+    "search",
+    "wait",
+    "accept",
+    "heartbeat",
+    "close",
+    "handoff",
+    "share",
+    "unshare",
+    "private",
+    "branch",
+    "resources",
     // 远程文件
-    "file_list", "file_read", "file_write", "file_mkdir", "file_rename",
-    "file_delete", "file_upload", "file_download",
-    "file_transfer_start", "file_transfer_chunk", "file_transfer_status",
-    "file_transfer_finish", "file_transfer_cancel",
+    "file_list",
+    "file_read",
+    "file_write",
+    "file_mkdir",
+    "file_rename",
+    "file_delete",
+    "file_upload",
+    "file_download",
+    "file_transfer_start",
+    "file_transfer_chunk",
+    "file_transfer_status",
+    "file_transfer_finish",
+    "file_transfer_cancel",
     // 主机与连接
-    "probe", "add_host", "edit_host", "unlock", "lock", "set_host_group", "set_host_tags", "set_host_jump",
-    "forget_host", "import_scan", "import_commit", "system_ssh_scan", "system_known_hosts",
-    "ssh_key_list", "ssh_key_generate", "ssh_key_import", "ssh_key_rename", "ssh_key_delete",
+    "probe",
+    "add_host",
+    "edit_host",
+    "unlock",
+    "lock",
+    "set_host_group",
+    "set_host_tags",
+    "set_host_jump",
+    "forget_host",
+    "import_scan",
+    "import_commit",
+    "system_ssh_scan",
+    "system_known_hosts",
+    "ssh_key_list",
+    "ssh_key_generate",
+    "ssh_key_import",
+    "ssh_key_rename",
+    "ssh_key_delete",
     // 身份与授权
-    "agents", "grant", "web_login", "revoke", "approve_memory",
+    "agents",
+    "grant",
+    "web_login",
+    "revoke",
+    "approve_memory",
     // 恢复、片段、录像、转发、提醒、审批
-    "snippet_list", "snippet_save", "snippet_delete",
-    "dismiss", "shutdown",
-    "recording_list", "recording_read", "recording_delete", "recording_start",
-    "forward_add", "forward_list", "forward_remove", "forward_restore",
-    "reverse_add", "reverse_list", "reverse_remove",
-    "dynamic_forward_add", "dynamic_forward_list", "dynamic_forward_remove",
-    "reminder_list", "reminder_save", "reminder_delete",
-    "approval_list", "approval_decide",
+    "snippet_list",
+    "snippet_save",
+    "snippet_delete",
+    "dismiss",
+    "shutdown",
+    "recording_list",
+    "recording_read",
+    "recording_delete",
+    "recording_start",
+    "forward_add",
+    "forward_list",
+    "forward_remove",
+    "forward_restore",
+    "reverse_add",
+    "reverse_list",
+    "reverse_remove",
+    "dynamic_forward_add",
+    "dynamic_forward_list",
+    "dynamic_forward_remove",
+    "reminder_list",
+    "reminder_save",
+    "reminder_delete",
+    "approval_list",
+    "approval_decide",
     // 扩展管理面
-    "extension_add", "extension_list", "extension_enable", "extension_remove",
+    "extension_add",
+    "extension_list",
+    "extension_enable",
+    "extension_remove",
     // 独立加密备份（Q64）：本机 owner 专属面
-    "backup_export", "backup_restore", "backup_config_get", "backup_config_set",
+    "backup_export",
+    "backup_restore",
+    "backup_config_get",
+    "backup_config_set",
 ];
 
 /// 网络操作后的复核凭据：直连请求重验令牌，审批执行重验授权指纹。
@@ -362,7 +454,6 @@ pub(crate) fn cohort(devices: &Value) -> Result<Vec<String>> {
         .map(|v| Ok(device_id(&v["id"])?.to_owned()))
         .collect()
 }
-
 
 impl Workspace {
     pub fn new(
@@ -524,7 +615,9 @@ impl Workspace {
                 });
                 let mut data = json!({"hosts":hosts,"sessions":sessions,"ambiguous":ambiguous});
                 if ambiguous {
-                    data["hint"] = json!("Multiple hosts matched. Refine the query or choose a host_id before connecting");
+                    data["hint"] = json!(
+                        "Multiple hosts matched. Refine the query or choose a host_id before connecting"
+                    );
                 }
                 Ok(data)
             }
@@ -568,10 +661,15 @@ impl Workspace {
             #[cfg(feature = "mesh-fixture")]
             "recovery_list" | "recovery_set" | "recovery_intake" | "recovery_confirm"
             | "recovery_accept" | "recovery_grant" | "recovery_claim"
-                if actor.owner => self.recovery(req, op),
+                if actor.owner =>
+            {
+                self.recovery(req, op)
+            }
             "events" if actor.local => db.events(),
             "lock" if actor.local => {
-                self.circle.locked.insert(as_id(&req["host_id"])?.to_owned());
+                self.circle
+                    .locked
+                    .insert(as_id(&req["host_id"])?.to_owned());
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
                 self.sftp_pool.invalidate();
                 Ok(json!({"locked":true}))
@@ -652,8 +750,8 @@ impl Workspace {
                 let mut pending = vec![];
                 for (i, item) in list.iter().enumerate() {
                     let line = i + 1;
-                    let hostname = import_hostname(item["hostname"].as_str().unwrap_or(""), line)?
-                        .to_owned();
+                    let hostname =
+                        import_hostname(item["hostname"].as_str().unwrap_or(""), line)?.to_owned();
                     let port = match item.get("port").filter(|v| !v.is_null()) {
                         None => 22,
                         Some(v) => v
@@ -669,7 +767,11 @@ impl Workspace {
                     }
                     let host = Host {
                         id: Uuid::new_v4().simple().to_string(),
-                        name: if label.is_empty() { hostname.clone() } else { label.clone() },
+                        name: if label.is_empty() {
+                            hostname.clone()
+                        } else {
+                            label.clone()
+                        },
                         host: hostname,
                         port,
                         username: user,
@@ -697,16 +799,15 @@ impl Workspace {
             "dismiss" if actor.owner => {
                 let id = as_id(&req["session_id"])?;
                 ensure!(
-                    self.sessions
-                        .iter()
-                        .any(|s| s.id == id && s.ended()),
+                    self.sessions.iter().any(|s| s.id == id && s.ended()),
                     "HOST_BUSY"
                 );
                 self.sessions.retain(|s| s.id != id);
                 Ok(json!({"dismissed":true}))
             }
-            "session" | "input" | "resize" | "takeover" | "claim" | "observe" | "tail" | "search"
-            | "accept" | "heartbeat" | "close" | "handoff" | "share" | "unshare" | "private" => {
+            "session" | "input" | "resize" | "takeover" | "claim" | "observe" | "tail"
+            | "search" | "accept" | "heartbeat" | "close" | "handoff" | "share" | "unshare"
+            | "private" => {
                 let id = as_id(&req["session_id"])?;
                 let s = self
                     .sessions
@@ -793,8 +894,7 @@ impl Workspace {
                         }
                         let dir = home.join("recordings").join(id);
                         if dir.is_dir() {
-                            std::fs::remove_dir_all(&dir)
-                                .map_err(|_| anyhow!("SERVICE_ERROR"))?;
+                            std::fs::remove_dir_all(&dir).map_err(|_| anyhow!("SERVICE_ERROR"))?;
                         }
                         Ok(json!({"deleted": true}))
                     }
@@ -815,11 +915,7 @@ impl Workspace {
             "forward_list" if actor.owner => {
                 let id = as_id(&req["host_id"])?;
                 db.host(id)?;
-                let live: HashSet<&str> = self
-                    .forwards
-                    .iter()
-                    .map(|f| f.id.as_str())
-                    .collect();
+                let live: HashSet<&str> = self.forwards.iter().map(|f| f.id.as_str()).collect();
                 let forwards: Vec<Value> = db
                     .forward_list(id)?
                     .into_iter()
@@ -852,8 +948,11 @@ impl Workspace {
                 if let Some(id) = host_id {
                     db.host(id)?;
                 }
-                let live: HashSet<&str> =
-                    self.reverse_forwards.iter().map(|f| f.id.as_str()).collect();
+                let live: HashSet<&str> = self
+                    .reverse_forwards
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect();
                 let items: Vec<Value> = db
                     .reverse_forward_list(host_id)?
                     .into_iter()
@@ -1019,7 +1118,10 @@ impl Workspace {
             "extension_add" if actor.owner => {
                 let name = text_field(req, "name", 80)?;
                 let entries = req["allowed_ops"].as_array().ok_or_else(invalid)?;
-                ensure!(!entries.is_empty() && entries.len() <= 64, "INVALID_ARGUMENT");
+                ensure!(
+                    !entries.is_empty() && entries.len() <= 64,
+                    "INVALID_ARGUMENT"
+                );
                 let mut ops: Vec<String> = Vec::new();
                 for v in entries {
                     let op = as_id(v)?;
@@ -1045,7 +1147,6 @@ impl Workspace {
     }
 }
 
-
 fn effect(op: &str) -> bool {
     !matches!(
         op,
@@ -1067,8 +1168,12 @@ fn effect(op: &str) -> bool {
             | "heartbeat"
             | "operation"
             | "peer_info"
-            | "device_status" | "circle_info" | "circle_prepare"
-            | "circle_bin" | "circle_preferences_get" | "circle_rules"
+            | "device_status"
+            | "circle_info"
+            | "circle_prepare"
+            | "circle_bin"
+            | "circle_preferences_get"
+            | "circle_rules"
             | "file_list"
             | "file_read"
             | "file_download"
@@ -1115,8 +1220,16 @@ impl Workspace {
         }
         if matches!(
             op,
-            "input" | "resize" | "remember" | "open" | "file_write"
-                | "file_mkdir" | "file_rename" | "file_delete" | "file_upload" | "branch"
+            "input"
+                | "resize"
+                | "remember"
+                | "open"
+                | "file_write"
+                | "file_mkdir"
+                | "file_rename"
+                | "file_delete"
+                | "file_upload"
+                | "branch"
         ) {
             while self.receipts.len() >= 512 {
                 self.receipts.pop_front();
@@ -1144,7 +1257,9 @@ impl Workspace {
             "input" => {
                 let sid = session.ok_or_else(crate::invalid)?;
                 ensure!(
-                    self.sessions.iter().any(|s| s.id == sid && s.can_view(actor)),
+                    self.sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.can_view(actor)),
                     "FORBIDDEN"
                 );
             }
@@ -1156,7 +1271,9 @@ impl Workspace {
             "close" => {
                 let sid = session.ok_or_else(crate::invalid)?;
                 ensure!(
-                    self.sessions.iter().any(|s| s.id == sid && s.can_view(actor)),
+                    self.sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.can_view(actor)),
                     "FORBIDDEN"
                 );
                 req["epoch"].as_u64().ok_or_else(crate::invalid)?;
@@ -1260,7 +1377,6 @@ impl Workspace {
     }
 }
 
-
 #[cfg(feature = "mesh-fixture")]
 impl Workspace {
     /// 就绪（已配置且指定设备数达到法定人数）的恢复配置。
@@ -1284,10 +1400,11 @@ impl Workspace {
         let db = &self.catalog.store;
         match op {
             "recovery_list" => {
-                let (workspace, devices, required) = db.recovery_config()?.map_or(
-                    (Value::Null, Value::Array(Vec::new()), 0),
-                    |(w, d, r)| (json!(w), d, r),
-                );
+                let (workspace, devices, required) = db
+                    .recovery_config()?
+                    .map_or((Value::Null, Value::Array(Vec::new()), 0), |(w, d, r)| {
+                        (json!(w), d, r)
+                    });
                 Ok(json!({
                     "device": self.device.id,
                     "configured": !workspace.is_null(),
@@ -1334,7 +1451,9 @@ impl Workspace {
                 );
                 let devices = Value::Array(devices);
                 db.recovery_config_set(&workspace, &devices, required)?;
-                Ok(json!({"workspace":workspace,"devices":devices,"required":required,"ready":true}))
+                Ok(
+                    json!({"workspace":workspace,"devices":devices,"required":required,"ready":true}),
+                )
             }
             "recovery_intake" => {
                 // 接入设备标识由用户从新设备本地读出后带外录入（1:1 配对
@@ -1343,7 +1462,9 @@ impl Workspace {
                 let (workspace, _devices, required) = self.recovery_ready()?;
                 let id = Uuid::new_v4().simple().to_string();
                 db.recovery_intake_create(&id, &workspace, &device)?;
-                Ok(json!({"intake":id,"workspace":workspace,"device":device,"required":required,"confirmed":[],"granted":false}))
+                Ok(
+                    json!({"intake":id,"workspace":workspace,"device":device,"required":required,"confirmed":[],"granted":false}),
+                )
             }
             "recovery_confirm" => {
                 let intake = as_id(&req["intake"])?;
@@ -1510,7 +1631,12 @@ impl Workspace {
                     "granted_at": grant["granted_at"],
                 });
                 ensure!(
-                    verify_proof(issuer, granted_key, signature, &serde_json::to_string(&body)?),
+                    verify_proof(
+                        issuer,
+                        granted_key,
+                        signature,
+                        &serde_json::to_string(&body)?
+                    ),
                     "FORBIDDEN"
                 );
                 db.recovery_claim(workspace, intake, device, issuer)?;
@@ -1520,7 +1646,6 @@ impl Workspace {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1539,14 +1664,25 @@ mod tests {
 
     #[test]
     fn host_tags_normalize_and_reject_invalid_input() {
-        assert_eq!(catalog::tags_list(&json!(" prod, web ,prod，web ")).unwrap(), "prod,web");
+        assert_eq!(
+            catalog::tags_list(&json!(" prod, web ,prod，web ")).unwrap(),
+            "prod,web"
+        );
         assert_eq!(catalog::tags_list(&json!("")).unwrap(), "");
         assert_eq!(catalog::tags_list(&json!(" , ， ")).unwrap(), "");
         assert!(catalog::tags_list(&json!(7)).is_err());
         assert!(catalog::tags_list(&json!("bad\nline")).is_err());
         let many: Vec<String> = (0..33).map(|i| format!("t{i}")).collect();
         assert!(catalog::tags_list(&json!(many.join(","))).is_err());
-        assert!(catalog::tags_list(&json!((0..32).map(|i| format!("t{i}")).collect::<Vec<_>>().join(","))).is_ok());
+        assert!(
+            catalog::tags_list(&json!(
+                (0..32)
+                    .map(|i| format!("t{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ))
+            .is_ok()
+        );
         assert!(catalog::tags_list(&json!("x".repeat(49))).is_err());
     }
 

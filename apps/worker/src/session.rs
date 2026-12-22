@@ -369,7 +369,12 @@ impl Session {
         let query = text_field(req, "query", 512)?;
         let max = req.get("max_results").and_then(Value::as_u64).unwrap_or(50);
         ensure!((1..=200).contains(&max), "INVALID_ARGUMENT");
-        let mut data = self.display.screen.lock().unwrap().search(query, max as usize);
+        let mut data = self
+            .display
+            .screen
+            .lock()
+            .unwrap()
+            .search(query, max as usize);
         data["session_id"] = json!(self.id);
         data["events"] = json!(self.trail);
         Ok(data)

@@ -117,8 +117,14 @@ impl Store {
 
         // A locked envelope may contain an absolute key path or interactive answers.
         // Record its portability while the credential is still available.
-        let portable = matches!(credential, Credentials::Key { .. } | Credentials::Password { .. });
-        tx.execute("INSERT OR REPLACE INTO circle_auth VALUES(?1,?2)", params![host.id, portable])?;
+        let portable = matches!(
+            credential,
+            Credentials::Key { .. } | Credentials::Password { .. }
+        );
+        tx.execute(
+            "INSERT OR REPLACE INTO circle_auth VALUES(?1,?2)",
+            params![host.id, portable],
+        )?;
         tx.execute("DELETE FROM circle_vault WHERE id=?1", [&host.id])?;
         self.remember_login(&host.id, credential, save)?;
         let had_platform = previous.is_some_and(|h| h.keychain);

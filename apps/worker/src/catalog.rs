@@ -244,15 +244,26 @@ impl Catalog {
             None
         };
         let mut results = vec![];
-        let links = if actor.local { self.store.host_keys()? } else { HashMap::new() };
-        let logins = if actor.local { self.store.login_revisions()? } else { HashMap::new() };
+        let links = if actor.local {
+            self.store.host_keys()?
+        } else {
+            HashMap::new()
+        };
+        let logins = if actor.local {
+            self.store.login_revisions()?
+        } else {
+            HashMap::new()
+        };
         for host in self.store.list_hosts()? {
             if !actor.can_host(&host.id) {
                 continue;
             }
             let id = &host.id;
             let mut item = host.public(actor, self.keys.contains_key(id));
-            if logins.get(id).is_some_and(|v| v.starts_with(store::logins::SAVED)) {
+            if logins
+                .get(id)
+                .is_some_and(|v| v.starts_with(store::logins::SAVED))
+            {
                 item["saved_login"] = json!(true);
             }
             if let Some((key_id, name)) = links.get(id) {
@@ -261,18 +272,15 @@ impl Catalog {
             }
             if req["op"] == "prepare" {
                 item["memory"] = self.store.notes(id, actor, service)?;
-                item["can_open"] =
-                    json!(actor.write && !host.fingerprint.is_empty() && self.keys.contains_key(id));
+                item["can_open"] = json!(
+                    actor.write && !host.fingerprint.is_empty() && self.keys.contains_key(id)
+                );
             }
             // Match only the fields an agent searches by, never serialized
             // response keys or IDs that happen to contain the query text.
             let mut haystack = format!(
                 "{} {} {} {} {}",
-                host.id,
-                host.name,
-                host.host,
-                host.username,
-                host.tags
+                host.id, host.name, host.host, host.username, host.tags
             );
             if let Some(group) = &host.group {
                 haystack.push(' ');
