@@ -18,6 +18,7 @@ use subtle::ConstantTimeEq;
 mod access;
 mod hosts;
 pub(crate) mod logins;
+mod public_status;
 mod recovery;
 mod ssh_keys;
 
@@ -152,6 +153,8 @@ impl Store {
         CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, title TEXT NOT NULL, note TEXT, due INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS extensions(id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_ops TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS backup_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24, keep INTEGER NOT NULL DEFAULT 30, last_run INTEGER, last_result TEXT, last_path TEXT);
+        CREATE TABLE IF NOT EXISTS public_status_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, interval_seconds INTEGER NOT NULL DEFAULT 30);
+        CREATE TABLE IF NOT EXISTS public_status_hosts(host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE, label TEXT NOT NULL, position INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, path TEXT NOT NULL, temp_path TEXT, upload INTEGER NOT NULL, size INTEGER NOT NULL, version TEXT, overwrite INTEGER NOT NULL, expected_sha256 TEXT, ranges TEXT NOT NULL, created INTEGER NOT NULL, committing INTEGER NOT NULL DEFAULT 0);")?;
         #[cfg(feature = "mesh-fixture")]
         conn.execute_batch("

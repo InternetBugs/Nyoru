@@ -776,6 +776,10 @@ pub(super) async fn outside(
             };
             recheck(&state.lock().await.catalog.store, reauth, req)?;
             let mut data = parse_resources(&result.stdout);
+            // 多机仪表盘只需要基础数值，省去逐台探测进程和挂载点的第二次 SSH 连接。
+            if req["summary_only"] == true {
+                return Ok(data);
+            }
             // Q34：辅助程序探测是尽力而为——连接、超时或解析失败都只是
             // 不加 extended，绝不让基础采样失败。
             if let Ok(chain) = state.lock().await.catalog.chain(actor, req) {

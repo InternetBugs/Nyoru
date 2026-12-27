@@ -624,6 +624,8 @@ impl Workspace {
             "operation" => db.outcome(&actor.id, as_id(&req["id"])?),
             "agents" if actor.local => db.agents(),
             "grant" | "web_login" if actor.local => db.grant(req, op == "web_login"),
+            "public_status_get" if actor.local && actor.owner => db.public_status_get(),
+            "public_status_set" if actor.local && actor.owner => db.public_status_set(req),
             "revoke" if actor.local => {
                 let id = as_id(&req["id"])?;
                 db.revoke(id)?;
@@ -1181,6 +1183,7 @@ fn effect(op: &str) -> bool {
             | "import_scan"
             | "snippet_list"
             | "resources"
+            | "public_status_get"
             | "approval_list"
             | "approval_decide"
             | "recovery_list"
@@ -1654,6 +1657,8 @@ mod tests {
     #[test]
     fn write_operations_require_receipts() {
         assert!(effect("backup_config_set"));
+        assert!(effect("public_status_set"));
+        assert!(!effect("public_status_get"));
         assert!(effect("recording_start"));
         assert!(effect("recording_delete"));
         assert!(effect("set_host_tags"));
