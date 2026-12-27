@@ -8,8 +8,72 @@ import { AgentSetup, TestConnection, canSetup, managed, removeSetup } from "./ag
 import { GrantFields, grantFields, hostName, modes, type Agent, type Issued } from "./grant-fields";
 
 type Site = { url: string | null };
+type PublicStatus = { enabled: boolean; interval_seconds: number; hosts: { host_id: string; label: string }[] };
 const active = (a: Agent) => !a.revoked && a.expires > Date.now() / 1000;
 const time = (t: number) => new Date(t * 1000).toLocaleString();
+
+function PublicStatusPanel() {
+  const saved = signal<PublicStatus | null>(null);
+  const draft = signal<PublicStatus["hosts"]>([]);
+  const interval = signal("30");
+  const url = signal("");
+  const selected = (id: string) => draft().find(item => item.host_id === id);
+  function apply(config: PublicStatus) {
+    saved.set(config);
+    draft.set(config.hosts);
+    interval.set(String(config.interval_seconds));
+  }
+  void run(async () => {
+    apply(await call<PublicStatus>("public_status_get"));
+    url.set((await call<Site>("web_status")).url ?? "");
+  });
+  function toggle(id: string) {
+    draft.set(selected(id)
+      ? draft().filter(item => item.host_id !== id)
+      : [...draft(), { host_id: id, label: "" }]);
+  }
+  function rename(id: string, label: string) {
+    draft.set(draft().map(item => item.host_id === id ? { ...item, label } : item));
+  }
+  const save = () => run(async () => {
+    const seconds = Number(interval());
+    if (!Number.isInteger(seconds) || seconds < 15 || seconds > 3600) throw new Error("采样间隔需要在 15 到 3600 秒之间。");
+    const hosts = draft().filter(item => workspace().hosts.some(host => host.id === item.host_id));
+    if (!hosts.length || hosts.length > 64) throw new Error("请选择 1 到 64 台主机。");
+    if (hosts.some(item => !item.label.trim())) throw new Error("请为每台主机填写公开别名。");
+    apply(await call<PublicStatus>("public_status_set", { enabled: true, interval_seconds: seconds, hosts }));
+  });
+  const disable = () => run(async () => {
+    const current = await call<PublicStatus>("public_status_get");
+    apply(await call<PublicStatus>("public_status_set", { ...current, enabled: false }));
+  });
+  return <View class="gap-3">
+    <If when={!!saved()}>
+      <View class="flex-row items-center gap-2">
+        <Title text={saved()?.enabled ? "已启用公开查询" : "公开查询已关闭"} />
+        <If when={!!saved()?.enabled}>
+          <Action small label="关闭公开查询" disabled={busy()} onPress={disable} />
+        </If>
+      </View>
+      <Note warning text="任何人都能查看公开别名、采样时间、CPU、内存、磁盘和网络速率。请在别名中避开地址和账号。" />
+      <Note text="设置只在本机生效。公网访问需要配置同机 HTTPS 反向代理，页面路径为 /status，数据接口为 /status.json。" />
+      <If when={!url()}><Note text="本机 Web 入口已关闭。开启入口后，后台才会开始采样。" /></If>
+      <If when={!!url() && !!saved()?.enabled}><Copy label="复制本机预览地址" value={url() + "/status"} /></If>
+      <Field label="自动采样间隔（秒）" value={interval()} set={interval.set} max={4} />
+      <Title text="选择公开主机" />
+      <If when={!workspace().hosts.length}><Note text="先在主机库添加 SSH 主机。" /></If>
+      <Each of={workspace().hosts} key={host => host.id}>{host =>
+        <View class="gap-2">
+          <Action small label={host().name + (host().unlocked ? "" : " · 已锁定")} selected={!!selected(host().id)} onPress={() => toggle(host().id)} />
+          <If when={!!selected(host().id)}>
+            <Field label={"公开别名 · " + host().name} value={selected(host().id)?.label ?? ""} set={value => rename(host().id, value)} max={64} />
+          </If>
+        </View>}
+      </Each>
+      <Action accent label={saved()?.enabled ? "保存公开设置" : "保存并开启公开查询"} disabled={busy() || !draft().length} onPress={save} />
+    </If>
+  </View>;
+}
 
 export function Access() {
   const agents = signal<Agent[]>([]);
@@ -56,7 +120,7 @@ export function Access() {
           <Action small icon="plug" label="Agent 接入向导" accent={tab() !== "Agent 接入向导"} selected={tab() === "Agent 接入向导"}
             disabled={busy()} onPress={() => select("Agent 接入向导")} />
         </If>
-        <Each of={["已授权", "授权 Agent", "Web 入口"]}>{t =>
+        <Each of={["已授权", "授权 Agent", "Web 入口", ...(identity()?.local && identity()?.owner && !identity()?.demo ? ["公网状态"] : [])]}>{t =>
         <Action small label={t()} selected={tab() === t()} disabled={busy()} onPress={() => select(t())} />}
       </Each></View>
       <If when={canSetup() && tab() === "Agent 接入向导"}>
@@ -121,6 +185,7 @@ export function Access() {
           site.set(await call<Site>(site()?.url ? "web_stop" : "web_start"));
         })} />
       </If>
+      <If when={tab() === "公网状态"}><PublicStatusPanel /></If>
     </If>
   </Panel>;
 }

@@ -14,6 +14,7 @@ import { Backups } from "./backup";
 import { Extensions } from "./extensions";
 import { RecoveryPanel } from "./recovery";
 import { Memories, Resources, Snippets } from "./context";
+import { MonitorDashboard } from "./monitor";
 import { AuthPromptDialog, Connect, HostSessions, ManageHost, ImportHosts, currentHost } from "./hosts";
 import { Reminders, Tunnels } from "./host-tools";
 import { controllerLabel, hostReady, hostTags, hostTarget, sessionLabel, type HostSummary, type SessionSummary } from "./model";
@@ -40,7 +41,7 @@ const libraryGroup = signal("");
 const libraryTag = signal("");
 const libraryView = signal<LibraryView>("grid");
 
-const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys", "connecting"]);
+const viewModals = new Set(["inbox", "access", "log", "devices", "preferences", "backups", "extensions", "recovery", "ssh-keys", "connecting", "monitor"]);
 const drawerModals = new Set(["files", "memory", "resources", "collab", "host", "add-host"]);
 const isSnippetDrawer = () => modal() === "snippets" && !!selected() && !viewingHome();
 const currentPanelMode = (): PanelMode => {
@@ -623,6 +624,7 @@ function Sidebar() {
                 onPress={() => { filter.set(""); filterLibrary(item().id); }}
               />
             }</Each>
+            <If when={!peer()}><SidebarToolItem icon="activity" id="nav-monitor" label="服务器监控" selected={modal() === "monitor"} onPress={() => openTool("monitor")} /></If>
           </View>
           <If when={!!query()}>
             <View class="gap-1">
@@ -1304,6 +1306,7 @@ function GlobalViews() {
     <If when={modal() === "access"}><Access /></If>
     <If when={modal() === "log"}><ActivityLog /></If>
     <If when={modal() === "inbox"}><Inbox /></If>
+    <If when={modal() === "monitor"}><MonitorDashboard /></If>
   </>;
 }
 
