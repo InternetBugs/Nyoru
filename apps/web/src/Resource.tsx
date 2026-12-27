@@ -96,65 +96,79 @@ function Metrics({t,sample:s}:{t:Shared['t'];sample:Sample}) {
   </>
 }
 
-type MonitorRow = { sample?: Sample; at: number; history: number[] }
+type MonitorReading = {
+  status:'online'|'unavailable'|'pending'|'locked'|'unverified'|'disabled'
+  sampled_at?:number; code?:string; sample?:Sample; history?:number[]
+}
+type MonitorReadings = Record<string,MonitorReading>
+
+function probeError(code:string|undefined,t:Shared['t']) {
+  if(code==='RESOURCES_FAILED') return t('采样失败，无法读取主机资源。','Sampling failed. Host resources could not be read.')
+  if(code==='SSH_TIMEOUT') return t('连接超时，请检查网络或跳板链。','Connection timed out. Check the network or jump chain.')
+  if(code==='CREDENTIAL_REQUIRED'||code==='FORBIDDEN') return t('凭据不可用，请重新解锁该主机。','Credentials unavailable. Unlock this host again.')
+  return code?t('采样失败（'+code+'）。','Sampling failed ('+code+').'):t('采样失败。','Sampling failed.')
+}
+
+function probeStatus(reading:MonitorReading|undefined,t:Shared['t']) {
+  switch(reading?.status){
+    case 'online': return {label:t('在线','Online'),tone:'mint'}
+    case 'unavailable': return {label:t('采样失败','Unavailable'),tone:'amber'}
+    case 'locked': return {label:t('凭据已锁定','Locked'),tone:'amber'}
+    case 'unverified': return {label:t('等待核对指纹','Verify fingerprint'),tone:'amber'}
+    case 'disabled': return {label:t('已关闭探测','Probing off'),tone:''}
+    default: return {label:t('采样中…','Sampling…'),tone:''}
+  }
+}
 
 export function ServerMonitor({call,close,t,hosts,details}:Shared & {details:(host:Host)=>void}) {
-  const [readings, setReadings] = useState<Record<string,MonitorRow>>({})
+  const [readings, setReadings] = useState<MonitorReadings>({})
   const [busy, setBusy] = useState(false)
+  const [toggling, setToggling] = useState<Record<string,boolean>>({})
+  const [error, setError] = useState('')
   const refresh = useRef<() => void>(() => {})
   // The workspace replaces host objects on every poll. Restart only when targets change.
   const ready = (host:Host) => host.unlocked && host.fingerprint !== ''
   const targets = hosts.filter(ready).map(host => host.id).join(',')
   useEffect(() => {
     let stopped = false
-    let running = false
-    async function sampleAll() {
-      if (stopped || running) return
-      running = true
-      setBusy(true)
-      const queue = targets ? targets.split(',') : []
-      let index = 0
-      async function sampleNext() {
-        while (!stopped && index < queue.length) {
-          const id = queue[index++]
-          let sample: Sample | undefined
-          try {
-            const data = await call<Sample>('resources', {host_id:id, summary_only:true})
-            if (Object.values(data).some(Number.isFinite)) sample = data
-          } catch {
-            // Only this host is unavailable. Keep sampling the remaining hosts.
-          }
-          if (stopped) return
-          const at = Date.now()
-          setReadings(previous => {
-            const history = previous[id]?.history ?? []
-            const cpu = sample?.cpu_percent
-            return {...previous, [id]:{
-              sample, at, history:cpu == null ? history : [...history.slice(-17),cpu],
-            }}
-          })
-        }
+    async function load() {
+      if (stopped) return
+      try {
+        const next = await call<MonitorReadings>('monitor_list')
+        if (!stopped) { setReadings(next); setError('') }
+      } catch (cause) {
+        if (!stopped) setError(describe(cause,t))
       }
-      await Promise.all(Array.from({length:Math.min(4,queue.length)},sampleNext))
-      running = false
-      if (!stopped) setBusy(false)
+    }
+    async function sampleAll() {
+      if (stopped) return
+      setBusy(true)
+      try {
+        await call('monitor_refresh')
+        await load()
+      } catch (cause) {
+        if (!stopped) setError(describe(cause,t))
+      } finally {
+        if (!stopped) setBusy(false)
+      }
     }
     refresh.current = sampleAll
-    void sampleAll()
-    const timer = setInterval(sampleAll,15000)
+    void load()
+    const timer = setInterval(() => { void load() },15000)
     return () => { stopped = true; clearInterval(timer) }
-  },[call,targets])
+  },[call,t,targets])
 
   const online = hosts.filter(host => ready(host) && readings[host.id]?.sample).length
   return <Dialog t={t} close={close} title={t('服务器监控','Server monitoring')} wide>
     <div className="stack monitor">
       <div className="res-meta">
         <strong>{online} / {hosts.length} {t('台在线','online')}</strong>
-        <small>{t('每 15 秒采样','Samples every 15 s')}</small>
+        <small>{t('后台每 15 秒采样','Background samples every 15 s')}</small>
         <button className="end" disabled={busy || !targets} onClick={()=>refresh.current()}>
           {busy ? <Spin/> : <RotateCcw/>}{t('刷新','Refresh')}
         </button>
       </div>
+      {error && <p className="error" role="alert">{error}</p>}
       {!hosts.length && <p>{t('还没有服务器。','No servers yet.')}</p>}
       {hosts.map(host => {
         const reading = ready(host) ? readings[host.id] : undefined
@@ -165,19 +179,27 @@ export function ServerMonitor({call,close,t,hosts,details}:Shared & {details:(ho
         return <article className="well" key={host.id}>
           <div className="row">
             <strong>{host.name}</strong>
-            <span className={reading?.sample ? 'mint' : 'amber'}>{status}</span>
-            {ready(host) && <button className="quiet end" onClick={()=>details(host)}>{t('详情','Details')}</button>}
+            <span className={status.tone}>{status.label}</span>
+            <button className="quiet end" disabled={!!toggling[host.id]} onClick={()=>void toggle(host,!off)}>
+              {off ? t('开启探测','Enable probing') : t('关闭探测','Disable probing')}
+            </button>
+            <button className="quiet" onClick={()=>details(host)}>{t('详情','Details')}</button>
           </div>
-          {reading?.sample && <>
+          {reading?.status === 'online' && reading.sample && <>
             <Metrics sample={reading.sample} t={t}/>
             <div className="row">
               <small>{t('CPU 趋势','CPU trend')}</small>
-              <div className="cpu-history">{reading.history.map((cpu,index) =>
+              <div className="cpu-history">{(reading.history ?? []).map((cpu,index) =>
                 <i key={index} title={num(cpu,1)+'%'} style={{height:Math.max(2,Math.min(100,cpu))+'%'}}/>
               )}</div>
-              <small>{new Date(reading.at).toLocaleTimeString()}</small>
+              <small>{reading.sampled_at ? new Date(reading.sampled_at*1000).toLocaleTimeString() : dash}</small>
             </div>
           </>}
+          {off && <p>{t('探测已关闭，不会自动采样，也不会出现在公网状态中。','Probing is off. This host is not sampled and is hidden from public status.')}</p>}
+          {reading?.status === 'locked' && <p>{t('解锁凭据后会自动开始采样。','Sampling starts automatically once credentials are unlocked.')}</p>}
+          {reading?.status === 'unverified' && <p>{t('请先核对主机指纹。','Verify the host fingerprint first.')}</p>}
+          {reading?.status === 'unavailable' && <p className="error">{probeError(reading.code,t)}</p>}
+          {!reading && <p>{t('正在等待后台首次采样。','Waiting for the first background sample.')}</p>}
         </article>
       })}
     </div>
