@@ -1,5 +1,8 @@
 //! Loopback HTTP gateway. No cookies, cross-origin API or runtime file root.
 mod agent;
+mod status;
+
+pub(crate) use status::PublicStatus;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -36,6 +39,8 @@ pub struct Gateway {
 }
 
 struct Running {
+    public: Arc<PublicStatus>,
+    monitor: JoinHandle<()>,
     url: String,
     stop: watch::Sender<()>,
     server: JoinHandle<io::Result<()>>,
@@ -55,6 +60,10 @@ impl Gateway {
         if let Some(current) = running.as_ref().filter(|x| !x.server.is_finished()) {
             return Ok(current.url.clone());
         }
+        if let Some(previous) = running.take() {
+            previous.monitor.abort();
+        }
+        let public = Arc::new(PublicStatus::default());
         let socket = TcpListener::bind(address).await?;
         let local = socket.local_addr()?;
         let url = format!("http://{local}");
@@ -62,22 +71,27 @@ impl Gateway {
         let gate = shutdown.clone();
         // The per-request gate also closes old keep-alive connections with a
         // partial body. A fresh listener always gets a separate stop signal.
-        let app = router(relay, local, self.proxy.clone(), self.agent_only).layer(middleware::from_fn(
-            move |req: Request, next: Next| {
-                let mut gate = gate.clone();
-                async move {
-                    tokio::select! {
-                        biased;
-                        _ = gate.changed() => fail(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "RESULT_UNKNOWN",
-                            "HTTP access stopped. Check state before continuing. Do not retry writes.",
-                        ),
-                        response = next.run(req) => response,
-                    }
+        let app = router(
+            relay.clone(),
+            local,
+            self.proxy.clone(),
+            self.agent_only,
+            public.clone(),
+        )
+        .layer(middleware::from_fn(move |req: Request, next: Next| {
+            let mut gate = gate.clone();
+            async move {
+                tokio::select! {
+                    biased;
+                    _ = gate.changed() => fail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "RESULT_UNKNOWN",
+                        "HTTP access stopped. Check state before continuing. Do not retry writes.",
+                    ),
+                    response = next.run(req) => response,
                 }
-            },
-        ));
+            }
+        }));
         let server = tokio::spawn(async move {
             axum::serve(socket, app)
                 .with_graceful_shutdown(async move {
@@ -86,6 +100,8 @@ impl Gateway {
                 .await
         });
         *running = Some(Running {
+            monitor: tokio::spawn(status::monitor(relay, public.clone())),
+            public,
             url: url.clone(),
             stop,
             server,
@@ -102,12 +118,27 @@ impl Gateway {
             .map(|x| x.url.clone())
     }
 
+    // A revoked selection must be gone before the owner receives the write receipt.
+    pub async fn reload_status(&self, relay: Arc<Relay>) {
+        let mut running = self.running.lock().await;
+        if let Some(current) = running.as_mut() {
+            current.monitor.abort();
+            let _ = (&mut current.monitor).await;
+            *current.public.write().await = None;
+            current.monitor = tokio::spawn(status::monitor(relay, current.public.clone()));
+        }
+    }
+
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
         if let Some(Running {
-            stop, mut server, ..
+            stop,
+            mut server,
+            monitor,
+            ..
         }) = running.take()
         {
+            monitor.abort();
             drop(stop);
             // A slow reader must not block the owner's ability to turn off HTTP.
             if timeout(Duration::from_secs(2), &mut server).await.is_err() {
@@ -233,6 +264,7 @@ pub fn router(
     address: SocketAddr,
     proxy: Option<String>,
     agent_only: bool,
+    public: Arc<PublicStatus>,
 ) -> Router {
     let origins = Origins {
         local: match address.port() {
@@ -257,8 +289,12 @@ pub fn router(
             .fallback(get(static_file))
     };
     routes
+        .route("/status", get(status::read))
+        .route("/status.js", get(status::read))
+        .route("/status.json", get(status::read))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(origins, guard))
+        .layer(Extension(public))
         .with_state(relay)
 }
 

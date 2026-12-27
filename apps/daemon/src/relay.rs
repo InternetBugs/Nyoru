@@ -142,7 +142,15 @@ impl Relay {
             };
             return ok(json!({"url":url}));
         }
-        self.forward(&envelope.token, request, false).await
+        let affects_status = matches!(
+            op,
+            "public_status_set" | "forget_host" | "lock" | "unlock" | "edit_host"
+        ) && self.is_owner(&envelope.token);
+        let reply = self.forward(&envelope.token, request, false).await;
+        if affects_status && (reply["ok"] == true || reply["code"] == "RESULT_UNKNOWN") {
+            gateway.reload_status(self.clone()).await;
+        }
+        reply
     }
 
     fn is_owner(&self, token: &str) -> bool {
@@ -177,7 +185,7 @@ impl Relay {
         }
         if matches!(
             request["op"].as_str(),
-            Some("web_login" | "grant" | "shutdown")
+            Some("web_login" | "grant" | "shutdown" | "public_status_get" | "public_status_set")
         ) && (web || !self.is_owner(token))
         {
             return error("FORBIDDEN", "This action requires the local owner");

@@ -30,7 +30,8 @@ async function offline(request, navigate) {
 self.addEventListener('fetch', e => {
   const request = e.request
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return
-  if (request.url.includes('/v1/')) return
+  const path = new URL(request.url).pathname
+  if (path.startsWith('/v1/') || ['/status', '/status.js', '/status.json'].includes(path)) return
   const navigate = request.mode === 'navigate'
   e.respondWith(
     fetch(request).then(fresh => {

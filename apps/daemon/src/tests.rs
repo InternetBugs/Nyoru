@@ -35,6 +35,7 @@ impl Lab {
         let mut listener = Listener::bind(&home, Service::Worker).unwrap();
         let owner = secret_file(&home, "owner.token", true).unwrap();
         let worker = secret_file(&home, "worker.token", true).unwrap();
+        let owner_for_monitor = owner.clone();
         let (tx, received) = mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
             loop {
@@ -45,6 +46,11 @@ impl Lab {
                         "instance_id":"connector", "owner":false, "local":false, "role":"operate"
                     })),
                     "whoami" => ok(json!({"local":true})),
+                    "public_status_get" if envelope.token == owner_for_monitor && !envelope.web => {
+                        // Background configuration reads are independent of HTTP client requests.
+                        let _ = send(&mut peer, &ok(json!({"enabled":false}))).await;
+                        continue;
+                    }
                     "tasks" => ok(json!([{"session_id":"S1"},{"session_id":"S2"}])),
                     "memory" => {
                         ok(json!({"notes":[format!("internal {}", envelope.worker_token)]}))
@@ -86,7 +92,13 @@ impl Lab {
     }
 
     async fn http(&mut self) -> Router {
-        web::router(self.relay().await, HOST.parse().unwrap(), None, false)
+        web::router(
+            self.relay().await,
+            HOST.parse().unwrap(),
+            None,
+            false,
+            Arc::new(web::PublicStatus::default()),
+        )
     }
 
     async fn daemon(&mut self, web: bool) -> (JoinHandle<Result<()>>, Option<String>) {
@@ -194,6 +206,7 @@ async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
         HOST.parse().unwrap(),
         Some("https://test.invalid".into()),
         true,
+        Arc::new(web::PublicStatus::default()),
     );
     let mut schema = lab.request("GET", "/openapi.json", "");
     schema.headers_mut().remove(header::AUTHORIZATION);
@@ -259,6 +272,61 @@ async fn connector_exposes_the_same_ssh_tools_over_openapi_and_mcp() {
         exec["data"],
         json!({"op":"exec","command":"pwd","host_id":"h","request_id":"1"})
     );
+}
+
+#[tokio::test]
+async fn public_status_is_opt_in_and_works_on_headless_listeners() {
+    let mut lab = Lab::new();
+    let relay = lab.relay().await;
+    for agent_only in [true, false] {
+        let public = Arc::new(web::PublicStatus::default());
+        let app = web::router(
+            relay.clone(),
+            HOST.parse().unwrap(),
+            Some("https://test.invalid".into()),
+            agent_only,
+            public.clone(),
+        );
+        let get = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, "test.invalid")
+                .header(header::ORIGIN, "https://test.invalid")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let paths = ["/status", "/status.js", "/status.json"];
+        for path in paths {
+            request(&app, get(path), Status::NOT_FOUND).await;
+        }
+        *public.write().await = Some(json!({"enabled":true,"hosts":[]}));
+        for (path, content_type) in
+            paths
+                .into_iter()
+                .zip(["text/html", "text/javascript", "application/json"])
+        {
+            let reply = app.clone().oneshot(get(path)).await.unwrap();
+            assert_eq!(reply.status(), Status::OK);
+            assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(
+                reply.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with(content_type)
+            );
+        }
+        request(&app, get("/v1/whoami"), Status::UNAUTHORIZED).await;
+        let mut cross_origin = get("/status.json");
+        cross_origin
+            .headers_mut()
+            .insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
+        request(&app, cross_origin, Status::FORBIDDEN).await;
+    }
+    for op in ["public_status_get", "public_status_set"] {
+        let reply = relay.browser(&lab.agent, json!({"op":op})).await;
+        assert_eq!(reply["code"], "FORBIDDEN");
+    }
+    lab.no_forward().await;
 }
 
 #[tokio::test]
@@ -468,6 +536,7 @@ async fn static_site_and_proxy_use_exact_host_origin_pairs() {
         HOST.parse().unwrap(),
         Some("https://web.invalid".into()),
         false,
+        Arc::new(web::PublicStatus::default()),
     );
     for (host, origin, allowed) in [
         (HOST, ORIGIN, true),

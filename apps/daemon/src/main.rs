@@ -21,7 +21,7 @@ struct Args {
     #[arg(long, value_parser = loopback, value_name = "IP:PORT")]
     web: Option<SocketAddr>,
 
-    /// Serve only SSH connector tools, with a separate Agent token per instance.
+    /// Serve SSH connector tools and optional public status without the browser workspace.
     #[arg(long, requires = "web")]
     agent_only: bool,
 

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>服务器状态 · Nyoru</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 14px Inter, "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+      font-variant-numeric: tabular-nums;
+      color: #eef0fa;
+      background: #11131c;
+      --dim: #a6adc6;
+      --line: #303444;
+      --good: #83e2c1;
+      --alert: #ff99a9;
+      --busy: #f1c686;
+    }
+    * { box-sizing: border-box }
+    body, h1, h2, p { margin: 0 }
+    main { width: min(1160px, 100%); margin: auto; padding: clamp(26px, 6vw, 76px) clamp(16px, 4vw, 52px) }
+    header, .summary, .network, .head, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+    header, .head, footer { justify-content: space-between }
+    h1 { font-size: clamp(24px, 4vw, 32px); letter-spacing: -.03em }
+    h1 span { color: #bbb2ff; margin-right: .45em }
+    h2 { font-size: 17px; overflow-wrap: anywhere }
+    .summary { margin: 18px 0 26px; gap: 8px 22px }
+    .summary, small, footer, .metric span, .network { color: var(--dim) }
+    .summary b { color: var(--good); font-size: 16px }
+    #grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)) }
+    article { background: #1a1d2a; border: 1px solid var(--line); border-radius: 16px; padding: 21px; min-width: 0 }
+    .state { color: var(--busy); font-size: 13px; white-space: nowrap }
+    .state::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; background: currentColor; border-radius: 50% }
+    .online { color: var(--good) }
+    .unavailable, #issue { color: var(--alert) }
+    .metric { display: grid; grid-template-columns: 46px 1fr auto; gap: 8px; align-items: center; margin-top: 20px }
+    .metric b { text-align: right; font-weight: 500; overflow-wrap: anywhere }
+    .metric small { min-width: 42px; text-align: right }
+    .track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: #303447; overflow: hidden }
+    .track i { display: block; height: 100%; background: var(--good); border-radius: inherit }
+    .network { padding-top: 15px; margin-top: 20px; border-top: 1px solid var(--line); font-size: 13px }
+    time { margin-left: auto; font-size: 12px }
+    footer { margin-top: 24px; font-size: 13px }
+    a { color: #bbb2ff; text-underline-offset: .25em }
+    @media (max-width: 400px) {
+      article { padding: 16px }
+      .metric { font-size: 12px }
+      time { width: 100% }
+    }
+  </style>
+  <script src="/status.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><h1><span>Nyoru</span>服务器状态</h1><small id="updated"></small></header>
+    <div class="summary" aria-live="polite">
+      <b id="summary">正在读取状态…</b><span id="issue"></span><span id="interval"></span>
+    </div>
+    <section id="grid" aria-label="服务器"></section>
+    <footer>网络速率为采样时的收发速率<a href="/status.json">查看 JSON</a></footer>
+  </main>
+  <template id="card">
+    <article>
+      <div class="head"><h2></h2><span class="state"></span></div>
+      <div class="metrics"></div>
+      <div class="network"><span></span><span></span><time></time></div>
+    </article>
+  </template>
+  <template id="metric">
+    <div class="metric">
+      <span></span><b></b><small></small>
+      <div class="track"><i></i></div>
+    </div>
+  </template>
+</body>
+</html>
