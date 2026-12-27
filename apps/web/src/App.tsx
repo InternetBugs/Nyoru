@@ -8,13 +8,13 @@ import {HostDialog} from './HostDialog'
 import {ImportDialog} from './Import'
 import {Pairing} from './Pairing'
 import {Recording} from './Recording'
-import {Resources} from './Resource'
+import {Resources,ServerMonitor} from './Resource'
 import {Confirm,CopyText,Dialog,IconButton,Spin,eventName,type ConfirmAction} from './ui'
 import {SessionControls} from './SessionControls'
 import {Snippets} from './Snippets'
 import {TagsField,GroupField,ForwardField,ReminderField,BackupField,accountLabel,preference,save,readLayout,sessionTarget,sessionLabel,WindowControls} from './HostFields'
 const TerminalPane=lazy(()=>import('./Terminal').then(m=>({default:m.TerminalPane})))
-type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'|'tools'
+type Modal='host'|'options'|'access'|'history'|'notes'|'pair'|'inbox'|'files'|'resources'|'monitor'|'import'|'help'|'share'|'handoff'|'pick'|'bind'|'settings'|'snippets'|'tools'
 type Route={call:Rpc;me:Identity}
 type Snapshot={hosts:Host[];sessions:Session[];agents:Agent[]}
 const empty:Snapshot={hosts:[],sessions:[],agents:[]}
@@ -413,6 +413,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,leave,stopped}:Route&{t:Te
         <div className="drawer-heading"><b>{t('导航','Navigation')}</b><IconButton icon={X} label={t('收起侧栏','Hide sidebar')} onClick={toggleSide}/></div>
         <label className="filter"><Search/><input placeholder={t('查找主机或会话','Find host or session')} ref={input} value={query} onChange={e=>filter(e.target.value)}/>{query?<IconButton icon={X} label={t('清空','Clear')} onClick={()=>filter('')}/>:<kbd>Ctrl K</kbd>}</label>
         <button className="nav" onClick={()=>openPanel('tools',host)}><Ellipsis/>{t('工具','Tools')}<small>{pendingCount>0?pendingCount:''}</small></button>
+        {me.owner&&<button className="nav" onClick={()=>openPanel('monitor')}><Gauge/>{t('服务器监控','Server monitoring')}</button>}
         <section className="tree">
           <h3>{t('终端会话','Sessions')}<small>{sessions.length}</small>{canOpen&&<IconButton label={t('新建终端','New terminal')} icon={Plus} onClick={showNew}/>}</h3>
           {treeSessions.map(x=><button key={x.session_id} className={'nav tree-entry '+(active===x.session_id?'active':'')} onClick={()=>pick(x)} title={x.session_id}>
@@ -475,7 +476,7 @@ function Workspace({call,me,t,pro,theme,en,changeLang,leave,stopped}:Route&{t:Te
     {confirm?<Confirm info={confirm} close={close} t={t}/>:<>
       {panel==='tools'&&<Dialog t={t} close={close} title={t('工具','Tools')}><div className="tool-menu">
         {host?.unlocked&&<button onClick={()=>openPanel('files',host)}><FolderOpen/>{t('浏览文件','Browse files')}<ChevronRight/></button>}
-        {normal&&host?.unlocked&&<button onClick={()=>openPanel('resources',host)}><Gauge/>{t('查看资源','View resources')}<ChevronRight/></button>}
+        {me.owner&&host?.unlocked&&<button onClick={()=>openPanel('resources',host)}><Gauge/>{t('查看资源','View resources')}<ChevronRight/></button>}
         {host&&<button onClick={()=>openPanel('notes',host)}><BookOpen/>{t('主机记忆','Host memory')}<ChevronRight/></button>}
         {s&&me.local&&!s.private&&s.status==='live'&&<button onClick={()=>openPanel('share')}><Users/>{t('管理旁观者','Manage viewers')}<ChevronRight/></button>}
         {s&&me.owner&&!s.private&&s.status==='live'&&<button onClick={()=>showControl('private',s)}><ShieldCheck/>{t('设为私密','Make private')}<ChevronRight/></button>}
@@ -494,7 +495,8 @@ function Workspace({call,me,t,pro,theme,en,changeLang,leave,stopped}:Route&{t:Te
       {panel==='snippets'&&normal&&<Snippets {...shared} session={s} onInsert={prefill}/>}
       {panel==='notes'&&selected&&<Notes {...shared} hostId={selected.id} sessionId={selected.id===s?.host_id?s.session_id:undefined}/>}
       {panel==='files'&&<Files {...shared} host={selected}/>}
-      {panel==='resources'&&normal&&<Resources {...shared} host={selected}/>}
+      {panel==='monitor'&&me.owner&&<ServerMonitor {...shared} details={h=>openPanel('resources',h)}/>}
+      {panel==='resources'&&me.owner&&<Resources {...shared} host={selected}/>}
       {(panel==='share'||panel==='handoff')&&s&&<Share {...shared} s={s} handoff={panel==='handoff'}/>}
       {panel==='pick'&&<Dialog t={t} close={close} title={t('新建终端','New terminal')}><div className="stack">
         {hosts.map(h=><button key={h.id} className="between" onClick={()=>openHost(h)}>{h.unlocked?<Server/>:<Lock/>}{h.name}<ChevronRight/></button>)}

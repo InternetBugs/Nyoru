@@ -74,7 +74,7 @@ const reads: Record<string, true> = {
   reminder_list: true,
   extension_list: true,
   recording_list: true, recording_read: true,
-  backup_config_get: true,
+  backup_config_get: true, resources: true,
 }
 
 // Credentials and viewer IDs stay in this window only. Only retry reads in the UI.
