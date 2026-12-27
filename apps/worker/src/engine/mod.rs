@@ -34,6 +34,8 @@ mod connection;
 mod dispatch;
 mod import;
 mod resources;
+mod monitor;
+pub use monitor::run_monitor;
 mod ssh_keys;
 mod transfer;
 
@@ -55,6 +57,7 @@ pub struct Workspace {
     pub peers: crate::peer::Peers,
     pub circle: crate::circle::Circle,
     pub device: Arc<Device>,
+    probes: HashMap<String, monitor::Probe>,
     stopping: bool,
     in_flight: usize,
     sessions: Vec<Session>,
@@ -505,6 +508,7 @@ impl Workspace {
             circle: crate::circle::Circle::open(&home, device.clone())?,
             device,
             snippets,
+            probes: HashMap::new(),
             stopping: false,
             in_flight: 0,
             catalog: Catalog {
@@ -550,6 +554,7 @@ impl Workspace {
         )
     }
     pub(crate) fn detach_host(&mut self, id: &str) {
+        self.probes.remove(id);
         stop_forwards(&mut self.forwards, id);
         stop_forwards(&mut self.reverse_forwards, id);
         stop_forwards(&mut self.dynamic_forwards, id);
@@ -624,6 +629,21 @@ impl Workspace {
             "operation" => db.outcome(&actor.id, as_id(&req["id"])?),
             "agents" if actor.local => db.agents(),
             "grant" | "web_login" if actor.local => db.grant(req, op == "web_login"),
+            "monitor_list" if actor.owner => self.monitor_list(false),
+            "monitor_refresh" if actor.owner => {
+                for probe in self.probes.values_mut() {
+                    probe.refresh();
+                }
+                Ok(json!({"scheduled":true}))
+            }
+            "monitor_set" if actor.owner => {
+                let id = as_id(&req["host_id"])?;
+                let enabled = req["enabled"].as_bool().ok_or_else(invalid)?;
+                db.set_probe_enabled(id, enabled)?;
+                self.probes.remove(id);
+                Ok(json!({"enabled":enabled}))
+            }
+            "public_status_snapshot" if actor.local && actor.owner => self.monitor_list(true),
             "public_status_get" if actor.local && actor.owner => db.public_status_get(),
             "public_status_set" if actor.local && actor.owner => db.public_status_set(req),
             "revoke" if actor.local => {
@@ -672,6 +692,7 @@ impl Workspace {
                 self.circle
                     .locked
                     .insert(as_id(&req["host_id"])?.to_owned());
+                self.probes.remove(as_id(&req["host_id"])?);
                 self.catalog.keys.remove(as_id(&req["host_id"])?);
                 self.sftp_pool.invalidate();
                 Ok(json!({"locked":true}))
@@ -1183,6 +1204,8 @@ fn effect(op: &str) -> bool {
             | "import_scan"
             | "snippet_list"
             | "resources"
+            | "monitor_list"
+            | "public_status_snapshot"
             | "public_status_get"
             | "approval_list"
             | "approval_decide"
@@ -1658,6 +1681,10 @@ mod tests {
     fn write_operations_require_receipts() {
         assert!(effect("backup_config_set"));
         assert!(effect("public_status_set"));
+        assert!(effect("monitor_set"));
+        assert!(effect("monitor_refresh"));
+        assert!(!effect("monitor_list"));
+        assert!(!effect("public_status_snapshot"));
         assert!(!effect("public_status_get"));
         assert!(effect("recording_start"));
         assert!(effect("recording_delete"));

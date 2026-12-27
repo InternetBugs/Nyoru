@@ -172,6 +172,11 @@ pub(super) async fn dispatch(
     } else {
         w.local(&actor, req, op, now(clock)).await
     };
+    if result.is_ok() && matches!(op, "unlock" | "edit_host" | "set_host_jump") {
+        if let Some(id) = req["host_id"].as_str() {
+            w.probes.remove(id);
+        }
+    }
     let reply = match result {
         Ok(v) => ok(v),
         Err(e) => safe_error(e),
@@ -767,15 +772,8 @@ pub(super) async fn outside(
         // 资源采样是只读操作：单次无 PTY exec，整体失败报 RESOURCES_FAILED。
         "resources" => {
             let chain = state.lock().await.catalog.chain(actor, req)?;
-            let result = match nyoru_ssh::exec_chain(chain, RESOURCES_COMMAND).await {
-                Ok(result) if result.exit_code == Some(0) => result,
-                Ok(_) => bail!("RESOURCES_FAILED"),
-                // 采样命令只读可重试，不区分超时与断连。
-                Err(e) if e.is::<nyoru_ssh::BeforeExec>() => return Err(ssh_failure(e)),
-                Err(_) => bail!("RESOURCES_FAILED"),
-            };
+            let mut data = sample_resources(chain).await?;
             recheck(&state.lock().await.catalog.store, reauth, req)?;
-            let mut data = parse_resources(&result.stdout);
             // 多机仪表盘只需要基础数值，省去逐台探测进程和挂载点的第二次 SSH 连接。
             if req["summary_only"] == true {
                 return Ok(data);

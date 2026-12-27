@@ -1,6 +1,23 @@
 use super::*;
 
 impl Store {
+    pub fn paused_probes(&self) -> Result<std::collections::HashSet<String>> {
+        let mut query = self.conn.prepare("SELECT host_id FROM paused_probes")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_probe_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.host(id)?;
+        let sql = if enabled {
+            "DELETE FROM paused_probes WHERE host_id=?1"
+        } else {
+            "INSERT OR IGNORE INTO paused_probes(host_id) VALUES(?1)"
+        };
+        self.conn.execute(sql, [id])?;
+        Ok(())
+    }
+
     pub fn public_status_get(&self) -> Result<Value> {
         let (enabled, interval_seconds) = self
             .conn

@@ -46,7 +46,7 @@ impl Lab {
                         "instance_id":"connector", "owner":false, "local":false, "role":"operate"
                     })),
                     "whoami" => ok(json!({"local":true})),
-                    "public_status_get" if envelope.token == owner_for_monitor && !envelope.web => {
+                    "public_status_snapshot" if envelope.token == owner_for_monitor && !envelope.web => {
                         // Background configuration reads are independent of HTTP client requests.
                         let _ = send(&mut peer, &ok(json!({"enabled":false}))).await;
                         continue;
@@ -322,7 +322,7 @@ async fn public_status_is_opt_in_and_works_on_headless_listeners() {
             .insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
         request(&app, cross_origin, Status::FORBIDDEN).await;
     }
-    for op in ["public_status_get", "public_status_set"] {
+    for op in ["public_status_get", "public_status_set", "public_status_snapshot"] {
         let reply = relay.browser(&lab.agent, json!({"op":op})).await;
         assert_eq!(reply["code"], "FORBIDDEN");
     }

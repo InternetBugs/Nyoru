@@ -332,10 +332,18 @@ fn invalid_body(rejection: JsonRejection) -> Response {
 async fn rpc(
     State(relay): State<Arc<Relay>>,
     Extension(token): Extension<Bearer>,
+    Extension(public): Extension<Arc<PublicStatus>>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     match body {
-        Ok(Json(request)) => response(relay.browser(&token.0, request).await),
+        Ok(Json(request)) => {
+            let toggle = request["op"] == "monitor_set";
+            let reply = relay.browser(&token.0, request).await;
+            if toggle && (reply["ok"] == true || reply["code"] == "RESULT_UNKNOWN") {
+                status::refresh(&relay, &public).await;
+            }
+            response(reply)
+        },
         Err(e) => invalid_body(e),
     }
 }

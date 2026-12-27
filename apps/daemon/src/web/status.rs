@@ -1,7 +1,6 @@
 //! A listener owns one sampler. Public requests can only read its redacted snapshot.
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::{sync::RwLock, task::JoinSet, time::Instant};
+use tokio::sync::RwLock;
 
 pub(crate) type PublicStatus = RwLock<Option<Value>>;
 const FIELDS: [&str; 7] = [
@@ -35,95 +34,44 @@ pub(super) async fn read(Extension(public): Extension<Arc<PublicStatus>>, uri: U
     }
 }
 
-fn unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn reading(label: &Value, reply: &Value) -> Value {
-    let data = &reply["data"];
-    if reply["ok"] != true || !FIELDS.iter().any(|field| data[*field].is_number()) {
+fn reading(label: &Value, row: &Value) -> Value {
+    let data = &row["sample"];
+    if row["status"] == "pending" {
+        return json!({"name":label,"status":"pending"});
+    }
+    if row["status"] != "online" || !FIELDS.iter().any(|field| data[*field].is_number()) {
         return json!({"name":label,"status":"unavailable"});
     }
-    let mut result = json!({"name":label,"status":"online","sampled_at":unix()});
+    let mut result = json!({"name":label,"status":"online","sampled_at":row["sampled_at"].as_u64()});
     for field in FIELDS {
-        result[field] = if data[field].is_number() {
-            data[field].clone()
+        if data[field].is_number() {
+            result[field] = data[field].clone();
         } else {
-            Value::Null
-        };
+            result[field] = Value::Null;
+        }
     }
     result
 }
 
-pub(super) async fn monitor(relay: Arc<Relay>, public: Arc<PublicStatus>) {
-    let mut previous = Value::Null;
-    loop {
-        let config = timeout(
-            Duration::from_secs(5),
-            relay.call(json!({"op":"public_status_get"})),
-        )
-        .await
-        .unwrap_or_default();
-        if config["ok"] != true {
-            *public.write().await = None;
-            previous = Value::Null;
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            continue;
-        }
-        let data = &config["data"];
-        let hosts = data["hosts"].as_array().filter(|items| !items.is_empty());
-        let Some(hosts) = hosts.filter(|_| data["enabled"] == true) else {
-            *public.write().await = None;
-            return;
-        };
-        let interval = data["interval_seconds"]
-            .as_u64()
-            .unwrap_or(30)
-            .clamp(15, 3600);
-        let next = Instant::now() + Duration::from_secs(interval);
-        if previous != *data {
-            let pending: Vec<_> = hosts
-                .iter()
-                .map(|host| json!({"name":host["label"],"status":"pending"}))
-                .collect();
-            *public.write().await = Some(json!({
-                "enabled":true, "interval_seconds":interval, "generated_at":unix(), "hosts":pending
-            }));
-            previous = data.clone();
-        }
-        sample_hosts(&relay, &public, hosts).await;
-        tokio::time::sleep_until(next).await;
-    }
+// Only the Worker opens SSH connections. The gateway copies approved fields from its cache.
+pub(super) async fn refresh(relay: &Relay, public: &PublicStatus) -> bool {
+    // Serialize refreshes so a delayed snapshot cannot undo a revocation.
+    let mut current = public.write().await;
+    let result = timeout(Duration::from_secs(3), relay.call(json!({"op":"public_status_snapshot"}))).await.unwrap_or_default();
+    let config = &result["data"];
+    let Some(rows) = config["hosts"].as_array() else {
+        *current = None;
+        return result["ok"] != true;
+    };
+    let hosts: Vec<_> = rows.iter().map(|row| reading(&row["label"], &row["reading"])).collect();
+    let updated = hosts.iter().filter_map(|row| row["sampled_at"].as_u64()).max();
+    *current = Some(json!({"enabled":true,"interval_seconds":config["interval_seconds"],"generated_at":updated,"hosts":hosts}));
+    true
 }
 
-async fn sample_hosts(relay: &Arc<Relay>, public: &PublicStatus, hosts: &[Value]) {
-    let mut pending = hosts.iter().enumerate();
-    let mut tasks = JoinSet::new();
-    loop {
-        while tasks.len() < 4 {
-            let Some((index, host)) = pending.next() else {
-                break;
-            };
-            let relay = relay.clone();
-            let request = json!({"op":"resources","host_id":host["host_id"],"summary_only":true});
-            tasks.spawn(async move {
-                let result = timeout(Duration::from_secs(12), relay.call(request)).await;
-                (index, result.unwrap_or_default())
-            });
-        }
-        let Some(result) = tasks.join_next().await else {
-            break;
-        };
-        if let Ok((index, reply)) = result {
-            let mut snapshot = public.write().await;
-            if let Some(data) = snapshot.as_mut() {
-                data["hosts"][index] = reading(&hosts[index]["label"], &reply);
-                data["generated_at"] = json!(unix());
-            }
-        }
+pub(super) async fn monitor(relay: Arc<Relay>, public: Arc<PublicStatus>) {
+    while refresh(&relay, &public).await {
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -133,10 +81,10 @@ mod tests {
 
     #[test]
     fn public_readings_contain_only_numeric_resource_fields() {
-        let reply = ok(json!({
+        let reply = json!({"status":"online","sampled_at":123,"sample":{
             "cpu_percent": 3, "net_rx_kb": "secret", "username":"owner", "host_id":"internal",
             "extended":{"procs":[{"name":"private"}]}
-        }));
+        }});
         let mut result = reading(&json!("edge"), &reply);
         assert!(result["sampled_at"].is_u64());
         result.as_object_mut().unwrap().remove("sampled_at");
@@ -148,7 +96,7 @@ mod tests {
             })
         );
         for reply in [
-            ok(json!({"cpu_percent":null})),
+            json!({"status":"online","sample":{"cpu_percent":null}}),
             error("FORBIDDEN", "secret"),
         ] {
             assert_eq!(

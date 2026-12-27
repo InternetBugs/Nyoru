@@ -236,6 +236,7 @@ async fn main() -> Result<()> {
     let limit = Arc::new(Semaphore::new(64));
     let start = Instant::now();
     tokio::spawn(circle::run(workspace.clone(), start));
+    tokio::spawn(engine::run_monitor(workspace.clone()));
     let stop = Arc::new(tokio::sync::Notify::new());
     eprintln!("Nyoru Worker ready. Local IPC.");
     loop {
