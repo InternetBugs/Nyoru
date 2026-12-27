@@ -5,9 +5,19 @@ import { useTransport } from "./src/client";
 import type { Frame } from "./src/model";
 import { WorkspaceShell } from "./src/workspace";
 
-const hosts = ["Blog", "Staging"].map((name, i) => ({
-  id: "demo-" + i, name, username: "demo", host: name.toLowerCase() + ".example.test", unlocked: true, port: 22,
+const hosts = ["Blog", "Staging", "Media"].map((name, i) => ({
+  id: "demo-" + i, name, username: "demo", host: name.toLowerCase() + ".example.test", unlocked: i !== 2, port: 22,
 }));
+const paused = new Set<string>();
+const history = [14, 18, 16, 22, 28, 25, 31, 27, 24, 29, 33, 30, 26, 22, 19, 23, 27, 25];
+function readings() {
+  const at = Math.floor(Date.now() / 1000);
+  return {
+    "demo-0": { status: "online", sampled_at: at, history, sample: { cpu_percent: 27.4, mem_used_mb: 6240, mem_total_mb: 16384, disk_used_gb: 182.6, disk_total_gb: 512, net_rx_kb: 842.7, net_tx_kb: 126.4 } },
+    "demo-1": paused.has("demo-1") ? { status: "disabled" } : { status: "online", sampled_at: at - 3, history: history.map(v => v * 0.4), sample: { cpu_percent: 10.8, mem_used_mb: 1980, mem_total_mb: 8192, disk_used_gb: 74.2, disk_total_gb: 256, net_rx_kb: 108.3, net_tx_kb: 42.8 } },
+    "demo-2": { status: "locked" },
+  };
+}
 const sessions: Frame[] = [];
 function session(index: number) {
   const host = hosts[index];
@@ -44,6 +54,13 @@ useTransport({
         added.push(id);
       }
       return ok({ added });
+    }
+    if (op === "monitor_list") return ok(readings());
+    if (op === "monitor_refresh") return ok({ scheduled: true });
+    if (op === "monitor_set") {
+      if (request.enabled) paused.delete(request.host_id);
+      else paused.add(request.host_id);
+      return ok({ enabled: !!request.enabled });
     }
     if (op === "sessions") return ok(sessions);
     if (op === "open") return ok(session(hosts.findIndex(h => h.id === request.host_id)));
