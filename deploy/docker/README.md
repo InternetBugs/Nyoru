@@ -23,6 +23,26 @@
 
 每个实例单独撤销，例如 `python3 admin.py revoke muse-run-01`。撤销配对和撤销云端令牌分别生效。实例 ID 不可重复使用。Worker 重启后会按已保存的设备名单重新联网。
 
+## 匿名公网状态页
+
+公网状态默认关闭。每个节点单独设置。在常驻服务器上配置后，桌面退出也能查看。服务器需要能通过 SSH 读取所选 Linux 主机的资源，凭据已锁定时页面会显示采样失败。
+
+1. 将域名解析到运行 Nyoru 的服务器，开放 TCP 80、443，在同机 Caddy 中使用 [Caddyfile.example](Caddyfile.example)。将示例域名换成自己的域名，和 `.env` 的 `NYORU_ORIGIN` 保持一致。反代保留 Host，后端只监听 `127.0.0.1:39462`。只需状态页时，保留 `@status` 及其 `handle` 和最后的 `respond 404`。
+2. 运行 `python3 admin.py status` 取得主机 ID。下例中将 `host-id` 换成实际 ID，等号右侧是访客看到的别名。别名请避开地址、账号等私密信息。
+3. 开启后访问 `https://ssh.example.org/status` 或使用下面的 JSON 查询。任何人都能匿名查看已选主机的别名、采样状态、采样时间、CPU、内存、根分区和网络速率。请求只读取后台缓存。
+
+    ```sh
+    python3 admin.py public-status set --enable --host "host-id=主站" --interval 30
+    curl -fsS https://ssh.example.org/status.json
+    ```
+
+多台主机可重复传入 `--host`，每次传入都替换整份名单，最多 64 台。省略时沿用上次名单，间隔范围为 15 到 3600 秒。状态为 `pending`（首次采样中）、`online` 或 `unavailable`（采样失败）。时间戳单位是秒，内存为 MiB，磁盘为 GiB，网络为 KiB/s。关闭后保留名单，三个公开路径随即返回 404。
+
+```sh
+python3 admin.py public-status get
+python3 admin.py public-status set --disable
+```
+
 ## 安装和升级
 
 在本地 Linux 构建器安装 Rust musl 目标和对应 C 编译器、Docker Buildx。运行 `bash deploy/docker/build.sh <镜像标签> arm64`，也可指定 `amd64`。交叉编译时按目标设置 Cargo linker 和 CC、AR。脚本把四个静态程序放进空白基础镜像。推送私有镜像后核对平台与 SHA-256 摘要。
@@ -43,6 +63,6 @@ docker compose up -d --no-build --pull never --wait
 python3 admin.py status
 ```
 
-Worker 和 Daemon 使用 Linux 主机网络、只读根文件系统和 UID 10001，共享 `data`。设备圈通过 TCP 39465 建立双向 TLS 连接。要接受外部连接，需要让圈内设备能够访问该端口。Daemon 只在回环 39462 提供 Agent 接口，CLI 通过本机 IPC 管理。参考 [Caddy 配置](Caddyfile.example)，将域名解析至服务器，校验配置后重载。公网读取 `/openapi.json` 应返回 200，未认证访问 `/v1/whoami` 应返回 401。根路径返回 404。
+Worker 和 Daemon 使用 Linux 主机网络、只读根文件系统和 UID 10001，共享 `data`。设备圈通过 TCP 39465 建立双向 TLS 连接。要接受外部连接，需要让圈内设备能够访问该端口。Daemon 在回环 39462 提供 Agent 接口和可选的公开状态页，CLI 通过本机 IPC 管理。参考 [Caddy 配置](Caddyfile.example)，将域名解析至服务器，校验配置后重载。公网读取 `/openapi.json` 应返回 200，未认证访问 `/v1/whoami` 应返回 401。根路径返回 404。
 
 升级前运行 `docker compose exec -T daemon nyoru sessions` 检查会话，保留旧摘要和数据备份。更换 Worker 会结束普通 SSH。更新 `.env` 后重新执行拉取和启动命令。只更换 Daemon 时指定 `--no-deps daemon`。回退使用上一个兼容的摘要，数据库降级需另行验证。

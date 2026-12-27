@@ -69,6 +69,15 @@ def main():
     grant.add_argument('--host', required=True, action='append', help='允许使用的主机 ID，可重复')
     grant.add_argument('--mode', choices=['observe', 'operate', 'approve'], default='observe')
     grant.add_argument('--hours', type=int, default=1)
+    public = commands.add_parser('public-status', help='配置匿名 HTTPS 状态页')
+    public_sub = public.add_subparsers(dest='public_action', required=True)
+    public_sub.add_parser('get', help='查看公网状态设置')
+    public_set = public_sub.add_parser('set', help='保存公网状态设置')
+    public_mode = public_set.add_mutually_exclusive_group(required=True)
+    public_mode.add_argument('--enable', action='store_true', help='开启匿名状态页')
+    public_mode.add_argument('--disable', action='store_true', help='关闭匿名状态页')
+    public_set.add_argument('--host', action='append', metavar='ID=别名', help='指定主机和公开别名，可重复')
+    public_set.add_argument('--interval', type=int, help='后台采样间隔，15 到 3600 秒')
     args = parser.parse_args()
     if args.action == 'status':
         for device in rpc('device_status')['devices']:
@@ -76,6 +85,28 @@ def main():
                   '管理员' if device['admin'] else '成员', device['id'])
         for host in rpc('hosts'):
             print(host['id'], json.dumps(host['name']), '已解锁' if host['unlocked'] else '已锁定')
+        return
+    if args.action == 'public-status':
+        current = rpc('public_status_get')
+        if args.public_action == 'get':
+            print(json.dumps(current, ensure_ascii=False, indent=2))
+            return
+        selected = current['hosts']
+        if args.host is not None:
+            selected = []
+            for entry in args.host:
+                host_id, _, label = entry.partition('=')
+                if not host_id or not label.strip():
+                    parser.error('请使用 --host "主机ID=公开别名" 指定主机。')
+                selected.append({'host_id': host_id, 'label': label.strip()})
+        if args.enable and not selected:
+            parser.error('首次开启请用 --host "主机ID=公开别名" 选择主机。')
+        interval = current['interval_seconds'] if args.interval is None else args.interval
+        if not 15 <= interval <= 3600:
+            parser.error('采样间隔为 15 到 3600 秒。')
+        result = rpc('public_status_set', enabled=args.enable,
+                     interval_seconds=interval, hosts=selected)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise SystemExit('请用 ssh -t 在私有终端执行。')

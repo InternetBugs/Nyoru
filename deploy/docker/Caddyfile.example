@@ -1,4 +1,8 @@
 ssh.example.org {
+	@status path /status /status.json /status.js
+	handle @status {
+		reverse_proxy 127.0.0.1:39462
+	}
 	@agent path /openapi.json /mcp /v1/*
 	handle @agent {
 		reverse_proxy 127.0.0.1:39462
