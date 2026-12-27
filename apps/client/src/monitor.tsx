@@ -157,14 +157,18 @@ export function MonitorDashboard() {
     }
   }
 
-  async function sampleAll() {
-    if (stopped || sampling() || !online()) return;
-    sampling.set(true);
-    const targets = hosts().filter(hostReady);
-    let index = 0;
-    async function next() {
-      while (!stopped && online() && index < targets.length) {
-        await sampleHost(targets[index++].id);
+  async function refresh() {
+    if (stopped || busy() || !online()) return;
+    busy.set(true);
+    try {
+      await call("monitor_refresh");
+      await load();
+    } catch (cause) {
+      if (!stopped) error.set(describeError(cause));
+    } finally {
+      if (!stopped) {
+        busy.set(false);
+        lastPoll.set(Date.now());
       }
     }
   }

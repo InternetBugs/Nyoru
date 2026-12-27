@@ -126,9 +126,8 @@ export function ServerMonitor({call,close,t,hosts,details}:Shared & {details:(ho
   const [toggling, setToggling] = useState<Record<string,boolean>>({})
   const [error, setError] = useState('')
   const refresh = useRef<() => void>(() => {})
-  // The workspace replaces host objects on every poll. Restart only when targets change.
-  const ready = (host:Host) => host.unlocked && host.fingerprint !== ''
-  const targets = hosts.filter(ready).map(host => host.id).join(',')
+  // The workspace replaces host objects on every poll; keep the latest value out of the timer effect.
+  const targets = hosts.map(host => host.id).join(',')
   useEffect(() => {
     let stopped = false
     async function load() {
@@ -158,7 +157,21 @@ export function ServerMonitor({call,close,t,hosts,details}:Shared & {details:(ho
     return () => { stopped = true; clearInterval(timer) }
   },[call,t,targets])
 
-  const online = hosts.filter(host => ready(host) && readings[host.id]?.sample).length
+  async function toggle(host:Host, enable:boolean) {
+    if (toggling[host.id]) return
+    setToggling(previous => ({...previous,[host.id]:true}))
+    try {
+      await call('monitor_set',{host_id:host.id,enabled:enable})
+      setReadings(await call<MonitorReadings>('monitor_list'))
+      setError('')
+    } catch (cause) {
+      setError(describe(cause,t))
+    } finally {
+      setToggling(previous => ({...previous,[host.id]:false}))
+    }
+  }
+
+  const online = hosts.filter(host => readings[host.id]?.status === 'online').length
   return <Dialog t={t} close={close} title={t('服务器监控','Server monitoring')} wide>
     <div className="stack monitor">
       <div className="res-meta">
@@ -171,11 +184,9 @@ export function ServerMonitor({call,close,t,hosts,details}:Shared & {details:(ho
       {error && <p className="error" role="alert">{error}</p>}
       {!hosts.length && <p>{t('还没有服务器。','No servers yet.')}</p>}
       {hosts.map(host => {
-        const reading = ready(host) ? readings[host.id] : undefined
-        const status = !host.unlocked ? t('凭据已锁定','Locked')
-          : host.fingerprint === '' ? t('等待核对指纹','Verify fingerprint')
-          : !reading ? t('采样中…','Sampling…')
-          : reading.sample ? t('在线','Online') : t('采样失败','Unavailable')
+        const reading = readings[host.id]
+        const status = probeStatus(reading,t)
+        const off = reading?.status === 'disabled'
         return <article className="well" key={host.id}>
           <div className="row">
             <strong>{host.name}</strong>
