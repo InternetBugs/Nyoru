@@ -1,0 +1,705 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Build Windows x64 release packages
+        type: boolean
+        default: true
+      linux:
+        description: Build Linux x86_64 and arm64 release packages
+        type: boolean
+        default: true
+      macos:
+        description: Build macOS arm64 release packages via iDroid (ubuntu-24.04-arm)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep pinned to match nsh-core in apps/client/ext/nyoru-native/Cargo.toml.
+  NSH_VERSION: v0.10.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: Build Web UI
+    if: github.event_name != 'workflow_dispatch' || inputs.windows || inputs.linux || inputs.macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, tomllib
+          from pathlib import Path
+
+          client_ver = json.loads(Path("apps/client/nsh.json").read_text(encoding="utf-8"))["version"]
+          cargo_ver = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+          if client_ver != cargo_ver:
+              raise SystemExit(f"Version mismatch: apps/client/nsh.json ({client_ver}) != Cargo.toml ({cargo_ver})")
+          print(f"version={client_ver}")
+          PY
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Build embedded Web assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm build:web
+          test -s apps/web/dist/index.html
+
+      - name: Upload Web dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: nyoru-web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  windows:
+    name: Build Windows (x64)
+    needs: [web]
+    if: github.event_name != 'workflow_dispatch' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt Web assets
+        uses: actions/download-artifact@v8
+        with:
+          name: nyoru-web-dist
+          path: apps/web/dist
+
+      - name: Select Rust stable
+        shell: pwsh
+        run: rustup default stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows-x64
+          workspaces: |
+            . -> target/nsh-build
+            apps/client/ext/nyoru-native -> apps/client/ext/nyoru-native/target
+
+      - name: Install NSH (${{ env.NSH_VERSION }})
+        shell: pwsh
+        env:
+          NSH_VERSION: ${{ env.NSH_VERSION }}
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          $nsh = Join-Path $env:LOCALAPPDATA 'nsh/bin/nsh.exe'
+          if (!(Test-Path -LiteralPath $nsh -PathType Leaf)) {
+            throw 'NSH installation succeeded, but nsh.exe was not found.'
+          }
+          & $nsh --version
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+            Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+            Join-Path $env:LOCALAPPDATA 'Programs/Inno Setup 6/ISCC.exe'
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build and verify Windows portable package and installer
+        shell: pwsh
+        run: |
+          ./scripts/nsh-package.ps1 -OutDir release -VerifyOnly -Installer
+
+      - name: Build Windows single-file EXE and stage release assets
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem -LiteralPath release -Directory -Filter 'Nyoru-*-windows-x64-nsh' | Select-Object -First 1
+          if (!$package) {
+            throw 'Windows portable package directory not found.'
+          }
+          ./scripts/nsh-single.ps1 -PackageDir $package.FullName
+
+          $single = Join-Path $package.Parent.FullName ($package.Name + '.exe')
+          $asset = Join-Path $package.Parent.FullName (($package.Name -replace '-nsh$') + '.exe')
+          Move-Item -LiteralPath $single -Destination $asset
+
+          $dist = New-Item -ItemType Directory -Path dist-windows -Force
+          foreach ($file in @(
+            $asset,
+            ($package.FullName + '.zip'),
+            ($package.FullName + '-setup.exe')
+          )) {
+            Copy-Item -LiteralPath $file -Destination $dist.FullName
+            $name = [IO.Path]::GetFileName($file)
+            $hash = (Get-FileHash -LiteralPath (Join-Path $dist.FullName $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText((Join-Path $dist.FullName "$name.sha256"), "$hash  $name`n", [Text.UTF8Encoding]::new($false))
+          }
+          Get-ChildItem -LiteralPath $dist.FullName | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nyoru-release-windows-x64
+          path: dist-windows
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  linux:
+    name: Build Linux (${{ matrix.arch }})
+    needs: [web]
+    if: github.event_name != 'workflow_dispatch' || inputs.linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt Web assets
+        uses: actions/download-artifact@v8
+        with:
+          name: nyoru-web-dist
+          path: apps/web/dist
+
+      - name: Set up Python for package verification
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tests/fixtures/requirements.txt
+
+      - name: Select Rust stable
+        shell: bash
+        run: rustup default stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux-${{ matrix.arch }}
+          workspaces: |
+            . -> target/linux-${{ matrix.arch }}
+            apps/client/ext/nyoru-native -> apps/client/ext/nyoru-native/target
+
+      - name: Install Linux GTK 4 and build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          (grep -rls packages.microsoft.com /etc/apt/sources.list.d || true) | xargs -r sudo rm -f
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang libclang-dev build-essential pkg-config \
+            libgtk-4-dev libwebkitgtk-6.0-dev
+
+      - name: Install NSH (${{ env.NSH_VERSION }})
+        shell: bash
+        env:
+          NSH_VERSION: ${{ env.NSH_VERSION }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/nsh" --version
+
+      - name: Build and verify Linux server package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv --clear target/ssh-fixture-venv
+          target/ssh-fixture-venv/bin/python -m pip install -r tests/fixtures/requirements.txt
+          bash scripts/build-unix.sh --server-only --prebuilt-web
+          bash scripts/check-linux-package.sh "release/Nyoru-${{ needs.web.outputs.version }}-linux-${{ matrix.arch }}-server.tar.gz"
+
+      - name: Build and verify Linux NSH desktop package
+        shell: bash
+        env:
+          VERSION: ${{ needs.web.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          STAGE_RAW="target/nsh-linux-stage"
+          rm -rf "$STAGE_RAW"
+          nsh package apps/client \
+            --target linux \
+            --name "Nyoru Desktop" \
+            --icon docs/brand/nyoru-icon.png \
+            --out "$STAGE_RAW"
+
+          RAW_DIR="$(find "$STAGE_RAW" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+          test -d "$RAW_DIR"
+
+          PKG_NAME="Nyoru-${VERSION}-linux-${ARCH}-desktop"
+          STAGE_PKG="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_PKG"' EXIT
+          DEST="${STAGE_PKG}/${PKG_NAME}"
+          cp -a "$RAW_DIR" "$DEST"
+
+          BIN_DIR="target/linux-${ARCH}/release"
+          for program in nyoru nyorud nyoru-worker; do
+            install -m755 "${BIN_DIR}/${program}" "${DEST}/${program}"
+          done
+          install -m644 apps/client/PORTABLE.md "${DEST}/使用说明.md"
+          printf 'Nyoru %s\nLinux %s desktop (NSH)\n' "$VERSION" "$ARCH" > "${DEST}/BUILD.txt"
+
+          # Verify expected desktop bundle layout and target architecture.
+          test -f "${DEST}/nsh/app.json"
+          test -f "${DEST}/nsh/bundle.nshc"
+          expected_machine="$(readelf -h /bin/sh | grep 'Machine:')"
+          DESKTOP_BIN="$(find "$DEST" -maxdepth 1 -type f -executable ! -name 'nyoru' ! -name 'nyorud' ! -name 'nyoru-worker' | head -n1)"
+          test -x "$DESKTOP_BIN"
+          [[ "$(readelf -h "$DESKTOP_BIN" | grep 'Machine:')" == "$expected_machine" ]]
+          for program in nyoru nyorud nyoru-worker; do
+            "${DEST}/${program}" --version
+            [[ "$(readelf -h "${DEST}/${program}" | grep 'Machine:')" == "$expected_machine" ]]
+          done
+
+          (cd "$DEST" && find . -maxdepth 3 -type f ! -name 'SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|  \./|  |' > SHA256SUMS)
+
+          mkdir -p dist-linux
+          tar -C "$STAGE_PKG" -czf "dist-linux/${PKG_NAME}.tar.gz" "$PKG_NAME"
+
+      - name: Stage Linux release assets and checksums
+        shell: bash
+        env:
+          VERSION: ${{ needs.web.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux
+          cp "release/Nyoru-${VERSION}-linux-${ARCH}-server.tar.gz" dist-linux/
+          (
+            cd dist-linux
+            for file in *.tar.gz; do
+              sha256sum "$file" > "${file}.sha256"
+            done
+          )
+          ls -lh dist-linux/
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nyoru-release-linux-${{ matrix.arch }}
+          path: dist-linux
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  macos:
+    name: Build macOS (arm64 via iDroid)
+    needs: [web]
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt Web assets
+        uses: actions/download-artifact@v8
+        with:
+          name: nyoru-web-dist
+          path: apps/web/dist
+
+      - name: Provision Apple Xcode on ARM64 Linux (iDroid)
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
+        with:
+          work-dir: /tmp/idroid-work
+          enable-network: "true"
+          mount-workspace: "true"
+          prepare-swiftpm: "false"
+
+      - name: Resolve latest stable Rust toolchain for aarch64-apple-darwin
+        id: rust-meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib, urllib.request
+
+          url = "https://static.rust-lang.org/dist/channel-rust-stable.toml"
+          with urllib.request.urlopen(url, timeout=30) as resp:
+              data = tomllib.loads(resp.read().decode("utf-8"))
+
+          pkg = data["pkg"]["rust"]
+          target = pkg["target"]["aarch64-apple-darwin"]
+          assert target.get("available"), "aarch64-apple-darwin stable Rust is not available"
+          version = pkg["version"].split()[0]
+          print(f"version={version}")
+          print(f"xz_url={target['xz_url']}")
+          print(f"xz_hash={target['xz_hash']}")
+          PY
+
+      - name: Install macOS arm64 Rust toolchain into guest /opt/rust
+        shell: bash
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+          RUST_XZ_URL: ${{ steps.rust-meta.outputs.xz_url }}
+          RUST_XZ_HASH: ${{ steps.rust-meta.outputs.xz_hash }}
+        run: |
+          set -euo pipefail
+          TMP_RUST="$(mktemp -d)"
+          trap 'rm -rf "$TMP_RUST"' EXIT
+          ARCHIVE="$TMP_RUST/rust-macos-arm64.tar.xz"
+          curl -fsSL "$RUST_XZ_URL" -o "$ARCHIVE"
+          echo "${RUST_XZ_HASH}  ${ARCHIVE}" | sha256sum --check -
+          tar -xJf "$ARCHIVE" -C "$TMP_RUST"
+          INSTALLER_DIR="$(find "$TMP_RUST" -mindepth 1 -maxdepth 1 -type d -name 'rust-*' | head -n1)"
+          INSTALL_ARGS=(--prefix="${GUEST_ROOT}/opt/rust" --disable-ldconfig)
+          if [ -f "$INSTALLER_DIR/components" ] && grep -qx 'rust-docs' "$INSTALLER_DIR/components"; then
+            INSTALL_ARGS+=(--without=rust-docs)
+          fi
+          "$INSTALLER_DIR/install.sh" "${INSTALL_ARGS[@]}"
+
+      - name: Install macOS arm64 NSH (${{ env.NSH_VERSION }}) into guest /opt/nsh
+        shell: bash
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+          NSH_VERSION: ${{ env.NSH_VERSION }}
+        run: |
+          set -euo pipefail
+          TMP_NSH="$(mktemp -d)"
+          trap 'rm -rf "$TMP_NSH"' EXIT
+          ASSET="nsh-macos-arm64.tar.gz"
+          URL="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/${ASSET}"
+          curl -fsSL "$URL" -o "${TMP_NSH}/${ASSET}"
+          curl -fsSL "${URL}.sha256" -o "${TMP_NSH}/${ASSET}.sha256"
+          (cd "$TMP_NSH" && sha256sum --check "${ASSET}.sha256")
+          tar -xzf "${TMP_NSH}/${ASSET}" -C "$TMP_NSH"
+          rm -rf "${GUEST_ROOT}/opt/nsh"
+          mv "${TMP_NSH}/nsh" "${GUEST_ROOT}/opt/nsh"
+          test -x "${GUEST_ROOT}/opt/nsh/bin/nsh"
+
+      - name: Compute macOS Cargo cache keys
+        id: cache-keys
+        shell: bash
+        env:
+          LOCK_HASH: ${{ hashFiles('Cargo.lock', 'apps/client/ext/nyoru-native/Cargo.lock') }}
+          DEPS_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'apps/client/ext/nyoru-native/Cargo.toml', 'apps/client/ext/nyoru-native/Cargo.lock', 'apps/client/nsh.json') }}
+        run: |
+          {
+            echo "lock=${LOCK_HASH}"
+            echo "deps=${DEPS_HASH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore Cargo downloads
+        id: cargo-downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/registry/index
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/registry/cache
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/git/db
+          key: macos-idroid-cargo-v1-${{ steps.cache-keys.outputs.lock }}
+          restore-keys: |
+            macos-idroid-cargo-v1-
+
+      - name: Pre-fetch Cargo dependencies on Linux host
+        shell: bash
+        env:
+          CARGO_HOME: ${{ steps.xcode.outputs.root }}/work/cargo-home
+        run: |
+          set -euo pipefail
+          mkdir -p "$CARGO_HOME"
+          if command -v cargo >/dev/null 2>&1; then
+            cargo --version
+            cargo fetch --locked --manifest-path Cargo.toml || \
+              echo "Host cargo pre-fetch (workspace) failed; guest will fetch via idroid-dns."
+            cargo fetch --locked --manifest-path apps/client/ext/nyoru-native/Cargo.toml || \
+              echo "Host cargo pre-fetch (nyoru-native) failed; guest will fetch via idroid-dns."
+          else
+            echo "Host cargo not found; guest will fetch via idroid-dns."
+          fi
+
+      - name: Restore compiled macOS target cache
+        id: cargo-target
+        uses: actions/cache/restore@v6
+        with:
+          path: target-macos
+          key: macos-idroid-target-v1-release-${{ steps.rust-meta.outputs.version }}-${{ steps.cache-keys.outputs.deps }}
+          restore-keys: |
+            macos-idroid-target-v1-release-${{ steps.rust-meta.outputs.version }}-
+
+      - name: Build Nyoru services and NSH app inside macOS guest (ikernel)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > "${{ steps.xcode.outputs.root }}/work/build-macos.sh"
+          #!/bin/bash
+          set -euo pipefail
+
+          export PATH="/opt/rust/bin:/opt/nsh/bin:${PATH}"
+          export HOME="/work/home"
+          export TMPDIR="/tmp"
+          export CARGO_HOME="/work/cargo-home"
+          export CARGO_INCREMENTAL=0
+          export SOURCE_DATE_EPOCH=1
+          export MACOSX_DEPLOYMENT_TARGET="14.0"
+          export SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
+          mkdir -p "$HOME"
+
+          /usr/bin/sw_vers
+          rustc --version --verbose
+          nsh --version
+
+          cd /work/workspace
+          CARGO_TARGET_DIR="/work/workspace/target-macos" \
+            cargo build --release --locked \
+            -p nyoru -p nyorud -p nyoru-worker -p nyoru-relay
+
+          for program in nyoru nyorud nyoru-worker nyoru-relay; do
+            BIN="/work/workspace/target-macos/release/${program}"
+            ls -lh "$BIN"
+            /usr/bin/file "$BIN"
+            otool -l "$BIN" | grep -A 6 LC_BUILD_VERSION || true
+          done
+
+          # Omit --icon and --sign inside ikernel; Linux host embeds AppIcon.icns
+          # and performs bottom-up rcodesign signing + UDIF .dmg packaging.
+          rm -rf /work/workspace/dist-macos-raw
+          unset CARGO_TARGET_DIR
+          nsh package apps/client \
+            --target macos \
+            --arch arm64 \
+            --name "Nyoru Desktop" \
+            --out /work/workspace/dist-macos-raw
+
+          APP_DIR="/work/workspace/dist-macos-raw/Nyoru Desktop.app"
+          test -d "$APP_DIR"
+          /usr/bin/plutil -lint "${APP_DIR}/Contents/Info.plist"
+          ls -la "${APP_DIR}/Contents/MacOS"
+          EOF
+          chmod +x "${{ steps.xcode.outputs.root }}/work/build-macos.sh"
+
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 2700 \
+            -- /bin/bash /work/build-macos.sh
+
+      - name: Set up rcodesign and lipo on Linux host (SDK-free)
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@v1
+        with:
+          skip-sdk: "true"
+          install-rcodesign: "true"
+
+      - name: Stage macOS app bundle with bundled services
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC_APP="dist-macos-raw/Nyoru Desktop.app"
+          STAGE_APP="dist-macos-stage/Nyoru Desktop.app"
+          test -d "$SRC_APP"
+          rm -rf dist-macos-stage
+          mkdir -p dist-macos-stage
+          cp -a "$SRC_APP" "$STAGE_APP"
+
+          for program in nyoru nyorud nyoru-worker; do
+            BIN="target-macos/release/${program}"
+            test -f "$BIN"
+            install -m755 "$BIN" "${STAGE_APP}/Contents/MacOS/${program}"
+            rcodesign sign "${STAGE_APP}/Contents/MacOS/${program}"
+          done
+
+          install -m644 apps/client/PORTABLE.md "${STAGE_APP}/Contents/Resources/使用说明.md"
+
+          python3 - "$STAGE_APP/Contents/Info.plist" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+
+          plist_path = Path(sys.argv[1])
+          with plist_path.open("rb") as fh:
+              data = plistlib.load(fh)
+          data["CFBundleIconFile"] = "AppIcon"
+          with plist_path.open("wb") as fh:
+              plistlib.dump(data, fh, fmt=plistlib.FMT_XML)
+          PY
+
+      - name: Sign, verify, and package macOS app (.dmg and .tar.gz)
+        id: macos-pkg
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
+        with:
+          app-name: Nyoru Desktop
+          bundle-id: dev.nyoru.desktop
+          version: ${{ needs.web.outputs.version }}
+          min-macos-version: "14.0"
+          app-bundle: dist-macos-stage/Nyoru Desktop.app
+          icon-path: docs/brand/nyoru-icon.png
+          strip-symbols: "false"
+          codesign-identity: adhoc
+          build-dmg: "true"
+          archive-format: tar.gz
+          verify: "true"
+          out-dir: dist-macos-packaged
+
+      - name: Stage macOS desktop and server release assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.web.outputs.version }}
+          DMG_PATH: ${{ steps.macos-pkg.outputs.dmg-paths }}
+          ARCHIVE_PATH: ${{ steps.macos-pkg.outputs.archive-paths }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-macos
+
+          DMG_FILE="$(printf '%s\n' "$DMG_PATH" | head -n1)"
+          TAR_FILE="$(printf '%s\n' "$ARCHIVE_PATH" | head -n1)"
+          test -f "$DMG_FILE"
+          test -f "$TAR_FILE"
+
+          cp "$DMG_FILE" "dist-macos/Nyoru-${VERSION}-macos-arm64.dmg"
+          cp "$TAR_FILE" "dist-macos/Nyoru-${VERSION}-macos-arm64.tar.gz"
+
+          # Also package ad-hoc signed CLI/server binaries for headless macOS users.
+          SERVER_NAME="Nyoru-${VERSION}-macos-arm64-server"
+          SERVER_STAGE="$(mktemp -d)"
+          trap 'rm -rf "$SERVER_STAGE"' EXIT
+          mkdir -p "${SERVER_STAGE}/${SERVER_NAME}"
+          for program in nyoru nyorud nyoru-worker nyoru-relay; do
+            install -m755 "target-macos/release/${program}" "${SERVER_STAGE}/${SERVER_NAME}/${program}"
+            rcodesign sign "${SERVER_STAGE}/${SERVER_NAME}/${program}"
+          done
+          printf 'Nyoru %s\nmacOS arm64 server (built via iDroid)\n' "$VERSION" > "${SERVER_STAGE}/${SERVER_NAME}/BUILD.txt"
+          (cd "${SERVER_STAGE}/${SERVER_NAME}" && sha256sum nyoru nyorud nyoru-worker nyoru-relay BUILD.txt > SHA256SUMS)
+          tar -C "$SERVER_STAGE" -czf "dist-macos/${SERVER_NAME}.tar.gz" "$SERVER_NAME"
+
+          (
+            cd dist-macos
+            for file in *.dmg *.tar.gz; do
+              sha256sum "$file" > "${file}.sha256"
+            done
+          )
+          ls -lh dist-macos/
+
+      - name: Save Cargo downloads cache
+        if: steps.cargo-downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/registry/index
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/registry/cache
+            ${{ steps.xcode.outputs.root }}/work/cargo-home/git/db
+          key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
+
+      - name: Prune compiled macOS artifacts before caching
+        if: steps.cargo-target.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if command -v cargo >/dev/null 2>&1; then
+            cargo clean --release --target-dir "$GITHUB_WORKSPACE/target-macos" \
+              -p nyoru -p nyorud -p nyoru-worker -p nyoru-relay || true
+          fi
+
+      - name: Save compiled macOS target cache
+        if: steps.cargo-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target-macos
+          key: ${{ steps.cargo-target.outputs.cache-primary-key }}
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nyoru-release-macos-arm64
+          path: dist-macos
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+      - name: Unmount iDroid workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        shell: bash
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+  release:
+    name: Publish GitHub Release
+    needs: [web, windows, linux, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nyoru-release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify checksums and generate combined SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          checksums=(*.sha256)
+          if [ "${#checksums[@]}" -eq 0 ]; then
+            echo "No .sha256 files found in release-assets" >&2
+            exit 1
+          fi
+          for f in "${checksums[@]}"; do
+            sed -i 's/\r$//' "$f"
+            sha256sum --check "$f"
+          done
+          LC_ALL=C cat "${checksums[@]}" | sort -k2,2 > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          ls -lh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
