@@ -12,7 +12,7 @@ russh = { version = "0.66.2", default-features = false, features = [
     "ring", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "key-encryption",
 ] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
-sha2 = "0.10"
+sha2 = "0.11"
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

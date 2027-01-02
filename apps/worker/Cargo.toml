@@ -26,7 +26,7 @@ subtle = "2"
 ring = "0.17"
 nyoru-vault = {path = "../../crates/vault"}
 rusqlite = {version = "0.37", features = ["bundled"]}
-sha2 = "0.10"
+sha2 = "0.11"
 zeroize = "1"
 if-addrs = "0.15"
 socket2 = "0.6"
