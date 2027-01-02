@@ -1,6 +1,6 @@
 {
   "name": "@nyoru/web", "version": "0.1.0", "private": true, "type": "module",
   "scripts": {"dev":"vite --host 127.0.0.1","build":"tsc --noEmit && vite build","check":"tsc --noEmit"},
-  "dependencies": {"@noble/hashes":"2.0.1","@xterm/xterm":"^6.0.0","@xterm/addon-fit":"^0.11.0","@xterm/addon-search":"^0.16.0","lucide-react":"^0.577.0","react":"^19.2.4","react-dom":"^19.2.4"},
+  "dependencies": {"@noble/hashes":"2.0.1","@xterm/xterm":"^6.0.0","@xterm/addon-fit":"^0.11.0","@xterm/addon-search":"^0.16.0","lucide-react":"^1.94.0","react":"^19.2.4","react-dom":"^19.2.4"},
   "devDependencies":{"@types/react":"^19.2.0","@types/react-dom":"^19.2.0","typescript":"^5.9.3", "vite":"^7.3.1","@vitejs/plugin-react":"^5.1.4"}
 }
